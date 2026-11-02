@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node", "vite/client"],
+    "paths": {
+      "@/*": ["../ui/src/*"],
+      "@omnibuddy/contracts": ["../contracts/src/index.ts"],
+      "@omnibuddy/ui": ["../ui/src/index.ts"]
+    }
+  },
+  "include": ["src", "vite.config.ts"]
+}

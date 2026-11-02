@@ -1,0 +1,39 @@
+{
+  "name": "@omnibuddy/desktop",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main/index.cjs",
+  "scripts": {
+    "dev": "bun run build && electron .",
+    "build": "bun run clean:build && bun run build:main && bun run build:preload && bun run build:renderer",
+    "clean:build": "bun run scripts/clean-build.ts",
+    "build:main": "bun build ./src/main/index.ts --target=node --format=cjs --external electron --outfile ./dist/main/index.cjs",
+    "build:preload": "bun build ./src/preload/index.ts --target=node --format=cjs --external electron --outfile ./dist/preload/index.cjs",
+    "build:renderer": "vite build",
+    "stage:package": "bun run scripts/stage-package.ts",
+    "package:win": "bun run build && bun run stage:package && electron-builder --config electron-builder.config.js --win --x64 --publish never",
+    "package:mac:arm64": "bun run build && bun run stage:package && electron-builder --config electron-builder.config.js --mac --arm64 --publish never",
+    "package:mac:x64": "bun run build && bun run stage:package && electron-builder --config electron-builder.config.js --mac --x64 --publish never",
+    "package:linux": "bun run build && bun run stage:package && electron-builder --config electron-builder.config.js --linux --x64 --publish never",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@omnibuddy/contracts": "workspace:*",
+    "@omnibuddy/ui": "workspace:*",
+    "electron-updater": "^6.8.3",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.2.2",
+    "@types/node": "^22.18.0",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.1",
+    "electron": "^41.0.3",
+    "electron-builder": "^26.8.1",
+    "tailwindcss": "^4.2.2",
+    "typescript": "^6.0.2",
+    "vite": "^8.0.2"
+  }
+}
