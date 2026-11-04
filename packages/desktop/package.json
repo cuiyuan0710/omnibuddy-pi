@@ -18,7 +18,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@omnibuddy/agent-pi": "workspace:*",
+    "@omnibuddy/agent-runtime": "workspace:*",
     "@omnibuddy/contracts": "workspace:*",
+    "@omnibuddy/remote": "workspace:*",
     "@omnibuddy/ui": "workspace:*",
     "electron-updater": "^6.8.3",
     "react": "^19.2.4",

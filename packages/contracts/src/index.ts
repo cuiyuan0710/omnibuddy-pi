@@ -1,5 +1,7 @@
 import type { HostPlatform, WindowChrome } from "./window-chrome.js";
 
+export * from "./agent.js";
+
 export {
   resolveTrafficLightPosition,
   resolveWindowChrome,

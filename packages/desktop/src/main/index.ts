@@ -1,7 +1,6 @@
 import { app, BrowserWindow, ipcMain } from "electron";
 import { dirname, join } from "node:path";
 import { existsSync } from "node:fs";
-import { rename } from "node:fs/promises";
 import type { AppInfo } from "@omnibuddy/contracts";
 import { homedir } from "node:os";
 import { appConfig } from "../../../../app.config.js";
@@ -30,17 +29,10 @@ function registerAppInfoHandler(): void {
   }));
 }
 
-/** Move existing bookmarks to the renamed app folder on the user's first launch. */
+/** Resolve the app-specific directory for persisted project bookmarks. */
 async function resolveProjectDirectory(): Promise<string> {
   const home = homedir();
-  const suffix = app.isPackaged ? "" : "-dev";
-  const directory = join(home, `.omnibuddy${suffix}`);
-  const legacyDirectory = join(home, `.job-buddy${suffix}`);
-
-  if (!existsSync(directory) && existsSync(legacyDirectory)) {
-    await rename(legacyDirectory, directory);
-  }
-  return directory;
+  return join(home, app.isPackaged ? ".omni-buddy" : ".omni-buddy-dev");
 }
 
 // Keep the native app name in sync with the configurable display name.
