@@ -22,9 +22,9 @@ export function AgentWorkspacePanel({
   return (
     <section
       aria-labelledby="agent-workspace-title"
-      className="flex min-h-[calc(100svh-9rem)] flex-col"
+      className="flex min-h-[calc(100svh-9rem)] flex-col justify-center"
     >
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 py-10">
+      <div className="flex flex-col items-center justify-center gap-2 pb-8">
         <h2
           id="agent-workspace-title"
           className="text-4xl font-bold tracking-tight text-foreground"

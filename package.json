@@ -20,6 +20,7 @@
     "package:mac:x64": "bun --filter @omnibuddy/desktop package:mac:x64",
     "package:linux": "bun --filter @omnibuddy/desktop package:linux",
     "dev:desktop": "bun --filter @omnibuddy/desktop dev",
+    "dev:restart": "bun run scripts/dev-restart.ts",
     "dev:web": "bun --filter @omnibuddy/web dev",
     "typecheck": "bun --workspaces --if-present run typecheck"
   },

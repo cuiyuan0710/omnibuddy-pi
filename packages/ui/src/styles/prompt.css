@@ -29,8 +29,8 @@
 }
 
 .dark {
-  --prompt-input: oklch(0.3715 0 0);
-  --prompt-header: oklch(0.2931 0 0);
+  --prompt-input: oklch(0.3052 0 0);
+  --prompt-header: oklch(0.2478 0 0);
   --prompt-input-border: transparent;
   --prompt-input-border-w: 1px;
   --prompt-input-shadow: 0 3px 8px -2px oklch(0 0 0 / 0.11),

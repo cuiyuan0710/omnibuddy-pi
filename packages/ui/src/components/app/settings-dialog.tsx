@@ -30,9 +30,9 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
         showCloseButton
         overlayClassName="bg-black/10 supports-backdrop-filter:backdrop-blur-none"
         contentMotion="lifecycle"
-        className="corner-squircle flex h-[min(70vh,40rem)] w-[min(720px,calc(100vw_-_2rem))] max-w-none flex-col gap-0 overflow-hidden rounded-2xl bg-popover p-0 text-popover-foreground shadow-2xl ring-0 sm:max-w-none"
+        className="corner-squircle flex h-[min(70vh,40rem)] w-[min(800px,calc(100vw_-_2rem))] max-w-none flex-col gap-0 overflow-hidden rounded-2xl bg-popover p-0 text-popover-foreground shadow-2xl ring-0 sm:max-w-none"
       >
-        <DialogHeader className="flex h-11 shrink-0 flex-row items-center justify-between px-5 pr-14">
+        <DialogHeader className="flex h-11 shrink-0 flex-row items-center justify-between px-4 pr-14">
           <DialogTitle className="text-sm font-semibold">设置</DialogTitle>
         </DialogHeader>
 
@@ -55,7 +55,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
             aria-labelledby="settings-general-heading"
             className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6"
           >
-            <div className="flex flex-col gap-3 py-5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <h3 className="text-sm font-medium text-foreground">主题</h3>
                 <p className="mt-1 text-xs text-muted-foreground">选择应用的显示主题</p>
