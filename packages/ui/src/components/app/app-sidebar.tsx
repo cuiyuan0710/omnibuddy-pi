@@ -4,6 +4,7 @@ import { windowChromeConfig } from "@omnibuddy/contracts";
 
 import { cn } from "@/lib/utils";
 import type { UiRuntime } from "@omnibuddy/contracts";
+import type { ConversationSummary, WorkspaceProject } from "@omnibuddy/contracts";
 import type { WorkspaceSection } from "@/components/navigation/navigation-model";
 import { ConversationNavigation } from "@/components/navigation/conversation-navigation";
 import { PrimaryNavigation, RailNavItem } from "@/components/navigation/primary-navigation";
@@ -25,6 +26,15 @@ interface AppSidebarProps {
   runtime: UiRuntime;
   activeSection: WorkspaceSection;
   onSectionChange: (section: WorkspaceSection) => void;
+  onOpenSettings: () => void;
+  onNewConversation: () => void;
+  selectedConversation?: ConversationSummary;
+  refreshToken: number;
+  projectRefreshToken: number;
+  onSelectProject: (project: WorkspaceProject | undefined) => void;
+  onSelectDailyConversation: (conversation: ConversationSummary) => void;
+  onSelectProjectConversation: (conversation: ConversationSummary, project: WorkspaceProject) => void;
+  onCreateProjectConversation: (project: WorkspaceProject) => void;
 }
 
 /**
@@ -35,6 +45,15 @@ export function AppSidebar({
   runtime,
   activeSection,
   onSectionChange,
+  onOpenSettings,
+  onNewConversation,
+  selectedConversation,
+  refreshToken,
+  projectRefreshToken,
+  onSelectProject,
+  onSelectDailyConversation,
+  onSelectProjectConversation,
+  onCreateProjectConversation,
 }: AppSidebarProps) {
   const { isMobile, setOpenMobile, state, setOpen } = useSidebar();
   const [appVersion, setAppVersion] = useState("");
@@ -65,6 +84,11 @@ export function AppSidebar({
     setOpen(true);
   }
 
+  function startNewConversation(): void {
+    selectSection("agent");
+    onNewConversation();
+  }
+
   return (
     <Sidebar
       collapsible="icon"
@@ -86,7 +110,7 @@ export function AppSidebar({
             />
           )}
           <SidebarMenu className="items-center">
-            <RailNavItem label="设置" icon={Settings} />
+            <RailNavItem label="设置" icon={Settings} onClick={onOpenSettings} />
           </SidebarMenu>
         </SidebarFooter>
       </Sidebar>
@@ -109,10 +133,24 @@ export function AppSidebar({
         <SecondaryNavigation
           activeSection={activeSection}
           onSectionChange={selectSection}
+          onNewConversation={startNewConversation}
         />
         <SidebarContent className="gap-3">
-          <ProjectNavigation />
-          <ConversationNavigation />
+          <ProjectNavigation
+            runtime={runtime}
+            selectedConversationId={selectedConversation?.id}
+            refreshToken={refreshToken}
+            projectRefreshToken={projectRefreshToken}
+            onSelectProject={onSelectProject}
+            onSelectConversation={onSelectProjectConversation}
+            onCreateConversation={onCreateProjectConversation}
+          />
+          <ConversationNavigation
+            runtime={runtime}
+            refreshToken={refreshToken}
+            selectedConversationId={selectedConversation?.id}
+            onSelectConversation={onSelectDailyConversation}
+          />
         </SidebarContent>
       </Sidebar>
     </Sidebar>

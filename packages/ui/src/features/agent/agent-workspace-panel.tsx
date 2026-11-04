@@ -7,10 +7,18 @@ import {
 import { NewChatProjectBar } from "./new-chat-project-bar";
 
 /**
- * Agent 工作区空态：视觉沿用桌面端新对话页（空态文案 + 底部输入区）。
- * 提交与项目选择尚未接入运行时，这里只承载输入框样式。
+ * Agent workspace empty state with the current project selector and composer shell.
+ * Prompt submission remains separate from the navigation/session setup.
  */
-export function AgentWorkspacePanel({ appName }: { appName: string }) {
+export function AgentWorkspacePanel({
+  appName,
+  projectName,
+  onChooseProject,
+}: {
+  appName: string;
+  projectName?: string;
+  onChooseProject: () => void;
+}) {
   return (
     <section
       aria-labelledby="agent-workspace-title"
@@ -29,7 +37,7 @@ export function AgentWorkspacePanel({ appName }: { appName: string }) {
       </div>
       <div className="shrink-0 pb-2">
         <div className="relative w-full">
-          <NewChatProjectBar />
+          <NewChatProjectBar projectName={projectName} onChooseProject={onChooseProject} />
           <PromptInput
             className="relative w-full"
             maxFiles={0}

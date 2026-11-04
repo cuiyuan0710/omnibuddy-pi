@@ -5,6 +5,7 @@ import { AppInfoPanel } from "@/features/about/app-info-panel";
 import { UpdatePrompt } from "@/features/about/update-prompt";
 import { AppSidebar, type WorkspaceSection } from "@/components/app/app-sidebar";
 import { AppTitleBar } from "@/components/app/app-title-bar";
+import { SettingsDialog } from "@/components/app/settings-dialog";
 import { AgentWorkspacePanel } from "@/features/agent/agent-workspace-panel";
 import { CapabilityCenterPanel } from "@/features/capabilities/capability-center-panel";
 import { UiShowcasePanel } from "@/features/showcase/ui-showcase-panel";
@@ -15,6 +16,7 @@ import {
 import { TooltipProvider } from "./components/ui/tooltip";
 import { useTheme } from "@/hooks/use-theme";
 import type { UiRuntime } from "@omnibuddy/contracts";
+import type { ConversationSummary, WorkspaceProject } from "@omnibuddy/contracts";
 import { useShellStore } from "@/stores/shell-store";
 
 interface RootProps {
@@ -33,13 +35,37 @@ export function Root({ runtime }: RootProps) {
   const sidebarExpanded = useShellStore((state) => state.sidebarExpanded);
   const setSidebarExpanded = useShellStore((state) => state.setSidebarExpanded);
   const [activeSection, setActiveSection] = useState<WorkspaceSection>("agent");
+  const [selectedProject, setSelectedProject] = useState<WorkspaceProject>();
+  const [selectedConversation, setSelectedConversation] = useState<ConversationSummary>();
+  const [projectRefreshToken, setProjectRefreshToken] = useState(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   // 宿主不提供窗口能力（浏览器构建）时整条标题栏不渲染。
   const windowControls = runtime.windowControls;
+
+  function openNewConversation(project?: WorkspaceProject): void {
+    if (project) setSelectedProject(project);
+    setSelectedConversation(undefined);
+    setActiveSection("agent");
+  }
+
+  async function chooseProject(): Promise<void> {
+    if (!runtime.projects) return;
+    try {
+      const project = await runtime.projects.choose();
+      if (!project) return;
+      setSelectedProject(project);
+      setSelectedConversation(undefined);
+      setProjectRefreshToken((value) => value + 1);
+    } catch (error) {
+      console.error("无法选择项目文件夹", error);
+    }
+  }
 
   return (
     <div className="flex h-svh w-full flex-col overflow-hidden">
       <TooltipProvider delay={250}>
         <UpdatePrompt updater={runtime.updater} appName={runtime.appName} />
+        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
         <SidebarProvider
           open={sidebarExpanded}
           onOpenChange={setSidebarExpanded}
@@ -54,11 +80,38 @@ export function Root({ runtime }: RootProps) {
               runtime={runtime}
               activeSection={activeSection}
               onSectionChange={setActiveSection}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onNewConversation={() => openNewConversation()}
+              selectedConversation={selectedConversation}
+              refreshToken={0}
+              projectRefreshToken={projectRefreshToken}
+              onSelectProject={(project) => {
+                setSelectedProject(project);
+                setSelectedConversation(undefined);
+                setActiveSection("agent");
+              }}
+              onSelectDailyConversation={(conversation) => {
+                setSelectedProject(undefined);
+                setSelectedConversation(conversation);
+                setActiveSection("agent");
+              }}
+              onSelectProjectConversation={(conversation, project) => {
+                setSelectedProject(project);
+                setSelectedConversation(conversation);
+                setActiveSection("agent");
+              }}
+              onCreateProjectConversation={openNewConversation}
             />
             <SidebarInset className="min-w-0 overflow-hidden rounded-tl-none border-t border-sidebar-header-border">
               <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
                 <div className="mx-auto w-full max-w-4xl">
-                  {activeSection === "agent" && <AgentWorkspacePanel appName={runtime.appName} />}
+                  {activeSection === "agent" && (
+                    <AgentWorkspacePanel
+                      appName={runtime.appName}
+                      projectName={selectedProject?.name}
+                      onChooseProject={() => void chooseProject()}
+                    />
+                  )}
                   {activeSection === "capabilities" && <CapabilityCenterPanel />}
                   {activeSection === "ui-showcase" && <UiShowcasePanel theme={theme} />}
                   {activeSection === "about" && <AppInfoPanel runtime={runtime} />}

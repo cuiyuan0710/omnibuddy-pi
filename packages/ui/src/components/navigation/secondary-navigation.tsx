@@ -11,12 +11,14 @@ import {
 interface SecondaryNavigationProps {
   activeSection: WorkspaceSection;
   onSectionChange: (section: WorkspaceSection) => void;
+  onNewConversation: () => void;
 }
 
 /** 二级菜单：新对话与能力中心两个固定入口，位置与侧栏列表分离。 */
 export function SecondaryNavigation({
   activeSection,
   onSectionChange,
+  onNewConversation,
 }: SecondaryNavigationProps) {
   return (
     <SidebarGroup className="group-data-[collapsible=icon]:px-1">
@@ -33,7 +35,13 @@ export function SecondaryNavigation({
                   tooltip={title}
                   isActive={isActive}
                   aria-current={isActive ? "page" : undefined}
-                  onClick={() => onSectionChange(section)}
+                  onClick={() => {
+                    if (id === "new-chat") {
+                      onNewConversation();
+                      return;
+                    }
+                    onSectionChange(section);
+                  }}
                 >
                   <Icon aria-hidden="true" className="size-4" />
                   <span>{title}</span>

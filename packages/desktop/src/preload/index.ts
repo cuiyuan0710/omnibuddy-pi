@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { AppInfo, AppUpdater, AppUpdateState, HostPlatform, WindowControls, WindowState } from "@omnibuddy/contracts";
+import type { AppInfo, AppUpdater, AppUpdateState, ConversationControls, HostPlatform, WindowControls, WindowState } from "@omnibuddy/contracts";
 import { appConfig } from "../../../../app.config.js";
 import {
   APP_INFO_CHANNEL,
@@ -9,6 +9,7 @@ import {
   WINDOW_RELOAD_CHANNEL, WINDOW_ZOOM_IN_CHANNEL, WINDOW_ZOOM_OUT_CHANNEL,
   WINDOW_RESET_ZOOM_CHANNEL,
   PROJECT_LIST_CHANNEL, PROJECT_CHOOSE_CHANNEL, PROJECT_RENAME_CHANNEL, PROJECT_REMOVE_CHANNEL,
+  CONVERSATION_LIST_CHANNEL, CONVERSATION_CREATE_CHANNEL,
   UPDATE_STATE_CHANNEL, UPDATE_CHECK_CHANNEL, UPDATE_DOWNLOAD_CHANNEL, UPDATE_INSTALL_CHANNEL, UPDATE_STATE_CHANGED_CHANNEL,
 } from "../shared/ipc.js";
 
@@ -51,4 +52,8 @@ contextBridge.exposeInMainWorld("omniBuddy", {
     rename: (id: string, name: string) => ipcRenderer.invoke(PROJECT_RENAME_CHANNEL, id, name),
     remove: (id: string) => ipcRenderer.invoke(PROJECT_REMOVE_CHANNEL, id),
   },
+  conversations: {
+    list: (projectId?: string) => ipcRenderer.invoke(CONVERSATION_LIST_CHANNEL, projectId),
+    create: (projectId?: string) => ipcRenderer.invoke(CONVERSATION_CREATE_CHANNEL, projectId),
+  } satisfies ConversationControls,
 });
