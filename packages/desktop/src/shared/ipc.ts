@@ -19,3 +19,5 @@ export const PROJECT_LIST_CHANNEL = "omnibuddy:projects:list";
 export const PROJECT_CHOOSE_CHANNEL = "omnibuddy:projects:choose";
 export const PROJECT_RENAME_CHANNEL = "omnibuddy:projects:rename";
 export const PROJECT_REMOVE_CHANNEL = "omnibuddy:projects:remove";
+export const CONVERSATION_LIST_CHANNEL = "omnibuddy:conversations:list";
+export const CONVERSATION_CREATE_CHANNEL = "omnibuddy:conversations:create";

@@ -20,8 +20,8 @@ function requiredString(value: unknown): string {
 }
 
 /** Whitelisted project-directory IPC owned by the Desktop host. */
-export function registerProjectHandlers(projectFilePath: string): void {
-  const projects = new ProjectDirectories(projectFilePath);
+export function registerProjectHandlers(projectFilePath: string, piAgentDir: string): void {
+  const projects = new ProjectDirectories(projectFilePath, piAgentDir);
   ipcMain.handle(PROJECT_LIST_CHANNEL, (event) => { owningWindow(event); return projects.list(); });
   ipcMain.handle(PROJECT_CHOOSE_CHANNEL, async (event) => {
     const window = owningWindow(event);

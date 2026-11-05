@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain } from "electron";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { existsSync } from "node:fs";
 import type { AppInfo } from "@omnibuddy/contracts";
 import { homedir } from "node:os";
@@ -7,6 +7,8 @@ import { appConfig } from "../../../../app.config.js";
 import { observeWindowState, registerWindowControlHandlers, registerWindowShortcuts } from "./window-controls";
 import { resolveWindowChromeOptions } from "./window-chrome";
 import { registerProjectHandlers } from "./project-handlers";
+import { registerConversationHandlers } from "./conversation-handlers";
+import { ensureAppDirectories, resolveAppDirectories } from "./app-directories";
 import { APP_INFO_CHANNEL } from "../shared/ipc.js";
 import { isAppUpdateSupported, registerUpdateHandlers, startUpdateChecks } from "./updater.js";
 
@@ -27,12 +29,6 @@ function registerAppInfoHandler(): void {
     updateSupported: isAppUpdateSupported(),
     platform: process.platform,
   }));
-}
-
-/** Resolve the app-specific directory for persisted project bookmarks. */
-async function resolveProjectDirectory(): Promise<string> {
-  const home = homedir();
-  return join(home, app.isPackaged ? ".omni-buddy" : ".omni-buddy-dev");
 }
 
 // Keep the native app name in sync with the configurable display name.
@@ -61,11 +57,12 @@ function createMainWindow(): void {
   void window.loadFile(resolveDesktopAsset("dist", "renderer", "index.html"));
 }
 
-void app.whenReady().then(() => {
+void app.whenReady().then(async () => {
   registerAppInfoHandler();
-  return resolveProjectDirectory();
-}).then((projectDirectory) => {
-  registerProjectHandlers(join(projectDirectory, "projects.json"));
+  const directories = resolveAppDirectories(homedir(), app.isPackaged);
+  await ensureAppDirectories(directories);
+  registerProjectHandlers(directories.projectFilePath, directories.piAgentDir);
+  registerConversationHandlers(directories.dailyCwd, directories.piAgentDir, directories.projectFilePath);
   registerWindowControlHandlers({ allowDevTools: !app.isPackaged });
   registerUpdateHandlers();
   createMainWindow();

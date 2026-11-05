@@ -17,6 +17,21 @@ export interface ProjectControls {
   rename(projectId: string, name: string): Promise<void>;
   remove(projectId: string): Promise<void>;
 }
+
+/** Pi session metadata safe to expose to the renderer. */
+export interface ConversationSummary {
+  id: string;
+  cwd: string;
+  title: string;
+  createdAt: number;
+  modifiedAt: number;
+}
+
+/** Local Pi session operations, grouped by the selected working directory. */
+export interface ConversationControls {
+  list(projectId?: string): Promise<ConversationSummary[]>;
+  create(projectId?: string): Promise<ConversationSummary>;
+}
 /** Desktop's BrowserWindow owns this state; UI only keeps a display snapshot. */
 export interface WindowState {
   maximized: boolean;
@@ -86,4 +101,6 @@ export interface UiRuntime {
   platform?: HostPlatform;
   /** Local project-directory operations are available only in Desktop. */
   projects?: ProjectControls;
+  /** Local Pi session operations are available only in Desktop. */
+  conversations?: ConversationControls;
 }

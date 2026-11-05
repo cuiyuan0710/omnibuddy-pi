@@ -11,6 +11,7 @@ const runtime: UiRuntime = {
   windowControls: window.omniBuddy.windowControls,
   platform: window.omniBuddy.platform,
   projects: window.omniBuddy.projects,
+  conversations: window.omniBuddy.conversations,
 };
 
 const rootElement = document.getElementById("root");
