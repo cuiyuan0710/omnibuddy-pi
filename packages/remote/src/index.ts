@@ -1,3 +1,6 @@
+import type { BuiltinProvider, BuiltinProviderCatalog } from "@omnibuddy/contracts";
+import { piBuiltinProvidersPath } from "@omnibuddy/contracts/pi-provider";
+
 export interface RemoteAgentTransportOptions {
   /** Gateway API origin or a base URL ending in a path prefix. */
   baseUrl: string | URL;
@@ -7,6 +10,33 @@ export interface RemoteAgentTransportOptions {
   credentials?: RequestCredentials;
   /** Injectable fetch implementation for host integration. */
   fetch?: typeof globalThis.fetch;
+}
+
+export interface RemoteBuiltinProviderClientOptions extends RemoteAgentTransportOptions {
+  /** Gateway bearer token. Kept in the host, never hard-coded in browser code. */
+  token: string;
+}
+
+/** A client for the provider-catalog proof of concept's single operation. */
+export function createRemoteBuiltinProviderClient(
+  options: RemoteBuiltinProviderClientOptions,
+): BuiltinProviderCatalog {
+  const headers = new Headers(options.headers);
+  headers.set("authorization", `Bearer ${options.token}`);
+  const transport = createRemoteAgentTransport({ ...options, headers });
+
+  return {
+    async getBuiltinProviders(): Promise<BuiltinProvider[]> {
+      const response = await transport.request(piBuiltinProvidersPath);
+      if (!response.ok) {
+        const detail = await response.text();
+        throw new Error(
+          `Gateway returned ${response.status}${detail ? `: ${detail}` : ""}`,
+        );
+      }
+      return await response.json() as BuiltinProvider[];
+    },
+  };
 }
 
 export interface RemoteAgentTransport {

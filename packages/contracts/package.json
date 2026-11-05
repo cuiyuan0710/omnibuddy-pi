@@ -10,9 +10,16 @@
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"
+    },
+    "./pi-provider": {
+      "types": "./src/pi-provider-path.d.ts",
+      "import": "./src/pi-provider-path.js"
     }
   },
   "devDependencies": {
     "typescript": "^5.8.2"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.5.0"
   }
 }

@@ -2,7 +2,7 @@
 
 ## 目标与边界
 
-本文记录 OmniBuddy Web Remote Agent 的讨论结论和建议架构，供后续继续评审。本阶段是方案文档，不代表远端实现已经存在。
+本文记录 OmniBuddy Web Remote Agent 的讨论结论和建议架构，供后续继续评审。当前已实现一个 Provider-only 连接验证，细节见 [provider-catalog-poc.md](./provider-catalog-poc.md)；本文描述的工作区、Session、事件流、多用户等其余内容仍是后续方案，不代表已经实现。
 
 长期目标是让用户通过 Web 页面连接到自托管服务，在服务器上运行 Pi Agent，并操作服务器上的项目工作区；目标部署模型是每个用户拥有一个独立 Agent 容器。当前方案讨论先以单个固定用户和预先启动的固定 Agent 容器验证 Web Remote 链路。Pi Runtime 在 Agent 容器内运行，浏览器不运行 Pi SDK，也不直接访问 Agent 容器。
 
@@ -51,7 +51,7 @@ OmniBuddy Gateway（公网入口）
 24. **命令与事件流分离。** `POST` 启动 Agent turn 并返回 `runId`；浏览器通过独立的 `GET` SSE 端点订阅该 Session/turn 的事件。SSE 连接不是任务本身。
 25. **prompt 请求具有幂等性。** 每次 prompt 携带客户端生成的 `requestId`；同一个 Session 收到重复 `requestId` 时返回原 `runId`，不重复执行。Agent 持久化必要的 requestId/runId/状态元数据，不因此保存完整流式事件日志。
 26. **同一 Pi Session 同时只允许一个 active turn。** 不同 Session 可以并行运行；同一 Session 对不同 requestId 的并发 turn 请求在已有 turn 运行时拒绝，不排队、不覆盖。
-27. **本轮只做调研和讨论。** 本文是架构草案，尚未开始编码或部署。
+27. **本节是早期讨论结论。** 随后已实现仅查询 Pi 内置 Provider ID 的最小连接验证；完整 Agent 会话、工作区和事件流功能仍未实现。
 
 ### 当前阶段：固定 Agent 容器
 

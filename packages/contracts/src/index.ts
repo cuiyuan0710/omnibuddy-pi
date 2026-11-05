@@ -1,6 +1,15 @@
+import type { BuiltinProvider } from "@earendil-works/pi-ai/providers/all";
 import type { HostPlatform, WindowChrome } from "./window-chrome.js";
 
 export * from "./agent.js";
+export type { BuiltinProvider };
+
+export { piBuiltinProvidersPath } from "./pi-provider-path.js";
+
+/** The Pi SDK's unmodified built-in provider IDs. */
+export interface BuiltinProviderCatalog {
+  getBuiltinProviders(): Promise<BuiltinProvider[]>;
+}
 
 export {
   resolveTrafficLightPosition,

@@ -12,10 +12,12 @@
       "name": "@omnibuddy/agent-pi",
       "version": "0.1.0",
       "dependencies": {
+        "@earendil-works/pi-ai": "1.5.0",
         "@earendil-works/pi-coding-agent": "1.5.0",
         "@omnibuddy/contracts": "workspace:*",
       },
       "devDependencies": {
+        "@types/node": "^22.18.0",
         "typescript": "^5.9.0",
       },
     },
@@ -30,9 +32,24 @@
         "typescript": "^5.9.0",
       },
     },
+    "packages/agent-server": {
+      "name": "@omnibuddy/agent-server",
+      "version": "0.1.0",
+      "dependencies": {
+        "@omnibuddy/agent-pi": "workspace:*",
+        "@omnibuddy/contracts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.18.0",
+        "typescript": "^5.9.0",
+      },
+    },
     "packages/contracts": {
       "name": "@omnibuddy/contracts",
       "version": "0.1.0",
+      "dependencies": {
+        "@earendil-works/pi-ai": "1.5.0",
+      },
       "devDependencies": {
         "typescript": "^5.8.2",
       },
@@ -69,6 +86,17 @@
         "@omnibuddy/contracts": "workspace:*",
       },
       "devDependencies": {
+        "typescript": "^5.9.0",
+      },
+    },
+    "packages/gateway": {
+      "name": "@omnibuddy/gateway",
+      "version": "0.1.0",
+      "dependencies": {
+        "@omnibuddy/contracts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.18.0",
         "typescript": "^5.9.0",
       },
     },
@@ -366,11 +394,15 @@
 
     "@omnibuddy/agent-runtime": ["@omnibuddy/agent-runtime@workspace:packages/agent-runtime"],
 
+    "@omnibuddy/agent-server": ["@omnibuddy/agent-server@workspace:packages/agent-server"],
+
     "@omnibuddy/contracts": ["@omnibuddy/contracts@workspace:packages/contracts"],
 
     "@omnibuddy/desktop": ["@omnibuddy/desktop@workspace:packages/desktop"],
 
     "@omnibuddy/domain": ["@omnibuddy/domain@workspace:packages/domain"],
+
+    "@omnibuddy/gateway": ["@omnibuddy/gateway@workspace:packages/gateway"],
 
     "@omnibuddy/remote": ["@omnibuddy/remote@workspace:packages/remote"],
 

@@ -1,0 +1,13 @@
+.git
+.env*
+node_modules
+**/node_modules
+dist
+**/dist
+packages/desktop/release
+packages/desktop/assets/omnibuddy.icns
+out
+.vite
+.bun
+.tmp
+.workbuddy
