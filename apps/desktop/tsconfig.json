@@ -3,9 +3,8 @@
   "compilerOptions": {
     "types": ["node", "vite/client"],
     "paths": {
-      "@/*": ["../ui/src/*"],
-      "@omnibuddy/contracts": ["../contracts/src/index.ts"],
-      "@omnibuddy/ui": ["../ui/src/index.ts"]
+      "@/*": ["../../packages/ui/src/*"],
+      "@omnibuddy/contracts": ["../../packages/contracts/src/index.ts"]
     }
   },
   "include": ["src", "vite.config.ts"]

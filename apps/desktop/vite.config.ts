@@ -20,7 +20,7 @@ export default defineConfig({
   base: "./",
   resolve: {
     alias: {
-      "@": fileURLToPath(new URL("../ui/src/", import.meta.url)),
+      "@": fileURLToPath(new URL("../../packages/ui/src/", import.meta.url)),
     },
   },
   plugins: [

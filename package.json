@@ -10,8 +10,8 @@
     "packages/agent-pi",
     "packages/remote",
     "packages/ui",
-    "packages/desktop",
-    "packages/web"
+    "apps/desktop",
+    "apps/web"
   ],
   "scripts": {
     "build": "bun --workspaces --if-present run build",

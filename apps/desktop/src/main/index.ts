@@ -16,7 +16,7 @@ import { isAppUpdateSupported, registerUpdateHandlers, startUpdateChecks } from 
 function resolveDesktopAsset(...segments: string[]): string {
   const candidates = [
     join(app.getAppPath(), ...segments),
-    join(process.cwd(), "packages", "desktop", ...segments),
+    join(process.cwd(), "apps", "desktop", ...segments),
   ];
   return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
 }

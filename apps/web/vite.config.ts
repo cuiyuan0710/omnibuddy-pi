@@ -21,7 +21,7 @@ export default defineConfig({
   resolve: {
     // ui 包内部使用 `@/` 别名指向自己的源码。
     alias: {
-      "@": fileURLToPath(new URL("../ui/src/", import.meta.url)),
+      "@": fileURLToPath(new URL("../../packages/ui/src/", import.meta.url)),
     },
     // workspace 里 ui 包自带一份 react，避免两个实例导致 hooks 失效。
     dedupe: ["react", "react-dom"],

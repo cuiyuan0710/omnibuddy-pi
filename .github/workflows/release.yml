@@ -37,9 +37,9 @@ jobs:
         with:
           name: desktop-windows
           path: |
-            packages/desktop/release/out/*.exe
-            packages/desktop/release/out/*.blockmap
-            packages/desktop/release/out/latest.yml
+            apps/desktop/release/out/*.exe
+            apps/desktop/release/out/*.blockmap
+            apps/desktop/release/out/latest.yml
           if-no-files-found: error
 
   build-macos:
@@ -67,8 +67,8 @@ jobs:
         with:
           name: desktop-macos-${{ matrix.arch }}
           path: |
-            packages/desktop/release/out/*.dmg
-            packages/desktop/release/out/*.zip
+            apps/desktop/release/out/*.dmg
+            apps/desktop/release/out/*.zip
           if-no-files-found: error
 
   build-linux:
@@ -88,10 +88,10 @@ jobs:
         with:
           name: desktop-linux
           path: |
-            packages/desktop/release/out/*.AppImage
-            packages/desktop/release/out/*.deb
-            packages/desktop/release/out/*.blockmap
-            packages/desktop/release/out/latest-linux.yml
+            apps/desktop/release/out/*.AppImage
+            apps/desktop/release/out/*.deb
+            apps/desktop/release/out/*.blockmap
+            apps/desktop/release/out/latest-linux.yml
           if-no-files-found: error
 
   publish:

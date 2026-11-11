@@ -2,8 +2,8 @@
 
 node_modules/
 dist/
-packages/desktop/release/
-packages/desktop/assets/omnibuddy.icns
+apps/desktop/release/
+apps/desktop/assets/omnibuddy.icns
 out/
 .vite/
 .bun/
