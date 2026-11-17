@@ -8,6 +8,8 @@ import { observeWindowState, registerWindowControlHandlers, registerWindowShortc
 import { resolveWindowChromeOptions } from "./window-chrome";
 import { registerProjectHandlers } from "./project-handlers";
 import { registerConversationHandlers } from "./conversation-handlers";
+import { RemoteHostManager } from "./remote-host-manager";
+import { registerRemoteHostHandlers } from "./remote-host-handlers";
 import { ensureAppDirectories, resolveAppDirectories } from "./app-directories";
 import { APP_INFO_CHANNEL } from "../shared/ipc.js";
 import { isAppUpdateSupported, registerUpdateHandlers, startUpdateChecks } from "./updater.js";
@@ -61,12 +63,22 @@ void app.whenReady().then(async () => {
   registerAppInfoHandler();
   const directories = resolveAppDirectories(homedir(), app.isPackaged);
   await ensureAppDirectories(directories);
+  const remoteHosts = await RemoteHostManager.create(
+    join(directories.home, "remote-hosts.json"),
+    join(directories.home, "remote-host-keys"),
+  );
   registerProjectHandlers(directories.projectFilePath, directories.piAgentDir);
-  registerConversationHandlers(directories.dailyCwd, directories.piAgentDir, directories.projectFilePath);
+  const conversations = registerConversationHandlers(directories.dailyCwd, directories.piAgentDir, directories.projectFilePath, remoteHosts);
+  registerRemoteHostHandlers(remoteHosts);
   registerWindowControlHandlers({ allowDevTools: !app.isPackaged });
   registerUpdateHandlers();
   createMainWindow();
   startUpdateChecks();
+
+  app.on("before-quit", () => {
+    conversations.dispose();
+    remoteHosts.dispose();
+  });
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {

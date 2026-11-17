@@ -17,12 +17,16 @@ export type AgentRunTerminalStatus = Extract<
 export interface AgentRunRequest {
   sessionId: string;
   requestId: string;
+  /** Working directory on the host that owns the session. */
+  cwd: string;
   prompt: string;
 }
 
 /** Opaque event envelope; payload preserves the provider's full event shape. */
 export interface AgentEventEnvelope {
   sessionId: string;
+  /** Present for a run on a remote SSH host. */
+  hostId?: string;
   sequence?: number;
   sdkVersion?: string;
   payload: unknown;
@@ -41,4 +45,52 @@ export interface AgentRunner {
     onEvent: (event: AgentEventEnvelope) => void,
   ): Promise<AgentRunHandle>;
   abort(runId: string): Promise<void>;
+}
+
+/** Safe public view of a saved SSH target. */
+export interface RemoteHostSummary {
+  id: string;
+  label: string;
+  /** Publicly reachable host name or OpenSSH config alias for the prestarted container. */
+  sshTarget: string;
+  /** Published SSH port that forwards to port 22 inside the container. */
+  port: number;
+  authMethod: RemoteHostAuthMethod;
+  username: string;
+  /** Public half of the local key; the user installs it in the container before connecting. */
+  clientPublicKey?: string;
+  status: "disconnected" | "connecting" | "connected" | "error";
+  error?: string;
+}
+
+export type RemoteHostAuthMethod = "key" | "password";
+
+export interface RemoteHostInput {
+  label: string;
+  sshTarget: string;
+  port: number;
+  authMethod: RemoteHostAuthMethod;
+  username: string;
+  /** Only provided for password authentication; never returned in RemoteHostSummary. */
+  password?: string;
+}
+
+export interface RemoteWorkspaceSummary {
+  name: string;
+  /** Absolute path inside the remote worker's /workspaces mount. */
+  path: string;
+}
+
+/** Direct SSH access to a prestarted remote worker; private keys never cross IPC. */
+export interface RemoteHostControls {
+  list(): Promise<RemoteHostSummary[]>;
+  add(input: RemoteHostInput): Promise<RemoteHostSummary>;
+  /** Returns only the public half of this host's locally stored SSH key. */
+  publicKey(hostId: string): Promise<string>;
+  remove(hostId: string): Promise<void>;
+  connect(hostId: string): Promise<RemoteHostSummary>;
+  disconnect(hostId: string): Promise<void>;
+  listWorkspaces(hostId: string): Promise<RemoteWorkspaceSummary[]>;
+  createWorkspace(hostId: string, name: string): Promise<RemoteWorkspaceSummary>;
+  setApiKey(hostId: string, provider: "anthropic" | "openai" | "google" | "openrouter" | "deepseek", apiKey: string): Promise<void>;
 }

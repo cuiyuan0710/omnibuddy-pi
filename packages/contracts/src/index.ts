@@ -1,4 +1,5 @@
 import type { HostPlatform, WindowChrome } from "./window-chrome.js";
+import type { AgentEventEnvelope, RemoteHostControls } from "./agent.js";
 
 export * from "./agent.js";
 
@@ -22,16 +23,34 @@ export interface ProjectControls {
 export interface ConversationSummary {
   id: string;
   cwd: string;
+  hostId?: string;
   title: string;
   createdAt: number;
   modifiedAt: number;
 }
 
+/** Text shown when a persisted Pi conversation is reopened. */
+export interface ConversationMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+}
+
 /** Local Pi session operations, grouped by the selected working directory. */
 export interface ConversationControls {
-  list(projectId?: string): Promise<ConversationSummary[]>;
-  create(projectId?: string): Promise<ConversationSummary>;
+  list(projectId?: string, hostId?: string, cwd?: string): Promise<ConversationSummary[]>;
+  create(projectId?: string, hostId?: string, cwd?: string): Promise<ConversationSummary>;
+  history(sessionId: string, cwd: string, hostId?: string): Promise<ConversationMessage[]>;
+  startTurn(request: {
+    sessionId: string;
+    cwd: string;
+    prompt: string;
+    hostId?: string;
+  }): Promise<{ runId: string }>;
+  abort(runId: string): Promise<void>;
+  subscribe(handler: (event: AgentEventEnvelope) => void): () => void;
 }
+
 /** Desktop's BrowserWindow owns this state; UI only keeps a display snapshot. */
 export interface WindowState {
   maximized: boolean;
@@ -103,4 +122,6 @@ export interface UiRuntime {
   projects?: ProjectControls;
   /** Local Pi session operations are available only in Desktop. */
   conversations?: ConversationControls;
+  /** Remote SSH hosts and their Dockerized Pi worker lifecycle. */
+  remoteHosts?: RemoteHostControls;
 }

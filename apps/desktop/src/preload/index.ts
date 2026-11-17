@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { AppInfo, AppUpdater, AppUpdateState, ConversationControls, HostPlatform, WindowControls, WindowState } from "@omnibuddy/contracts";
+import type { AgentEventEnvelope, AppInfo, AppUpdater, AppUpdateState, ConversationControls, HostPlatform, RemoteHostControls, WindowControls, WindowState } from "@omnibuddy/contracts";
 import { appConfig } from "../../../../app.config.js";
 import {
   APP_INFO_CHANNEL,
@@ -9,7 +9,12 @@ import {
   WINDOW_RELOAD_CHANNEL, WINDOW_ZOOM_IN_CHANNEL, WINDOW_ZOOM_OUT_CHANNEL,
   WINDOW_RESET_ZOOM_CHANNEL,
   PROJECT_LIST_CHANNEL, PROJECT_CHOOSE_CHANNEL, PROJECT_RENAME_CHANNEL, PROJECT_REMOVE_CHANNEL,
-  CONVERSATION_LIST_CHANNEL, CONVERSATION_CREATE_CHANNEL,
+  CONVERSATION_LIST_CHANNEL, CONVERSATION_CREATE_CHANNEL, CONVERSATION_HISTORY_CHANNEL,
+  CONVERSATION_START_CHANNEL, CONVERSATION_ABORT_CHANNEL, CONVERSATION_EVENT_CHANNEL,
+  REMOTE_HOST_LIST_CHANNEL, REMOTE_HOST_ADD_CHANNEL, REMOTE_HOST_REMOVE_CHANNEL,
+  REMOTE_HOST_CONNECT_CHANNEL, REMOTE_HOST_DISCONNECT_CHANNEL,
+  REMOTE_HOST_LIST_WORKSPACES_CHANNEL, REMOTE_HOST_CREATE_WORKSPACE_CHANNEL,
+  REMOTE_HOST_SET_API_KEY_CHANNEL, REMOTE_HOST_PUBLIC_KEY_CHANNEL,
   UPDATE_STATE_CHANNEL, UPDATE_CHECK_CHANNEL, UPDATE_DOWNLOAD_CHANNEL, UPDATE_INSTALL_CHANNEL, UPDATE_STATE_CHANGED_CHANNEL,
 } from "../shared/ipc.js";
 
@@ -53,7 +58,26 @@ contextBridge.exposeInMainWorld("omniBuddy", {
     remove: (id: string) => ipcRenderer.invoke(PROJECT_REMOVE_CHANNEL, id),
   },
   conversations: {
-    list: (projectId?: string) => ipcRenderer.invoke(CONVERSATION_LIST_CHANNEL, projectId),
-    create: (projectId?: string) => ipcRenderer.invoke(CONVERSATION_CREATE_CHANNEL, projectId),
+    list: (projectId?: string, hostId?: string, cwd?: string) => ipcRenderer.invoke(CONVERSATION_LIST_CHANNEL, projectId, hostId, cwd),
+    create: (projectId?: string, hostId?: string, cwd?: string) => ipcRenderer.invoke(CONVERSATION_CREATE_CHANNEL, projectId, hostId, cwd),
+    history: (sessionId: string, cwd: string, hostId?: string) => ipcRenderer.invoke(CONVERSATION_HISTORY_CHANNEL, sessionId, cwd, hostId),
+    startTurn: (request) => ipcRenderer.invoke(CONVERSATION_START_CHANNEL, request),
+    abort: (runId) => ipcRenderer.invoke(CONVERSATION_ABORT_CHANNEL, runId),
+    subscribe: (handler) => {
+      const listener = (_event: Electron.IpcRendererEvent, agentEvent: AgentEventEnvelope) => handler(agentEvent);
+      ipcRenderer.on(CONVERSATION_EVENT_CHANNEL, listener);
+      return () => { ipcRenderer.removeListener(CONVERSATION_EVENT_CHANNEL, listener); };
+    },
   } satisfies ConversationControls,
+  remoteHosts: {
+    list: () => ipcRenderer.invoke(REMOTE_HOST_LIST_CHANNEL),
+    add: (input) => ipcRenderer.invoke(REMOTE_HOST_ADD_CHANNEL, input),
+    publicKey: (hostId) => ipcRenderer.invoke(REMOTE_HOST_PUBLIC_KEY_CHANNEL, hostId),
+    remove: (hostId) => ipcRenderer.invoke(REMOTE_HOST_REMOVE_CHANNEL, hostId),
+    connect: (hostId) => ipcRenderer.invoke(REMOTE_HOST_CONNECT_CHANNEL, hostId),
+    disconnect: (hostId) => ipcRenderer.invoke(REMOTE_HOST_DISCONNECT_CHANNEL, hostId),
+    listWorkspaces: (hostId) => ipcRenderer.invoke(REMOTE_HOST_LIST_WORKSPACES_CHANNEL, hostId),
+    createWorkspace: (hostId, name) => ipcRenderer.invoke(REMOTE_HOST_CREATE_WORKSPACE_CHANNEL, hostId, name),
+    setApiKey: (hostId, provider, apiKey) => ipcRenderer.invoke(REMOTE_HOST_SET_API_KEY_CHANNEL, hostId, provider, apiKey),
+  } satisfies RemoteHostControls,
 });

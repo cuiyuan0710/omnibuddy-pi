@@ -12,6 +12,7 @@ const runtime: UiRuntime = {
   platform: window.omniBuddy.platform,
   projects: window.omniBuddy.projects,
   conversations: window.omniBuddy.conversations,
+  remoteHosts: window.omniBuddy.remoteHosts,
 };
 
 const rootElement = document.getElementById("root");

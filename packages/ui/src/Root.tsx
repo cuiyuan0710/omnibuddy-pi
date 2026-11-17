@@ -5,7 +5,7 @@ import { AppInfoPanel } from "@/features/about/app-info-panel";
 import { UpdatePrompt } from "@/features/about/update-prompt";
 import { AppSidebar, type WorkspaceSection } from "@/components/app/app-sidebar";
 import { AppTitleBar } from "@/components/app/app-title-bar";
-import { SettingsDialog } from "@/components/app/settings-dialog";
+import { SettingsDialog, type SettingsSection } from "@/components/app/settings-dialog";
 import { AgentWorkspacePanel } from "@/features/agent/agent-workspace-panel";
 import { CapabilityCenterPanel } from "@/features/capabilities/capability-center-panel";
 import { UiShowcasePanel } from "@/features/showcase/ui-showcase-panel";
@@ -37,13 +37,18 @@ export function Root({ runtime }: RootProps) {
   const [activeSection, setActiveSection] = useState<WorkspaceSection>("agent");
   const [selectedProject, setSelectedProject] = useState<WorkspaceProject>();
   const [selectedConversation, setSelectedConversation] = useState<ConversationSummary>();
+  const [selectedRemote, setSelectedRemote] = useState<{ hostId: string; cwd: string }>();
   const [projectRefreshToken, setProjectRefreshToken] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("appearance");
   // 宿主不提供窗口能力（浏览器构建）时整条标题栏不渲染。
   const windowControls = runtime.windowControls;
 
   function openNewConversation(project?: WorkspaceProject): void {
-    if (project) setSelectedProject(project);
+    if (project) {
+      setSelectedProject(project);
+      setSelectedRemote(undefined);
+    }
     setSelectedConversation(undefined);
     setActiveSection("agent");
   }
@@ -54,6 +59,7 @@ export function Root({ runtime }: RootProps) {
       const project = await runtime.projects.choose();
       if (!project) return;
       setSelectedProject(project);
+      setSelectedRemote(undefined);
       setSelectedConversation(undefined);
       setProjectRefreshToken((value) => value + 1);
     } catch (error) {
@@ -65,7 +71,13 @@ export function Root({ runtime }: RootProps) {
     <div className="flex h-svh w-full flex-col overflow-hidden">
       <TooltipProvider delay={250}>
         <UpdatePrompt updater={runtime.updater} appName={runtime.appName} />
-        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+        <SettingsDialog
+          runtime={runtime}
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
+          section={settingsSection}
+          onSectionChange={setSettingsSection}
+        />
         <SidebarProvider
           open={sidebarExpanded}
           onOpenChange={setSidebarExpanded}
@@ -80,23 +92,29 @@ export function Root({ runtime }: RootProps) {
               runtime={runtime}
               activeSection={activeSection}
               onSectionChange={setActiveSection}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenSettings={() => {
+                setSettingsSection("appearance");
+                setSettingsOpen(true);
+              }}
               onNewConversation={() => openNewConversation()}
               selectedConversation={selectedConversation}
-              refreshToken={0}
+              refreshToken={projectRefreshToken}
               projectRefreshToken={projectRefreshToken}
               onSelectProject={(project) => {
                 setSelectedProject(project);
+                setSelectedRemote(undefined);
                 setSelectedConversation(undefined);
                 setActiveSection("agent");
               }}
               onSelectDailyConversation={(conversation) => {
                 setSelectedProject(undefined);
+                setSelectedRemote(undefined);
                 setSelectedConversation(conversation);
                 setActiveSection("agent");
               }}
               onSelectProjectConversation={(conversation, project) => {
                 setSelectedProject(project);
+                setSelectedRemote(undefined);
                 setSelectedConversation(conversation);
                 setActiveSection("agent");
               }}
@@ -107,9 +125,23 @@ export function Root({ runtime }: RootProps) {
                 <div className="mx-auto w-full max-w-4xl">
                   {activeSection === "agent" && (
                     <AgentWorkspacePanel
+                      runtime={runtime}
                       appName={runtime.appName}
                       projectName={selectedProject?.name}
+                      projectId={selectedProject?.id}
+                      selectedConversation={selectedConversation}
+                      selectedHostId={selectedRemote?.hostId ?? selectedConversation?.hostId}
+                      selectedCwd={selectedRemote?.cwd ?? (selectedConversation?.hostId ? selectedConversation.cwd : undefined)}
                       onChooseProject={() => void chooseProject()}
+                      onChooseRemoteHost={runtime.remoteHosts ? () => {
+                        setSettingsSection("ssh-hosts");
+                        setSettingsOpen(true);
+                      } : undefined}
+                      onConversationCreated={(conversation) => {
+                        setSelectedConversation(conversation);
+                        setProjectRefreshToken((value) => value + 1);
+                      }}
+                      onSelectRemoteConversation={setSelectedConversation}
                     />
                   )}
                   {activeSection === "capabilities" && <CapabilityCenterPanel />}

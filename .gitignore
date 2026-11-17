@@ -4,6 +4,7 @@ node_modules/
 dist/
 apps/desktop/release/
 apps/desktop/assets/omnibuddy.icns
+apps/ssh_password
 out/
 .vite/
 .bun/

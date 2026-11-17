@@ -1,4 +1,4 @@
-import type { AppInfo, AppUpdater, ConversationControls, HostPlatform, ProjectControls, WindowControls } from "@omnibuddy/contracts";
+import type { AppInfo, AppUpdater, ConversationControls, HostPlatform, ProjectControls, RemoteHostControls, WindowControls } from "@omnibuddy/contracts";
 
 declare global {
   interface Window {
@@ -10,6 +10,7 @@ declare global {
       windowControls: WindowControls;
       projects: ProjectControls;
       conversations: ConversationControls;
+      remoteHosts: RemoteHostControls;
     };
   }
 }

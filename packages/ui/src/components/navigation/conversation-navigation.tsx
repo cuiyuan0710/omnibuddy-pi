@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { MessageSquare } from "lucide-react";
 import type { ConversationSummary, UiRuntime } from "@omnibuddy/contracts";
 
 import { NavigationEmptyRow } from "./navigation-empty-row";
@@ -72,7 +71,6 @@ export function ConversationNavigation({
                     title={conversation.cwd}
                     onClick={() => onSelectConversation(conversation)}
                   >
-                    <MessageSquare aria-hidden="true" />
                     <span>{conversation.title}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>

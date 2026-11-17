@@ -1,5 +1,6 @@
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { appConfig } from "../../../app.config.js";
 
 const desktopRoot = join(import.meta.dir, "..");
@@ -30,6 +31,11 @@ writeFileSync(icnsPath, icns);
 rmSync(appDir, { recursive: true, force: true });
 mkdirSync(appDir, { recursive: true });
 cpSync(distDir, join(appDir, "dist"), { recursive: true });
+const ssh2Require = createRequire(import.meta.resolve("ssh2"));
+for (const dependency of ["ssh2", "asn1", "bcrypt-pbkdf", "safer-buffer", "tweetnacl"]) {
+  const packageJson = ssh2Require.resolve(`${dependency}/package.json`);
+  cpSync(dirname(packageJson), join(appDir, "node_modules", dependency), { recursive: true, dereference: true });
+}
 writeFileSync(
   join(appDir, "package.json"),
   `${JSON.stringify(
@@ -37,12 +43,12 @@ writeFileSync(
       name: "omnibuddy",
       productName: appConfig.displayName,
       version: appConfig.version,
-      description: "OmniBuddy desktop application",
+      description: `${appConfig.displayName} desktop application`,
       homepage: appConfig.homepage,
       author: appConfig.maintainer,
       private: true,
-      type: "commonjs",
-      main: "dist/main/index.cjs",
+      type: "module",
+      main: "dist/main/index.mjs",
     },
     null,
     2,

@@ -1,0 +1,747 @@
+import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { promisify } from "node:util";
+import { safeStorage } from "electron";
+import { appConfig } from "../../../../app.config.js";
+import type { Client, ClientChannel } from "ssh2";
+import type {
+  AgentEventEnvelope,
+  AgentRunRequest,
+  AgentRunTerminalStatus,
+  ConversationMessage,
+  RemoteHostInput,
+  RemoteHostSummary,
+  RemoteWorkspaceSummary,
+} from "@omnibuddy/contracts";
+
+const execFileAsync = promisify(execFile);
+const require = createRequire(import.meta.url);
+const REMOTE_WORKER_COMMAND = "/usr/local/bin/omnibuddy-worker";
+const WORKER_REQUEST_TIMEOUT_MS = 30_000;
+const PROMPT_ACCEPTANCE_TIMEOUT_MS = 60_000;
+
+interface StoredHost {
+  id: string;
+  label: string;
+  sshTarget: string;
+  port: number;
+  authMethod: "key" | "password";
+  username: string;
+  passwordEncrypted?: string;
+  clientPublicKey?: string;
+}
+
+interface WorkerMessage {
+  type?: string;
+  id?: string;
+  ok?: boolean;
+  error?: string;
+  result?: unknown;
+  runId?: string;
+  sessionId?: string;
+  sequence?: number;
+  payload?: unknown;
+}
+
+interface PendingRequest {
+  timer: ReturnType<typeof setTimeout>;
+  resolve(value: WorkerMessage): void;
+  reject(error: Error): void;
+}
+
+interface PendingPrompt {
+  accepted: boolean;
+  acceptanceTimer: ReturnType<typeof setTimeout>;
+  accept(value: WorkerMessage): void;
+  reject(error: Error): void;
+  complete(status: AgentRunTerminalStatus): void;
+}
+
+/** Owns saved direct container endpoints, local client keys and live worker SSH sessions. */
+export class RemoteHostManager {
+  private readonly hosts = new Map<string, StoredHost>();
+  private readonly connecting = new Map<string, Promise<RemoteHostSummary>>();
+  private readonly connectionAbortControllers = new Map<string, AbortController>();
+  private readonly workers = new Map<string, RemoteWorkerClient>();
+  private readonly statusErrors = new Map<string, string>();
+
+  private constructor(
+    private readonly hostsFilePath: string,
+    private readonly keysRoot: string,
+  ) {}
+
+  static async create(hostsFilePath: string, keysRoot: string): Promise<RemoteHostManager> {
+    const manager = new RemoteHostManager(hostsFilePath, keysRoot);
+    await mkdir(keysRoot, { recursive: true });
+    try {
+      const parsed = JSON.parse(await readFile(hostsFilePath, "utf8")) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const value of parsed) {
+          const host = parseStoredHost(value);
+          if (!host) continue;
+          manager.hosts.set(host.id, host);
+          if (host.authMethod === "password") continue;
+          try {
+            host.clientPublicKey = await manager.ensureClientKey(join(keysRoot, host.id, "id_ed25519"), host.id);
+          } catch (error) {
+            manager.statusErrors.set(host.id, errorMessage(error));
+          }
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    return manager;
+  }
+
+  async list(): Promise<RemoteHostSummary[]> {
+    return [...this.hosts.values()].map((host) => this.toSummary(host));
+  }
+
+  async add(input: RemoteHostInput): Promise<RemoteHostSummary> {
+    const label = requiredText(input.label, "主机名称", 80);
+    const sshTarget = workerSshHost(requiredText(input.sshTarget, "容器地址", 120));
+    validateSshTarget(sshTarget);
+    const port = validPort(input.port);
+    const username = requiredSshUsername(input.username);
+    const authMethod = input.authMethod === "password" ? "password" : input.authMethod === "key" ? "key" : undefined;
+    if (!authMethod) throw new Error("请选择 SSH 登录方式。");
+    if ([...this.hosts.values()].some((host) => host.sshTarget === sshTarget && host.port === port)) {
+      throw new Error("这个容器地址和端口已经添加。");
+    }
+
+    const host: StoredHost = { id: randomUUID(), label, sshTarget, port, authMethod, username };
+    if (authMethod === "password") {
+      const password = requiredSecret(input.password, "SSH 密码", 4096);
+      if (username === "omnibuddy" && password.includes(":")) throw new Error("随附容器的 SSH 密码不能包含冒号（:）。");
+      if (!hasSecurePasswordStorage()) throw new Error("系统安全存储不可用或加密等级不足，无法安全保存 SSH 密码。");
+      host.passwordEncrypted = safeStorage.encryptString(password).toString("base64");
+    }
+    try {
+      if (authMethod === "key") {
+        host.clientPublicKey = await this.ensureClientKey(join(this.keysRoot, host.id, "id_ed25519"), host.id);
+      }
+      this.hosts.set(host.id, host);
+      await this.persist();
+    } catch (error) {
+      this.hosts.delete(host.id);
+      throw error;
+    }
+    return this.toSummary(host);
+  }
+
+  async getClientPublicKey(hostId: string): Promise<string> {
+    const host = this.requireHost(hostId);
+    if (host.authMethod !== "key") throw new Error("此主机使用用户名和密码登录，不需要客户端公钥。");
+    host.clientPublicKey = await this.ensureClientKey(join(this.keysRoot, host.id, "id_ed25519"), host.id);
+    return host.clientPublicKey;
+  }
+
+  async remove(hostId: string): Promise<void> {
+    const host = this.requireHost(hostId);
+    await this.disconnect(hostId);
+    this.hosts.delete(hostId);
+    this.statusErrors.delete(hostId);
+    await this.persist();
+    const keyDirectory = resolve(this.keysRoot, host.id);
+    const relativeKeyDirectory = relative(resolve(this.keysRoot), keyDirectory);
+    if (!relativeKeyDirectory || relativeKeyDirectory.startsWith("..") || isAbsolute(relativeKeyDirectory)) {
+      throw new Error("拒绝删除 SSH 密钥目录之外的路径。");
+    }
+    await rm(keyDirectory, { recursive: true, force: true });
+  }
+
+  async connect(hostId: string): Promise<RemoteHostSummary> {
+    const existing = this.workers.get(hostId);
+    if (existing?.isAlive) return this.toSummary(this.requireHost(hostId));
+    const current = this.connecting.get(hostId);
+    if (current) return current;
+
+    const host = this.requireHost(hostId);
+    const controller = new AbortController();
+    this.connectionAbortControllers.set(hostId, controller);
+    const operation = this.connectDirect(host, controller.signal).finally(() => {
+      if (this.connectionAbortControllers.get(hostId) === controller) this.connectionAbortControllers.delete(hostId);
+      this.connecting.delete(hostId);
+    });
+    this.connecting.set(hostId, operation);
+    return operation;
+  }
+
+  async disconnect(hostId: string): Promise<void> {
+    this.requireHost(hostId);
+    this.connectionAbortControllers.get(hostId)?.abort();
+    const connecting = this.connecting.get(hostId);
+    if (connecting) {
+      try { await connecting; } catch { /* A cancelled connection is expected here. */ }
+    }
+    const worker = this.workers.get(hostId);
+    this.workers.delete(hostId);
+    this.statusErrors.delete(hostId);
+    worker?.close();
+  }
+
+  async listWorkspaces(hostId: string): Promise<RemoteWorkspaceSummary[]> {
+    const names = await this.request<string[]>(hostId, "list-workspaces", {});
+    return names.map((name) => ({ name, path: `/workspaces/${name}` }));
+  }
+
+  async createWorkspace(hostId: string, name: string): Promise<RemoteWorkspaceSummary> {
+    const result = await this.request<{ name: string; cwd: string }>(hostId, "create-workspace", { name });
+    return { name: result.name, path: result.cwd.startsWith("/") ? result.cwd : `/workspaces/${result.cwd}` };
+  }
+
+  async setApiKey(hostId: string, provider: "anthropic" | "openai" | "google" | "openrouter" | "deepseek", apiKey: string): Promise<void> {
+    const secret = requiredText(apiKey, "API 密钥", 4096);
+    await this.request(hostId, "set-api-key", { provider, apiKey: secret });
+  }
+
+  async listSessions(hostId: string, cwd: string): Promise<unknown[]> {
+    return this.request<unknown[]>(hostId, "list-sessions", { cwd });
+  }
+
+  async getSessionHistory(hostId: string, cwd: string, sessionId: string): Promise<ConversationMessage[]> {
+    return this.request<ConversationMessage[]>(hostId, "session-history", { cwd, sessionId });
+  }
+
+  async createSession(hostId: string, cwd: string): Promise<unknown> {
+    return this.request(hostId, "create-session", { cwd });
+  }
+
+  async startTurn(
+    hostId: string,
+    request: AgentRunRequest,
+    onEvent: (event: AgentEventEnvelope) => void,
+  ): Promise<{ runId: string; completion: Promise<AgentRunTerminalStatus> }> {
+    const client = this.requireWorker(hostId);
+    return client.startTurn(request, hostId, onEvent);
+  }
+
+  async abort(runId: string): Promise<void> {
+    const client = [...this.workers.values()].find((candidate) => candidate.hasRun(runId));
+    if (!client) throw new Error("找不到正在运行的远程任务，可能连接已断开。");
+    await client.abort(runId);
+  }
+
+  dispose(): void {
+    for (const controller of this.connectionAbortControllers.values()) controller.abort();
+    this.connectionAbortControllers.clear();
+    for (const worker of this.workers.values()) worker.close();
+    this.workers.clear();
+  }
+
+  private async connectDirect(host: StoredHost, signal: AbortSignal): Promise<RemoteHostSummary> {
+    this.statusErrors.delete(host.id);
+    const hostKey = join(this.keysRoot, host.id, "id_ed25519");
+    const knownHosts = join(this.keysRoot, host.id, "known_hosts");
+    try {
+      await mkdir(join(this.keysRoot, host.id), { recursive: true });
+      if (host.authMethod === "key") {
+        host.clientPublicKey = await this.ensureClientKey(hostKey, host.id);
+      }
+      const privateKey = host.authMethod === "key" ? await readFile(hostKey) : undefined;
+      const password = host.authMethod === "password"
+        ? this.decryptPassword(host)
+        : undefined;
+      this.assertConnectionActive(host.id, signal);
+      const worker = new RemoteWorkerClient({
+        target: workerSshHost(host.sshTarget),
+        port: host.port,
+        username: host.username,
+        ...(privateKey ? { privateKey } : {}),
+        ...(password ? { password } : {}),
+        authMethod: host.authMethod,
+        knownHostsFile: knownHosts,
+        hostKeyAlias: `omnibuddy-${host.id}`,
+      });
+      try {
+        await worker.waitUntilReady();
+        this.assertConnectionActive(host.id, signal);
+      } catch (error) {
+        worker.close();
+        throw error;
+      }
+      this.workers.get(host.id)?.close();
+      this.workers.set(host.id, worker);
+      return this.toSummary(host);
+    } catch (error) {
+      const message = errorMessage(error);
+      if (!signal.aborted && this.hosts.has(host.id)) this.statusErrors.set(host.id, message);
+      throw new Error(message);
+    }
+  }
+
+  private async ensureClientKey(identityFile: string, hostId: string): Promise<string> {
+    await mkdir(dirname(identityFile), { recursive: true });
+    try {
+      await readFile(identityFile);
+      await readFile(`${identityFile}.pub`);
+    } catch {
+      await rm(identityFile, { force: true });
+      await rm(`${identityFile}.pub`, { force: true });
+      await execFileAsync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", `omnibuddy:${hostId}`, "-f", identityFile], { windowsHide: true });
+    }
+    const publicKey = (await readFile(`${identityFile}.pub`, "utf8")).trim();
+    if (!publicKey.startsWith("ssh-ed25519 ")) throw new Error("本机 SSH 公钥格式不正确。");
+    return publicKey;
+  }
+
+  private decryptPassword(host: StoredHost): string {
+    if (!host.passwordEncrypted) throw new Error("此 SSH 主机没有保存密码，请删除后重新添加并输入密码。");
+    if (!hasSecurePasswordStorage()) throw new Error("系统安全存储不可用或加密等级不足，无法读取 SSH 密码。");
+    try {
+      return safeStorage.decryptString(Buffer.from(host.passwordEncrypted, "base64"));
+    } catch {
+      throw new Error("无法解密已保存的 SSH 密码。请删除此主机后重新添加。");
+    }
+  }
+
+  private assertConnectionActive(hostId: string, signal: AbortSignal): void {
+    if (signal.aborted || !this.hosts.has(hostId)) throw new Error("SSH 连接已取消。");
+  }
+
+  private async request<T>(hostId: string, command: string, values: Record<string, unknown>): Promise<T> {
+    const worker = this.requireWorker(hostId);
+    const response = await worker.request(command, values);
+    if (!response.ok) throw new Error(response.error || "远程 Pi 服务请求失败。");
+    return response.result as T;
+  }
+
+  private requireHost(hostId: string): StoredHost {
+    const host = this.hosts.get(hostId);
+    if (!host) throw new Error("SSH 主机不存在或已删除。");
+    return host;
+  }
+
+  private requireWorker(hostId: string): RemoteWorkerClient {
+    const worker = this.workers.get(hostId);
+    if (!worker?.isAlive) throw new Error("远程主机尚未连接，请先连接 SSH 主机。");
+    return worker;
+  }
+
+  private toSummary(host: StoredHost): RemoteHostSummary {
+    const worker = this.workers.get(host.id);
+    return {
+      id: host.id,
+      label: host.label,
+      sshTarget: host.sshTarget,
+      port: host.port,
+      authMethod: host.authMethod,
+      username: host.username,
+      ...(host.clientPublicKey ? { clientPublicKey: host.clientPublicKey } : {}),
+      status: worker?.isAlive ? "connected" : this.connecting.has(host.id) ? "connecting" : this.statusErrors.has(host.id) ? "error" : "disconnected",
+      ...(this.statusErrors.has(host.id) ? { error: this.statusErrors.get(host.id) } : {}),
+    };
+  }
+
+  private async persist(): Promise<void> {
+    await mkdir(dirname(this.hostsFilePath), { recursive: true });
+    const temporaryPath = `${this.hostsFilePath}.${randomUUID()}.tmp`;
+    await writeFile(temporaryPath, `${JSON.stringify([...this.hosts.values()], null, 2)}\n`, { mode: 0o600 });
+    await rename(temporaryPath, this.hostsFilePath);
+  }
+}
+
+interface RemoteWorkerOptions {
+  target: string;
+  port: number;
+  username: string;
+  privateKey?: Buffer;
+  password?: string;
+  authMethod: "key" | "password";
+  knownHostsFile: string;
+  hostKeyAlias: string;
+}
+
+class RemoteWorkerClient {
+  private readonly client: Client;
+  private channel?: ClientChannel;
+  private readonly pending = new Map<string, PendingRequest>();
+  private readonly prompts = new Map<string, PendingPrompt>();
+  private readonly abandonedPrompts = new Set<string>();
+  private readonly runs = new Map<string, string>();
+  private readonly ready: Promise<void>;
+  private resolveReady!: () => void;
+  private rejectReady!: (error: Error) => void;
+  private outputBuffer = "";
+  private diagnostics = "";
+  private alive = true;
+  private hostKeyError?: Error;
+
+  constructor(options: RemoteWorkerOptions) {
+    this.client = new (loadSsh2().Client)();
+    this.ready = new Promise<void>((resolveReady, rejectReady) => {
+      this.resolveReady = resolveReady;
+      this.rejectReady = rejectReady;
+    });
+    this.client.on("error", (error) => this.fail(this.hostKeyError ?? sshLoginError(error, options.authMethod)));
+    this.client.on("close", () => this.fail(new Error(`远程 SSH 服务已断开${this.diagnostics.trim() ? `：${this.diagnostics.trim()}` : ""}`)));
+    this.client.on("ready", () => {
+      this.client.exec(REMOTE_WORKER_COMMAND, { pty: false }, (error, channel) => {
+        if (error) {
+          this.fail(error);
+          return;
+        }
+        this.channel = channel;
+        channel.setEncoding("utf8");
+        channel.stderr.setEncoding("utf8");
+        channel.on("data", (chunk: string) => this.consume(chunk));
+        channel.stderr.on("data", (chunk: string) => {
+          this.diagnostics = `${this.diagnostics}${chunk}`.slice(-8000);
+        });
+        channel.on("error", (channelError: Error) => this.fail(channelError));
+        channel.on("close", () => this.fail(new Error(`远程 SSH 服务已断开${this.diagnostics.trim() ? `：${this.diagnostics.trim()}` : ""}`)));
+      });
+    });
+    this.client.connect({
+      host: options.target,
+      port: options.port,
+      username: options.username,
+      ...(options.privateKey ? { privateKey: options.privateKey } : {}),
+      ...(options.password ? { password: options.password } : {}),
+      authHandler: [options.authMethod === "password" ? "password" : "publickey"],
+      readyTimeout: 20_000,
+      hostVerifier: (key: Buffer, callback: (verified: boolean) => void) => {
+        void this.verifyHostKey(options.knownHostsFile, options.hostKeyAlias, key).then(callback).catch((error: unknown) => {
+          this.hostKeyError = error instanceof Error ? error : new Error(String(error));
+          callback(false);
+        });
+      },
+    });
+  }
+
+  get isAlive(): boolean { return this.alive; }
+
+  async waitUntilReady(): Promise<void> {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.ready,
+        new Promise<void>((_, reject) => {
+          timeout = setTimeout(() => reject(new Error(`等待远端 Pi 服务超时。${this.diagnostics.trim() ? ` ${this.diagnostics.trim()}` : ""}`)), 30000);
+        }),
+      ]);
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+  }
+
+  async request(command: string, values: Record<string, unknown>): Promise<WorkerMessage> {
+    const id = randomUUID();
+    const responsePromise = new Promise<WorkerMessage>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error("等待远端 Pi 服务响应超时，请检查远程主机连接后重试。"));
+      }, WORKER_REQUEST_TIMEOUT_MS);
+      this.pending.set(id, { timer, resolve, reject });
+    });
+    try {
+      this.write({ id, command, ...values });
+    } catch (error) {
+      const pending = this.pending.get(id);
+      if (pending) clearTimeout(pending.timer);
+      this.pending.delete(id);
+      throw error;
+    }
+    return responsePromise.finally(() => {
+      const pending = this.pending.get(id);
+      if (pending) clearTimeout(pending.timer);
+      this.pending.delete(id);
+    });
+  }
+
+  async startTurn(
+    request: AgentRunRequest,
+    hostId: string,
+    onEvent: (event: AgentEventEnvelope) => void,
+  ): Promise<{ runId: string; completion: Promise<AgentRunTerminalStatus> }> {
+    const id = randomUUID();
+    let accept!: (message: WorkerMessage) => void;
+    let reject!: (error: Error) => void;
+    let complete!: (status: AgentRunTerminalStatus) => void;
+    let acceptanceTimer!: ReturnType<typeof setTimeout>;
+    const accepted = new Promise<WorkerMessage>((resolve, rejectPromise) => { accept = resolve; reject = rejectPromise; });
+    const completion = new Promise<AgentRunTerminalStatus>((resolve) => { complete = resolve; });
+    acceptanceTimer = setTimeout(() => {
+      const prompt = this.prompts.get(id);
+      if (!prompt || prompt.accepted) return;
+      this.prompts.delete(id);
+      this.promptEventHandlers.delete(id);
+      this.abandonedPrompts.add(id);
+      prompt.reject(new Error("远端 Pi 接受任务超时，请确认 API 密钥和远程主机状态。"));
+    }, PROMPT_ACCEPTANCE_TIMEOUT_MS);
+    this.prompts.set(id, { accepted: false, acceptanceTimer, accept, reject, complete });
+    this.promptEventHandlers.set(id, (message) => {
+      if (message.type === "event" && message.payload !== undefined) {
+        onEvent({ sessionId: message.sessionId ?? request.sessionId, hostId, sequence: message.sequence, payload: message.payload });
+      }
+    });
+    try {
+      this.write({ id, command: "prompt", cwd: request.cwd, sessionId: request.sessionId, prompt: request.prompt });
+    } catch (error) {
+      clearTimeout(acceptanceTimer);
+      this.prompts.delete(id);
+      this.promptEventHandlers.delete(id);
+      throw error;
+    }
+    const response = await accepted;
+    if (!response.ok) {
+      this.prompts.delete(id);
+      this.promptEventHandlers.delete(id);
+      throw new Error(response.error || "远程 Pi 无法开始本轮对话。");
+    }
+    const result = response.result as { runId?: string } | undefined;
+    if (!result?.runId) {
+      this.prompts.delete(id);
+      this.promptEventHandlers.delete(id);
+      throw new Error("远程 Pi 未返回任务编号。");
+    }
+    return { runId: result.runId, completion };
+  }
+
+  private readonly promptEventHandlers = new Map<string, (message: WorkerMessage) => void>();
+
+  hasRun(runId: string): boolean { return this.runs.has(runId); }
+
+  async abort(runId: string): Promise<void> {
+    const response = await this.request("abort", { runId });
+    if (!response.ok) throw new Error(response.error || "无法停止远程任务。");
+  }
+
+  close(): void {
+    if (!this.alive) return;
+    this.channel?.close();
+    this.client.end();
+  }
+
+  private consume(chunk: string): void {
+    this.outputBuffer += chunk;
+    let newline = this.outputBuffer.indexOf("\n");
+    while (newline >= 0) {
+      const line = this.outputBuffer.slice(0, newline).trim();
+      this.outputBuffer = this.outputBuffer.slice(newline + 1);
+      newline = this.outputBuffer.indexOf("\n");
+      if (!line) continue;
+      let message: WorkerMessage;
+      try {
+        message = JSON.parse(line) as WorkerMessage;
+      } catch {
+        this.diagnostics = `${this.diagnostics}${line}\n`.slice(-8000);
+        continue;
+      }
+      if (message.type === "ready") {
+        this.resolveReady();
+        continue;
+      }
+      if (message.type === "event" && message.id) {
+        this.promptEventHandlers.get(message.id)?.(message);
+        continue;
+      }
+      if (message.type !== "response" || !message.id) continue;
+      if (this.abandonedPrompts.delete(message.id)) {
+        const result = message.result as { runId?: string } | undefined;
+        if (message.ok && result?.runId && !message.runId) {
+          void this.abort(result.runId).catch((error: unknown) => {
+            this.diagnostics = `${this.diagnostics}${errorMessage(error)}\n`.slice(-8000);
+          });
+        }
+        continue;
+      }
+      const prompt = this.prompts.get(message.id);
+      if (prompt) {
+        if (!prompt.accepted) {
+          prompt.accepted = true;
+          clearTimeout(prompt.acceptanceTimer);
+          const result = message.result as { runId?: string } | undefined;
+          if (message.ok && result?.runId) this.runs.set(result.runId, message.id);
+          prompt.accept(message);
+          if (!message.ok) {
+            this.prompts.delete(message.id);
+            this.promptEventHandlers.delete(message.id);
+          }
+        } else {
+          const result = message.result as { status?: AgentRunTerminalStatus } | undefined;
+          const status = result?.status ?? "failed";
+          prompt.complete(status);
+          this.runs.delete(message.runId ?? "");
+          this.prompts.delete(message.id);
+          this.promptEventHandlers.delete(message.id);
+        }
+        continue;
+      }
+      const pending = this.pending.get(message.id);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pending.resolve(message);
+      }
+      this.pending.delete(message.id);
+    }
+  }
+
+  private write(value: Record<string, unknown>): void {
+    if (!this.alive || !this.channel?.writable) throw new Error("远程 SSH 服务未连接。");
+    this.channel.write(`${JSON.stringify(value)}\n`);
+  }
+
+  private async verifyHostKey(knownHostsFile: string, hostKeyAlias: string, key: Buffer): Promise<boolean> {
+    let knownHosts: string;
+    try {
+      knownHosts = await readFile(knownHostsFile, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const keyType = readSshKeyType(key);
+      await writeFile(knownHostsFile, `${hostKeyAlias} ${keyType} ${key.toString("base64")}\n`, { mode: 0o600, flag: "wx" });
+      return true;
+    }
+
+    const savedKeys = knownHosts.split(/\r?\n/).flatMap((line) => {
+      const parts = line.trim().split(/\s+/);
+      const offset = parts[0]?.startsWith("@") ? 1 : 0;
+      return parts.length >= offset + 3 ? [parts[offset + 2]] : [];
+    });
+    if (savedKeys.some((savedKey) => savedKey === key.toString("base64"))) return true;
+    if (savedKeys.length) {
+      throw new Error("容器 SSH 主机指纹与首次连接时记录的不一致，连接已拒绝。请确认容器是否被重建或替换；如确为你主动重建，可删除并重新添加该远程主机后再连接。");
+    }
+    throw new Error("已有 SSH 主机指纹文件无法识别，为保护连接已拒绝登录。请删除并重新添加此主机后再试。");
+  }
+
+  private fail(error: Error): void {
+    if (!this.alive) return;
+    this.alive = false;
+    this.rejectReady(error);
+    for (const request of this.pending.values()) {
+      clearTimeout(request.timer);
+      request.reject(error);
+    }
+    this.pending.clear();
+    for (const prompt of this.prompts.values()) {
+      clearTimeout(prompt.acceptanceTimer);
+      if (!prompt.accepted) prompt.reject(error);
+      prompt.complete("interrupted");
+    }
+    this.prompts.clear();
+    this.abandonedPrompts.clear();
+    this.runs.clear();
+    this.promptEventHandlers.clear();
+  }
+}
+
+function loadSsh2(): typeof import("ssh2") {
+  return require("ssh2") as typeof import("ssh2");
+}
+
+function parseStoredHost(value: unknown): StoredHost | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  // Older saved entries used key auth and the worker's `omnibuddy` account.
+  const legacyTarget = typeof raw.sshTarget === "string" ? workerSshHost(raw.sshTarget) : "";
+  const host: StoredHost = {
+    id: typeof raw.id === "string" ? raw.id : "",
+    label: typeof raw.label === "string" ? raw.label : "",
+    sshTarget: legacyTarget,
+    port: typeof raw.port === "number" ? raw.port : 2222,
+    authMethod: raw.authMethod === "password" ? "password" : "key",
+    username: typeof raw.username === "string" ? raw.username : "omnibuddy",
+    ...(typeof raw.passwordEncrypted === "string" ? { passwordEncrypted: raw.passwordEncrypted } : {}),
+    ...(typeof raw.clientPublicKey === "string" ? { clientPublicKey: raw.clientPublicKey } : {}),
+  } as StoredHost;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(host.id)
+    || typeof host.label !== "string"
+    || !host.label.trim()
+    || host.label.length > 80
+    || typeof host.sshTarget !== "string"
+    || !/^[A-Za-z_][A-Za-z0-9._-]{0,63}$/.test(host.username)
+    || (host.authMethod === "password" && typeof host.passwordEncrypted !== "string")) return undefined;
+  try {
+    validateSshTarget(host.sshTarget);
+    host.port = validPort(host.port);
+    return host;
+  } catch {
+    return undefined;
+  }
+}
+
+function validateSshTarget(sshTarget: string): void {
+  const target = sshTarget;
+  const validHost = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(target)
+    || /^\[[0-9A-Fa-f:]+\]$/.test(target)
+    || /^[0-9A-Fa-f:]+$/.test(target);
+  if (!validHost || target.startsWith("-")) {
+    throw new Error("容器地址请填写主机名或 IP 地址，不要包含用户名、空格或命令参数。");
+  }
+}
+
+function validPort(value: unknown): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 65535) {
+    throw new Error("容器 SSH 端口必须是 1 到 65535 之间的整数。");
+  }
+  return value;
+}
+
+function workerSshHost(sshTarget: string): string {
+  const separator = sshTarget.lastIndexOf("@");
+  return separator >= 0 ? sshTarget.slice(separator + 1) : sshTarget;
+}
+
+function requiredText(value: unknown, label: string, maxLength: number): string {
+  if (typeof value !== "string" || value.trim().length === 0 || value.trim().length > maxLength) {
+    throw new Error(`${label}不能为空且长度不能超过 ${maxLength} 个字符。`);
+  }
+  return value.trim();
+}
+
+function requiredSecret(value: unknown, label: string, maxLength: number): string {
+  if (typeof value !== "string" || value.length === 0 || value.length > maxLength || /[\r\n\0]/.test(value)) {
+    throw new Error(`${label}不能为空，且不能超过 ${maxLength} 个字符。`);
+  }
+  return value;
+}
+
+function hasSecurePasswordStorage(): boolean {
+  return safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend() !== "basic_text";
+}
+
+function readSshKeyType(key: Buffer): string {
+  if (key.length < 4) throw new Error("远程 SSH 主机返回了无效的密钥。");
+  const length = key.readUInt32BE(0);
+  if (length === 0 || length > key.length - 4) throw new Error("远程 SSH 主机返回了无效的密钥。");
+  return key.subarray(4, 4 + length).toString("ascii");
+}
+
+function requiredSshUsername(value: unknown): string {
+  const username = requiredText(value, "SSH 用户名", 64);
+  if (!/^[A-Za-z_][A-Za-z0-9._-]*$/.test(username)) throw new Error("SSH 用户名只能包含英文字母、数字、点、下划线和连字符。");
+  return username;
+}
+
+function sshLoginError(error: Error, authMethod: "key" | "password"): Error {
+  const message = error.message;
+  if (/All configured authentication methods failed|Authentication failure|Permission denied/i.test(message)) {
+    return new Error(authMethod === "password"
+      ? "容器拒绝了用户名或密码。请检查客户端填写内容，并确认容器已启用密码登录。"
+      : `容器 SSH 拒绝登录。请把 ${appConfig.displayName} 显示的客户端公钥加入容器的 authorized_keys，确认容器已重新启动后再试。`);
+  }
+  if (/Timed out while waiting for handshake|Timed out while waiting for handshake|connect ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH/i.test(message)) {
+    return new Error("无法连接容器 SSH。请检查容器是否正在运行、SSH 映射端口是否正确，以及网络或防火墙是否允许访问。");
+  }
+  return error;
+}
+
+function errorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/Permission denied \([^)]*publickey/i.test(message)) {
+    return `容器 SSH 拒绝登录。请把 ${appConfig.displayName} 显示的客户端公钥加入容器的 authorized_keys，确认容器已重新启动后再试。`;
+  }
+  if (/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/i.test(message)) {
+    return "容器 SSH 主机指纹与首次连接时记录的不一致，连接已拒绝。请确认容器是否被重建或替换；如确为你主动重建，可删除并重新添加该远程主机后再连接。";
+  }
+  if (/ENOENT/.test(message) && /ssh|ssh-keygen/.test(message)) return "没有找到 OpenSSH，请在本机启用或安装 OpenSSH Client。";
+  if (/Connection refused|Connection timed out|No route to host|Could not resolve hostname/i.test(message)) {
+    return "无法连接容器 SSH。请检查容器是否正在运行、SSH 映射端口是否正确，以及网络或防火墙是否允许访问。";
+  }
+  return message;
+}

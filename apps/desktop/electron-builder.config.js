@@ -18,9 +18,8 @@ export default {
     output: resolve(desktopRoot, "release", "out"),
     buildResources: resolve(desktopRoot, "assets"),
   },
-  // Main, preload and renderer are bundled at build time; shipping workspace
-  // node_modules would duplicate the entire UI dependency graph in app.asar.
-  files: ["dist/**/*", "package.json", "!node_modules/**/*"],
+  // Only SSH's small runtime dependency tree is staged beside the bundled app.
+  files: ["dist/**/*", "package.json", "node_modules/**/*"],
   asar: true,
   npmRebuild: false,
   publish: [
@@ -68,8 +67,8 @@ export default {
     executableName: "omnibuddy",
     maintainer: `${appConfig.maintainer.name} <${appConfig.maintainer.email}>`,
     category: "Development",
-    synopsis: "OmniBuddy desktop app",
-    description: "OmniBuddy desktop application.",
+    synopsis: `${appConfig.displayName} desktop app`,
+    description: `${appConfig.displayName} desktop application.`,
     target: [
       { target: "AppImage", arch: ["x64"] },
       { target: "deb", arch: ["x64"] },

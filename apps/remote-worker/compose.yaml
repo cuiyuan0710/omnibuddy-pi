@@ -1,0 +1,25 @@
+services:
+  omnibuddy-worker:
+    build: .
+    image: omnibuddy/remote-worker:0.1.0
+    container_name: omnibuddy-remote-worker
+    restart: unless-stopped
+    ports:
+      - "${OMNIBUDDY_SSH_BIND_ADDRESS:-0.0.0.0}:2222:22"
+    volumes:
+      - type: bind
+        source: ../workspaces
+        target: /workspaces
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ../data
+        target: /var/lib/omnibuddy
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ../authorized_keys
+        target: /run/omnibuddy/authorized_keys
+        read_only: true
+        bind:
+          create_host_path: false

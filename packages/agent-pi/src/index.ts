@@ -7,13 +7,26 @@ import {
   type CreateAgentSessionResult,
   type SessionInfo,
 } from "@earendil-works/pi-coding-agent";
+import type { ConversationMessage } from "@omnibuddy/contracts";
+
+export { PiAgentRunner, type PiAgentOptionsResolver } from "./runner.js";
 
 /** Pi SDK host configuration kept out of UI and transport packages. */
 export interface PiAgentHostOptions {
   /** Working directory used by the Pi session. */
   cwd: string;
-  /** Pi agent root, stored inside the selected OmniBuddy home. */
+  /** Pi agent root, stored inside the selected application home. */
   agentDir: string;
+}
+
+/** Lightweight metadata returned before Pi creates a transcript file. */
+export interface PiSessionRecord {
+  id: string;
+  cwd: string;
+  name?: string;
+  firstMessage: string;
+  created: Date;
+  modified: Date;
 }
 
 /**
@@ -33,7 +46,7 @@ export function getPiSessionDirectory({ cwd, agentDir }: PiAgentHostOptions): st
   return join(agentDir, "sessions", cwdHash);
 }
 
-/** Create a persistent Pi session in the cwd's OmniBuddy-owned directory. */
+/** Create a persistent Pi session in the cwd's application-owned directory. */
 export async function createPiSession(options: PiAgentHostOptions): Promise<CreateAgentSessionResult> {
   const sessionDir = getPiSessionDirectory(options);
   await Promise.all([
@@ -48,19 +61,63 @@ export async function createPiSession(options: PiAgentHostOptions): Promise<Crea
 }
 
 /** Create a persisted blank Pi session without resolving models or credentials. */
-export async function createPiSessionRecord(options: PiAgentHostOptions): Promise<SessionInfo> {
+export async function createPiSessionRecord(options: PiAgentHostOptions): Promise<PiSessionRecord> {
   const sessionDir = getPiSessionDirectory(options);
+  await Promise.all([
+    mkdir(options.agentDir, { recursive: true }),
+    mkdir(sessionDir, { recursive: true }),
+  ]);
   const manager = SessionManager.create(options.cwd, sessionDir);
   manager.appendSessionInfo("新对话");
-  const sessions = await SessionManager.list(options.cwd, sessionDir);
-  const created = sessions.find((session) => session.id === manager.getSessionId());
-  if (!created) throw new Error("Pi session was created but could not be listed");
-  return created;
+  // Pi delays creating the JSONL file until a user or assistant message exists.
+  // Return its reserved ID now; PiAgentRunner will open/create that same ID on the first turn.
+  const now = new Date();
+  return {
+    id: manager.getSessionId(),
+    cwd: manager.getCwd(),
+    name: manager.getSessionName(),
+    created: now,
+    modified: now,
+    firstMessage: "",
+  };
 }
 
 /** List the persisted sessions for a single working directory. */
 export function listPiSessions(options: PiAgentHostOptions): Promise<SessionInfo[]> {
   return SessionManager.list(options.cwd, getPiSessionDirectory(options));
+}
+
+/** Read the visible user and assistant messages from one persisted Pi session. */
+export async function listPiSessionMessages(
+  options: PiAgentHostOptions,
+  sessionId: string,
+): Promise<ConversationMessage[]> {
+  const sessionDir = getPiSessionDirectory(options);
+  const info = (await SessionManager.list(options.cwd, sessionDir)).find((session) => session.id === sessionId);
+  if (!info) return [];
+
+  const manager = SessionManager.open(info.path, sessionDir, options.cwd);
+  return manager.getBranch().flatMap((entry) => {
+    if (entry.type !== "message") return [];
+    const role = entry.message.role;
+    if (role !== "user" && role !== "assistant") return [];
+    const text = visibleText(entry.message.content);
+    if (!text) return [];
+    return [{ id: entry.id, role, text }];
+  });
+}
+
+function visibleText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((part): part is { type: "text"; text: string } => Boolean(
+      part && typeof part === "object"
+        && (part as { type?: unknown }).type === "text"
+        && typeof (part as { text?: unknown }).text === "string",
+    ))
+    .map((part) => part.text)
+    .join("");
 }
 
 /** List sessions stored in all cwd-hash subdirectories of this Pi agent root. */

@@ -99,7 +99,7 @@ export function AppSidebar({
       {/* 一级：图标轨道，收起侧栏时依然常驻。 */}
       <Sidebar
         collapsible="none"
-        className="hidden w-(--sidebar-width-icon)! shrink-0 border-r border-sidebar-rail-border bg-sidebar-rail md:flex"
+        className="hidden w-(--sidebar-width-icon)! shrink-0 border-r border-sidebar-rail-border bg-sidebar-rail md:flex py-1"
       >
         <PrimaryNavigation />
         <SidebarFooter className="shrink-0 items-center gap-1 p-1">

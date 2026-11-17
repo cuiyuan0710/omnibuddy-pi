@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Ellipsis, Folder, FolderOpen, MessageSquare, Plus, SquarePen } from "lucide-react";
+import { Ellipsis, Folder, FolderOpen, Plus, SquarePen } from "lucide-react";
 import type { ConversationSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
 
 import { NavigationEmptyRow } from "./navigation-empty-row";
@@ -174,15 +174,14 @@ export function ProjectNavigation({
                   {expanded && projectConversations.length > 0 ? (
                     <SidebarMenu className="mt-0.5">
                       {projectConversations.map((conversation) => (
-                        <SidebarMenuItem key={conversation.id} className="pl-8">
+                        <SidebarMenuItem key={conversation.id}>
                           <SidebarMenuButton
                             type="button"
-                            size="sm"
+                            className="pl-8"
                             isActive={conversation.id === selectedConversationId}
                             title={conversation.cwd}
                             onClick={() => onSelectConversation(conversation, project)}
                           >
-                            <MessageSquare aria-hidden="true" />
                             <span>{conversation.title}</span>
                           </SidebarMenuButton>
                         </SidebarMenuItem>

@@ -101,6 +101,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -113,14 +117,15 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
+          APP_DISPLAY_NAME="$(bun -e 'import { appConfig } from "./app.config.ts"; process.stdout.write(appConfig.displayName)')"
           for pattern in \
-            "OmniBuddy-*-win-x64.exe" \
-            "OmniBuddy-*-mac-arm64.dmg" \
-            "OmniBuddy-*-mac-arm64.zip" \
-            "OmniBuddy-*-mac-x64.dmg" \
-            "OmniBuddy-*-mac-x64.zip" \
-            "OmniBuddy-*-linux-x86_64.AppImage" \
-            "OmniBuddy-*-linux-amd64.deb" \
+            "${APP_DISPLAY_NAME}-*-win-x64.exe" \
+            "${APP_DISPLAY_NAME}-*-mac-arm64.dmg" \
+            "${APP_DISPLAY_NAME}-*-mac-arm64.zip" \
+            "${APP_DISPLAY_NAME}-*-mac-x64.dmg" \
+            "${APP_DISPLAY_NAME}-*-mac-x64.zip" \
+            "${APP_DISPLAY_NAME}-*-linux-x86_64.AppImage" \
+            "${APP_DISPLAY_NAME}-*-linux-amd64.deb" \
             "latest.yml" \
             "latest-linux.yml"; do
             compgen -G "release-assets/$pattern" >/dev/null || {
@@ -139,13 +144,13 @@ jobs:
 
           RELEASE_ID=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --paginate \
-            --jq ".[] | select(.draft == true and (.tag_name == \"$TAG\" or .name == \"OmniBuddy $TAG\")) | .id" \
+            --jq ".[] | select(.draft == true and (.tag_name == \"$TAG\" or .name == \"${APP_DISPLAY_NAME} $TAG\")) | .id" \
             | sed -n '1p')
           if [[ -z "$RELEASE_ID" ]]; then
             RELEASE_ID=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
               -f "tag_name=$TAG" \
               -f "target_commitish=$GITHUB_SHA" \
-              -f "name=OmniBuddy $TAG" \
+              -f "name=${APP_DISPLAY_NAME} $TAG" \
               -F draft=true \
               -F generate_release_notes=true \
               --jq '.id')
