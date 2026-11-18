@@ -61,7 +61,15 @@ export interface RemoteHostSummary {
   clientPublicKey?: string;
   status: "disconnected" | "connecting" | "connected" | "error";
   error?: string;
+  /** Status of the OmniBuddy runtime installed inside the remote container. */
+  runtimeStatus: RemoteRuntimeStatus;
+  /** Version reported by the remote worker, when available. */
+  runtimeVersion?: string;
+  /** Version required by this desktop client. */
+  runtimeRequiredVersion: string;
 }
+
+export type RemoteRuntimeStatus = "unknown" | "missing" | "ready" | "update-available" | "installing" | "error";
 
 export type RemoteHostAuthMethod = "key" | "password";
 
@@ -89,6 +97,10 @@ export interface RemoteHostControls {
   publicKey(hostId: string): Promise<string>;
   remove(hostId: string): Promise<void>;
   connect(hostId: string): Promise<RemoteHostSummary>;
+  /** Probe the SSH endpoint and report whether the OmniBuddy runtime is installed. */
+  inspect(hostId: string): Promise<RemoteHostSummary>;
+  /** Install the runtime when it is missing, or upgrade it when an older version is present. */
+  installOrUpgrade(hostId: string): Promise<RemoteHostSummary>;
   disconnect(hostId: string): Promise<void>;
   listWorkspaces(hostId: string): Promise<RemoteWorkspaceSummary[]>;
   createWorkspace(hostId: string, name: string): Promise<RemoteWorkspaceSummary>;

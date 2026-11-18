@@ -1,12 +1,15 @@
 FROM node:22-bookworm-slim
 
+ARG OMNIBUDDY_WORKER_VERSION=0.1.0
+
 ENV NODE_ENV=production \
+    OMNIBUDDY_WORKER_VERSION=${OMNIBUDDY_WORKER_VERSION} \
     HOME=/home/omnibuddy \
     OMNIBUDDY_WORKSPACE_ROOT=/workspaces \
     OMNIBUDDY_AGENT_DIR=/var/lib/omnibuddy/agent
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssh-server ca-certificates git bash \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends openssh-server ca-certificates git bash \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 omnibuddy \
     && useradd --system --uid 10001 --gid omnibuddy --home-dir /home/omnibuddy --create-home --shell /bin/bash omnibuddy \

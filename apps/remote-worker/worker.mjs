@@ -4,8 +4,22 @@ import { chmod, mkdir, readFile, readdir, realpath, rename, writeFile } from "no
 import { createInterface } from "node:readline";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { format } from "node:util";
-import { createAgentSession, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 
+// Keep the runtime version available without starting a Pi session.  The
+// desktop client uses this lightweight command to distinguish a preinstalled
+// worker from a container that still needs the OmniBuddy runtime.
+const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.1.0";
+if (process.argv.includes("--version")) {
+  process.stdout.write(`${JSON.stringify({
+    name: "omnibuddy-remote-worker",
+    version: workerVersion,
+    protocolVersion: 1,
+    node: process.versions.node,
+  })}\n`);
+  process.exit(0);
+}
+
+const { createAgentSession, ModelRuntime, SessionManager } = await import("@earendil-works/pi-coding-agent");
 const workspaceRoot = await realpath(process.env.OMNIBUDDY_WORKSPACE_ROOT ?? "/workspaces");
 const agentDir = resolve(process.env.OMNIBUDDY_AGENT_DIR ?? "/var/lib/omnibuddy/agent");
 await mkdir(agentDir, { recursive: true });
@@ -278,6 +292,8 @@ async function handleRequest(request) {
   }
 
   switch (request.command) {
+    case "workspace-root":
+      return workspaceRoot;
     case "list-workspaces":
       return listWorkspaces();
     case "create-workspace":

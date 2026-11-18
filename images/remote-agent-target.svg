@@ -1,5 +1,5 @@
 <svg width="100%" viewBox="0 0 680 610" role="img" xmlns="http://www.w3.org/2000/svg">
-  <title>OmniBuddy remote Agent target architecture</title>
+  <title>Remote Agent target architecture</title>
   <desc>Clients connect to the public API Gateway. The Gateway authenticates and routes turns to an internal Agent service that runs the Agent runtime, Pi adapter, and Pi SDK. Run records and events are stored in a database, Pi session files persist on durable storage, and an optional isolated sandbox handles computer tools.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">

@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "version": "0.1.0",
+  "scripts": {
+    "build:runtime": "node scripts/build-runtime.mjs"
+  },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.5.0"
   }

@@ -1,0 +1,22 @@
+services:
+  omnibuddy-worker:
+    image: omnibuddy/remote-worker:ssh-only-release
+    pull_policy: never
+    container_name: omnibuddy-remote-worker
+    restart: unless-stopped
+    environment:
+      OMNIBUDDY_SSH_PUBLIC_KEY: ${OMNIBUDDY_SSH_PUBLIC_KEY:-}
+      OMNIBUDDY_SSH_PASSWORD: ${OMNIBUDDY_SSH_PASSWORD:-}
+    ports:
+      - "${OMNIBUDDY_SSH_BIND_ADDRESS:-0.0.0.0}:2222:22"
+    volumes:
+      - type: bind
+        source: ./workspaces
+        target: /workspaces
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ./data
+        target: /var/lib/omnibuddy
+        bind:
+          create_host_path: true

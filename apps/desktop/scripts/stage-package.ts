@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { appConfig } from "../../../app.config.js";
@@ -54,5 +54,23 @@ writeFileSync(
     2,
   )}\n`,
 );
+
+const runtimeOutputDirectory = join(desktopRoot, "..", "remote-worker", "release");
+const runtimeBundleNamePrefix = `omnibuddy-remote-runtime-linux-${process.arch}-`;
+const runtimeBundleNameSuffix = `-${appConfig.remoteRuntimeVersion}.tar.gz`;
+const runtimeBundlePath = process.env.OMNIBUDDY_REMOTE_RUNTIME_BUNDLE
+  ?? (existsSync(runtimeOutputDirectory)
+    ? readdirSync(runtimeOutputDirectory)
+      .filter((name) => name.startsWith(runtimeBundleNamePrefix) && name.endsWith(runtimeBundleNameSuffix))
+      .map((name) => join(runtimeOutputDirectory, name))[0]
+    : undefined);
+if (runtimeBundlePath) {
+  if (!existsSync(runtimeBundlePath)) throw new Error(`Remote runtime bundle not found: ${runtimeBundlePath}`);
+  const runtimeDirectory = join(appDir, "remote-runtime");
+  mkdirSync(runtimeDirectory, { recursive: true });
+  const runtimeBundleName = runtimeBundlePath.split(/[\\/]/u).at(-1) ?? "omnibuddy-remote-runtime.tar.gz";
+  cpSync(runtimeBundlePath, join(runtimeDirectory, runtimeBundleName));
+  console.log(`Staged remote runtime bundle from ${runtimeBundlePath}.`);
+}
 
 console.log(`Staged ${appConfig.displayName} ${appConfig.version} for Electron packaging.`);

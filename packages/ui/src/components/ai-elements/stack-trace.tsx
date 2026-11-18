@@ -1,6 +1,6 @@
 "use client";
 
-import { useControllableState } from "@radix-ui/react-use-controllable-state";
+import { useControllableState } from "@/lib/use-controllable-state";
 import { Button } from "@/components/ui/button";
 import {
   Collapsible,

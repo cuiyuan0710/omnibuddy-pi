@@ -1,4 +1,4 @@
-name: Release desktop
+name: Release OmniBuddy
 
 on:
   push:
@@ -94,9 +94,69 @@ jobs:
             apps/desktop/release/out/latest-linux.yml
           if-no-files-found: error
 
+  build-remote-images:
+    needs: validate
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: preinstalled
+            dockerfile: ./apps/remote-worker/Dockerfile
+            arch: amd64
+            platform: linux/amd64
+            image: omnibuddy/remote-worker:release
+          - variant: preinstalled
+            dockerfile: ./apps/remote-worker/Dockerfile
+            arch: arm64
+            platform: linux/arm64
+            image: omnibuddy/remote-worker:release
+          - variant: ssh-only
+            dockerfile: ./apps/remote-worker/Dockerfile.ssh-only
+            arch: amd64
+            platform: linux/amd64
+            image: omnibuddy/remote-worker:ssh-only-release
+          - variant: ssh-only
+            dockerfile: ./apps/remote-worker/Dockerfile.ssh-only
+            arch: arm64
+            platform: linux/arm64
+            image: omnibuddy/remote-worker:ssh-only-release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: ./apps/remote-worker
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          tags: ${{ matrix.image }}
+          outputs: type=docker,dest=/tmp/omnibuddy-image.tar
+      - name: Compress image for the GitHub Release
+        env:
+          IMAGE_VARIANT: ${{ matrix.variant }}
+          IMAGE_ARCH: ${{ matrix.arch }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          asset="omnibuddy-remote-worker-${IMAGE_VARIANT}-linux-${IMAGE_ARCH}-${RELEASE_TAG}.tar.gz"
+          gzip -1 -c /tmp/omnibuddy-image.tar > "release-assets/${asset}"
+          size=$(stat -c '%s' "release-assets/${asset}")
+          if (( size >= 2147483648 )); then
+            echo "${asset} exceeds GitHub's 2 GiB per-file release asset limit" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-images-${{ matrix.variant }}-${{ matrix.arch }}
+          path: release-assets/*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
-    needs: [validate, build-windows, build-macos, build-linux]
-    if: ${{ always() && needs.validate.result == 'success' && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success' }}
+    needs: [validate, build-windows, build-macos, build-linux, build-remote-images]
+    if: ${{ always() && needs.validate.result == 'success' && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success' && needs.build-remote-images.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -110,6 +170,15 @@ jobs:
           path: release-assets
           pattern: desktop-*
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: remote-images-*
+          merge-multiple: true
+      - name: Add ready-to-use Compose files
+        run: |
+          cp apps/remote-worker/compose.release.yaml release-assets/
+          cp apps/remote-worker/compose.ssh-only.release.yaml release-assets/
       - name: Create draft, upload every artifact, then publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -126,6 +195,12 @@ jobs:
             "${APP_DISPLAY_NAME}-*-mac-x64.zip" \
             "${APP_DISPLAY_NAME}-*-linux-x86_64.AppImage" \
             "${APP_DISPLAY_NAME}-*-linux-amd64.deb" \
+            "omnibuddy-remote-worker-preinstalled-linux-amd64-${TAG}.tar.gz" \
+            "omnibuddy-remote-worker-preinstalled-linux-arm64-${TAG}.tar.gz" \
+            "omnibuddy-remote-worker-ssh-only-linux-amd64-${TAG}.tar.gz" \
+            "omnibuddy-remote-worker-ssh-only-linux-arm64-${TAG}.tar.gz" \
+            "compose.release.yaml" \
+            "compose.ssh-only.release.yaml" \
             "latest.yml" \
             "latest-linux.yml"; do
             compgen -G "release-assets/$pattern" >/dev/null || {

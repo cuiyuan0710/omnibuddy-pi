@@ -34,3 +34,5 @@ export const REMOTE_HOST_LIST_WORKSPACES_CHANNEL = "omnibuddy:remote-hosts:list-
 export const REMOTE_HOST_CREATE_WORKSPACE_CHANNEL = "omnibuddy:remote-hosts:create-workspace";
 export const REMOTE_HOST_SET_API_KEY_CHANNEL = "omnibuddy:remote-hosts:set-api-key";
 export const REMOTE_HOST_PUBLIC_KEY_CHANNEL = "omnibuddy:remote-hosts:public-key";
+export const REMOTE_HOST_INSPECT_CHANNEL = "omnibuddy:remote-hosts:inspect";
+export const REMOTE_HOST_INSTALL_CHANNEL = "omnibuddy:remote-hosts:install";

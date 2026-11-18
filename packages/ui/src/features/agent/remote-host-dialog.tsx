@@ -13,7 +13,6 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Form,
   FormControl,
-  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -81,6 +80,7 @@ export function RemoteHostSettingsPanel({
   const [embeddedPage, setEmbeddedPage] = useState<"list" | "add">("list");
   const [showSshPassword, setShowSshPassword] = useState(false);
   const addHostForm = useForm<RemoteHostFormValues>({
+    shouldFocusError: false,
     resolver: zodResolver(remoteHostFormSchema),
     defaultValues: {
       label: "",
@@ -103,9 +103,17 @@ export function RemoteHostSettingsPanel({
     if (!open || !controls) return;
     let active = true;
     setError("");
-    void controls.list().then((items) => {
+    void controls.list().then(async (items) => {
       if (!active) return;
       setHosts(items);
+      const inspected = await Promise.all(items.map(async (item) => {
+        try {
+          return await controls.inspect(item.id);
+        } catch {
+          return item;
+        }
+      }));
+      if (active) setHosts(inspected);
     }).catch((reason: unknown) => {
       if (active) setError(toErrorMessage(reason, "无法加载远程主机"));
     });
@@ -147,6 +155,37 @@ export function RemoteHostSettingsPanel({
     } catch (reason) {
       const message = toErrorMessage(reason, "SSH 连接失败");
       setHosts((current) => current.map((item) => item.id === host.id ? { ...item, status: "error", error: message } : item));
+      setError(message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function inspectHost(host: RemoteHost): Promise<void> {
+    if (!controls) return;
+    setBusy(host.id);
+    setError("");
+    try {
+      const inspected = await controls.inspect(host.id);
+      setHosts((current) => current.map((item) => item.id === host.id ? inspected : item));
+    } catch (reason) {
+      setError(toErrorMessage(reason, "无法检查远程运行服务"));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function installHost(host: RemoteHost): Promise<void> {
+    if (!controls) return;
+    setBusy(host.id);
+    setError("");
+    setHosts((current) => current.map((item) => item.id === host.id ? { ...item, runtimeStatus: "installing" } : item));
+    try {
+      const installed = await controls.installOrUpgrade(host.id);
+      setHosts((current) => current.map((item) => item.id === host.id ? installed : item));
+    } catch (reason) {
+      const message = toErrorMessage(reason, "无法安装远程运行服务");
+      setHosts((current) => current.map((item) => item.id === host.id ? { ...item, runtimeStatus: "error", error: message } : item));
       setError(message);
     } finally {
       setBusy("");
@@ -315,7 +354,6 @@ export function RemoteHostSettingsPanel({
                             </InputGroupAddon>
                           ) : null}
                         </InputGroup>
-                        <FormDescription className="text-xs">密码不能包含冒号；保存后会由本机安全加密。</FormDescription>
                         <FormMessage className="text-xs" />
                       </FormItem>
                     )} />
@@ -374,9 +412,39 @@ export function RemoteHostSettingsPanel({
                               {host.status === "connected" ? "已连接" : "连接失败"}
                             </span>
                           ) : null}
+                          {host.runtimeStatus === "missing" ? (
+                            <span role="status" className="shrink-0 text-xs text-muted-foreground">未安装</span>
+                          ) : host.runtimeStatus === "update-available" ? (
+                            <span role="status" className="shrink-0 text-xs text-muted-foreground">可升级</span>
+                          ) : host.runtimeStatus === "installing" ? (
+                            <span role="status" className="shrink-0 text-xs text-muted-foreground">安装中</span>
+                          ) : null}
                         </div>
                         <div className="flex shrink-0 items-center justify-end gap-2 pl-7 sm:pl-0">
-                          {host.status !== "connecting" ? (
+                          {host.runtimeStatus === "missing" || host.runtimeStatus === "update-available" ? (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              disabled={busy === host.id}
+                              onClick={() => void installHost(host)}
+                            >
+                              {host.runtimeStatus === "missing" ? "安装" : "升级"}
+                            </Button>
+                          ) : null}
+                          {host.runtimeStatus === "unknown" || host.runtimeStatus === "error" ? (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              disabled={busy === host.id}
+                              className="opacity-0 transition-none group-hover/remote-host-row:opacity-100 group-focus-within/remote-host-row:opacity-100"
+                              onClick={() => void inspectHost(host)}
+                            >
+                              检查
+                            </Button>
+                          ) : null}
+                          {host.status !== "connecting" && host.runtimeStatus !== "missing" ? (
                             <Button
                               type="button"
                               size="xs"

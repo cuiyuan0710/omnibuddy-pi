@@ -15,6 +15,7 @@ import {
   REMOTE_HOST_CONNECT_CHANNEL, REMOTE_HOST_DISCONNECT_CHANNEL,
   REMOTE_HOST_LIST_WORKSPACES_CHANNEL, REMOTE_HOST_CREATE_WORKSPACE_CHANNEL,
   REMOTE_HOST_SET_API_KEY_CHANNEL, REMOTE_HOST_PUBLIC_KEY_CHANNEL,
+  REMOTE_HOST_INSPECT_CHANNEL, REMOTE_HOST_INSTALL_CHANNEL,
   UPDATE_STATE_CHANNEL, UPDATE_CHECK_CHANNEL, UPDATE_DOWNLOAD_CHANNEL, UPDATE_INSTALL_CHANNEL, UPDATE_STATE_CHANGED_CHANNEL,
 } from "../shared/ipc.js";
 
@@ -75,6 +76,8 @@ contextBridge.exposeInMainWorld("omniBuddy", {
     publicKey: (hostId) => ipcRenderer.invoke(REMOTE_HOST_PUBLIC_KEY_CHANNEL, hostId),
     remove: (hostId) => ipcRenderer.invoke(REMOTE_HOST_REMOVE_CHANNEL, hostId),
     connect: (hostId) => ipcRenderer.invoke(REMOTE_HOST_CONNECT_CHANNEL, hostId),
+    inspect: (hostId) => ipcRenderer.invoke(REMOTE_HOST_INSPECT_CHANNEL, hostId),
+    installOrUpgrade: (hostId) => ipcRenderer.invoke(REMOTE_HOST_INSTALL_CHANNEL, hostId),
     disconnect: (hostId) => ipcRenderer.invoke(REMOTE_HOST_DISCONNECT_CHANNEL, hostId),
     listWorkspaces: (hostId) => ipcRenderer.invoke(REMOTE_HOST_LIST_WORKSPACES_CHANNEL, hostId),
     createWorkspace: (hostId, name) => ipcRenderer.invoke(REMOTE_HOST_CREATE_WORKSPACE_CHANNEL, hostId, name),

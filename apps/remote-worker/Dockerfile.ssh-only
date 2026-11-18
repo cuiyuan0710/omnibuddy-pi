@@ -1,0 +1,25 @@
+FROM debian:bookworm-slim
+
+ARG OMNIBUDDY_SSH_IMAGE_VERSION=0.1.0
+
+ENV HOME=/home/omnibuddy \
+    OMNIBUDDY_SSH_IMAGE_VERSION=${OMNIBUDDY_SSH_IMAGE_VERSION}
+
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+      openssh-server ca-certificates tar bash git \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 omnibuddy \
+    && useradd --system --uid 10001 --gid omnibuddy --home-dir /home/omnibuddy --create-home --shell /bin/bash omnibuddy \
+    && usermod --password 'NP' omnibuddy \
+    && install -d -o root -g root -m 0755 /run/sshd /run/omnibuddy \
+    && install -d -o omnibuddy -g omnibuddy -m 0755 /workspaces /var/lib/omnibuddy/agent
+
+COPY sshd_config /etc/ssh/sshd_config
+COPY entrypoint.sh /usr/local/sbin/omnibuddy-entrypoint
+
+RUN chmod 0755 /usr/local/sbin/omnibuddy-entrypoint \
+    && sed -i 's/\r$//' /usr/local/sbin/omnibuddy-entrypoint /etc/ssh/sshd_config
+
+EXPOSE 22
+ENTRYPOINT ["/usr/local/sbin/omnibuddy-entrypoint"]

@@ -6,6 +6,9 @@ host_key_store_dir="$data_dir/ssh-host-keys"
 host_key_runtime_dir=/run/omnibuddy/ssh-host-keys
 authorized_keys_source=${OMNIBUDDY_AUTHORIZED_KEYS_FILE:-/run/omnibuddy/authorized_keys}
 authorized_keys_target=/home/omnibuddy/.ssh/authorized_keys
+authorized_keys_runtime=/run/omnibuddy/authorized_keys.runtime
+client_public_key=${OMNIBUDDY_SSH_PUBLIC_KEY:-}
+password=${OMNIBUDDY_SSH_PASSWORD:-}
 
 mkdir -p "$host_key_store_dir" "$host_key_runtime_dir" "$data_dir/agent" /home/omnibuddy/.ssh /run/sshd
 chmod 0700 "$host_key_store_dir" 2>/dev/null || true
@@ -27,27 +30,37 @@ chown root:root "$host_key_runtime_dir/ssh_host_ed25519_key.pub"
 chmod 0644 "$host_key_runtime_dir/ssh_host_ed25519_key.pub"
 
 password_file=${OMNIBUDDY_SSH_PASSWORD_FILE:-}
-if [ ! -s "$authorized_keys_source" ] && [ -z "$password_file" ]; then
-  echo "Missing authorized public keys at $authorized_keys_source" >&2
-  exit 1
-fi
-if [ -s "$authorized_keys_source" ]; then
-  install -o omnibuddy -g omnibuddy -m 0600 "$authorized_keys_source" "$authorized_keys_target"
-else
-  : > "$authorized_keys_target"
-  chown omnibuddy:omnibuddy "$authorized_keys_target"
-  chmod 0600 "$authorized_keys_target"
-fi
-chown omnibuddy:omnibuddy /home/omnibuddy/.ssh
-chmod 0700 /home/omnibuddy/.ssh
-chown omnibuddy:omnibuddy "$data_dir/agent" /workspaces
-
+password_auth_enabled=no
 if [ -n "$password_file" ]; then
   if [ ! -s "$password_file" ]; then
     echo "Configured SSH password file is missing or empty" >&2
     exit 1
   fi
-  password=$(tr -d '\r' < "$password_file")
+  if [ -z "$password" ]; then password=$(tr -d '\r' < "$password_file"); fi
+fi
+
+: > "$authorized_keys_runtime"
+if [ -f "$authorized_keys_source" ] && [ -s "$authorized_keys_source" ]; then
+  tr -d '\r' < "$authorized_keys_source" > "$authorized_keys_runtime"
+fi
+if [ -n "$client_public_key" ]; then
+  if printf '%s' "$client_public_key" | grep -q 'PRIVATE KEY'; then
+    echo "OMNIBUDDY_SSH_PUBLIC_KEY must contain a public key, never a private key" >&2
+    exit 1
+  fi
+  printf '\n%s\n' "$client_public_key" | tr -d '\r' >> "$authorized_keys_runtime"
+fi
+if [ ! -s "$authorized_keys_runtime" ] && [ -z "$password" ]; then
+  echo "Provide OMNIBUDDY_SSH_PUBLIC_KEY, OMNIBUDDY_SSH_PASSWORD, or an authorized_keys file" >&2
+  exit 1
+fi
+install -o omnibuddy -g omnibuddy -m 0600 "$authorized_keys_runtime" "$authorized_keys_target"
+rm -f "$authorized_keys_runtime"
+chown omnibuddy:omnibuddy /home/omnibuddy/.ssh
+chmod 0700 /home/omnibuddy/.ssh
+chown omnibuddy:omnibuddy "$data_dir/agent" /workspaces
+
+if [ -n "$password" ]; then
   case "$password" in
     *:*) echo "SSH password cannot contain a colon" >&2; exit 1 ;;
   esac
@@ -56,8 +69,19 @@ if [ -n "$password_file" ]; then
     exit 1
   fi
   printf 'omnibuddy:%s\n' "$password" | chpasswd
+  password_auth_enabled=yes
   unset password
-  sed -i 's/^PasswordAuthentication no$/PasswordAuthentication yes/' /etc/ssh/sshd_config
 fi
 
-exec /usr/sbin/sshd -D -e
+# Build the effective configuration in the container's ephemeral /run tree.
+# This avoids modifying the image layer, so changing or removing the password
+# file takes effect cleanly on the next restart.
+runtime_sshd_config=/run/omnibuddy/sshd_config
+if [ "$password_auth_enabled" = yes ]; then
+  sed 's/^PasswordAuthentication no$/PasswordAuthentication yes/' /etc/ssh/sshd_config > "$runtime_sshd_config"
+else
+  cp /etc/ssh/sshd_config "$runtime_sshd_config"
+fi
+chmod 0644 "$runtime_sshd_config"
+
+exec /usr/sbin/sshd -D -e -f "$runtime_sshd_config"

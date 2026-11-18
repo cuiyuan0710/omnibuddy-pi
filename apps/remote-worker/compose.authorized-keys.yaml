@@ -1,0 +1,9 @@
+services:
+  omnibuddy-worker:
+    volumes:
+      - type: bind
+        source: ../authorized_keys
+        target: /run/omnibuddy/authorized_keys
+        read_only: true
+        bind:
+          create_host_path: false

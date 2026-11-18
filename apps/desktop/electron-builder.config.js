@@ -1,9 +1,11 @@
 import { appConfig } from "../../app.config.ts";
+import { existsSync } from "node:fs";
 import electronPackage from "./node_modules/electron/package.json" with { type: "json" };
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const desktopRoot = dirname(fileURLToPath(import.meta.url));
+const stagedRuntimeDirectory = resolve(desktopRoot, "release", "app", "remote-runtime");
 
 /** Electron packaging metadata is generated from the root product config. */
 export default {
@@ -20,6 +22,9 @@ export default {
   },
   // Only SSH's small runtime dependency tree is staged beside the bundled app.
   files: ["dist/**/*", "package.json", "node_modules/**/*"],
+  ...(existsSync(stagedRuntimeDirectory)
+    ? { extraResources: [{ from: stagedRuntimeDirectory, to: "remote-runtime" }] }
+    : {}),
   asar: true,
   npmRebuild: false,
   publish: [
