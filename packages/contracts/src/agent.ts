@@ -59,8 +59,13 @@ export interface RemoteHostSummary {
   username: string;
   /** Public half of the local key; the user installs it in the container before connecting. */
   clientPublicKey?: string;
-  status: "disconnected" | "connecting" | "connected" | "error";
+  status: "disconnected" | "connecting" | "connected" | "error" | "unverified";
   error?: string;
+  /** Explicit first-use or changed-key approval needed before SSH can proceed. */
+  hostKeyVerification?: {
+    fingerprint: string;
+    changed: boolean;
+  };
   /** Status of the OmniBuddy runtime installed inside the remote container. */
   runtimeStatus: RemoteRuntimeStatus;
   /** Version reported by the remote worker, when available. */
@@ -70,6 +75,19 @@ export interface RemoteHostSummary {
 }
 
 export type RemoteRuntimeStatus = "unknown" | "missing" | "ready" | "update-available" | "installing" | "error";
+
+export interface RemoteRuntimeInstallProgress {
+  stage: "checking" | "connecting" | "uploading" | "installing";
+  detail: string;
+  transferredBytes?: number;
+  totalBytes?: number;
+  percentage?: number;
+}
+
+export interface RemoteRuntimeInstallProgressEvent {
+  hostId: string;
+  progress: RemoteRuntimeInstallProgress;
+}
 
 export type RemoteHostAuthMethod = "key" | "password";
 
@@ -97,10 +115,13 @@ export interface RemoteHostControls {
   publicKey(hostId: string): Promise<string>;
   remove(hostId: string): Promise<void>;
   connect(hostId: string): Promise<RemoteHostSummary>;
+  /** Persist an explicitly approved SSH host key using the displayed SHA-256 fingerprint. */
+  trustHostKey(hostId: string, fingerprint: string): Promise<RemoteHostSummary>;
   /** Probe the SSH endpoint and report whether the OmniBuddy runtime is installed. */
   inspect(hostId: string): Promise<RemoteHostSummary>;
   /** Install the runtime when it is missing, or upgrade it when an older version is present. */
   installOrUpgrade(hostId: string): Promise<RemoteHostSummary>;
+  subscribeInstallProgress(handler: (event: RemoteRuntimeInstallProgressEvent) => void): () => void;
   disconnect(hostId: string): Promise<void>;
   listWorkspaces(hostId: string): Promise<RemoteWorkspaceSummary[]>;
   createWorkspace(hostId: string, name: string): Promise<RemoteWorkspaceSummary>;

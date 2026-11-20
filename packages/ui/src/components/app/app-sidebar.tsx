@@ -32,6 +32,9 @@ interface AppSidebarProps {
   refreshToken: number;
   projectRefreshToken: number;
   onSelectProject: (project: WorkspaceProject | undefined) => void;
+  onSelectRemoteWorkspace: (project: WorkspaceProject) => void;
+  onRemoveProject: (project: WorkspaceProject) => void;
+  onOpenSshSettings: () => void;
   onSelectDailyConversation: (conversation: ConversationSummary) => void;
   onSelectProjectConversation: (conversation: ConversationSummary, project: WorkspaceProject) => void;
   onCreateProjectConversation: (project: WorkspaceProject) => void;
@@ -51,6 +54,9 @@ export function AppSidebar({
   refreshToken,
   projectRefreshToken,
   onSelectProject,
+  onSelectRemoteWorkspace,
+  onRemoveProject,
+  onOpenSshSettings,
   onSelectDailyConversation,
   onSelectProjectConversation,
   onCreateProjectConversation,
@@ -142,6 +148,9 @@ export function AppSidebar({
             refreshToken={refreshToken}
             projectRefreshToken={projectRefreshToken}
             onSelectProject={onSelectProject}
+            onSelectRemoteWorkspace={onSelectRemoteWorkspace}
+            onRemoveProject={onRemoveProject}
+            onOpenSshSettings={onOpenSshSettings}
             onSelectConversation={onSelectProjectConversation}
             onCreateConversation={onCreateProjectConversation}
           />

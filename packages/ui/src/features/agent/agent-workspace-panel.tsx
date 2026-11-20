@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ConversationSummary, UiRuntime } from "@omnibuddy/contracts";
-import { Plus } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import type { ConversationSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import {
   PromptInput,
@@ -27,10 +25,9 @@ export function AgentWorkspacePanel({
   selectedConversation,
   selectedHostId,
   selectedCwd,
-  onChooseProject,
+  onSelectProject,
   onChooseRemoteHost,
   onConversationCreated,
-  onSelectRemoteConversation,
 }: {
   runtime: UiRuntime;
   appName: string;
@@ -39,15 +36,13 @@ export function AgentWorkspacePanel({
   selectedConversation?: ConversationSummary;
   selectedHostId?: string;
   selectedCwd?: string;
-  onChooseProject: () => void;
+  onSelectProject: (project: WorkspaceProject) => Promise<boolean>;
   onChooseRemoteHost?: () => void;
   onConversationCreated: (conversation: ConversationSummary) => void;
-  onSelectRemoteConversation: (conversation?: ConversationSummary) => void;
 }) {
   const [lines, setLines] = useState<ChatLine[]>([]);
   const [status, setStatus] = useState<"ready" | "submitted" | "streaming" | "error">("ready");
   const [error, setError] = useState("");
-  const [remoteConversations, setRemoteConversations] = useState<ConversationSummary[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const activeAssistantLineId = useRef<string | undefined>(undefined);
   const activeSessionId = useRef<string | undefined>(undefined);
@@ -125,22 +120,6 @@ export function AgentWorkspacePanel({
     });
   }, [runtime.conversations, selectedConversation?.id, selectedHostId]);
 
-  useEffect(() => {
-    if (!runtime.conversations || !selectedHostId || !selectedCwd) {
-      setRemoteConversations([]);
-      return;
-    }
-    let active = true;
-    void runtime.conversations.list(undefined, selectedHostId, selectedCwd).then((conversations) => {
-      if (!active) return;
-      setRemoteConversations(conversations);
-      if (!selectedConversation) onSelectRemoteConversation(conversations[0]);
-    }).catch((reason: unknown) => {
-      if (active) setError(reason instanceof Error ? reason.message : "无法加载远程对话");
-    });
-    return () => { active = false; };
-  }, [runtime.conversations, selectedHostId, selectedCwd]);
-
   async function submit(message: PromptInputMessage): Promise<void> {
     const prompt = message.text.trim();
     if (!prompt || !runtime.conversations || historyLoading || status === "submitted" || status === "streaming") return;
@@ -156,7 +135,6 @@ export function AgentWorkspacePanel({
         activeSessionId.current = conversation.id;
         activeContextKey.current = `${selectedHostId ?? "local"}|${selectedCwd ?? ""}|${conversation.id}`;
         skipHistoryForSession.current = conversation.id;
-        if (selectedHostId) setRemoteConversations((current) => [conversation!, ...current.filter((item) => item.id !== conversation!.id)]);
         onConversationCreated(conversation);
       }
       const cwd = selectedHostId ? selectedCwd ?? conversation.cwd : conversation.cwd;
@@ -189,24 +167,6 @@ export function AgentWorkspacePanel({
 
   return (
     <section aria-labelledby="agent-workspace-title" className="flex min-h-[calc(100svh-9rem)] flex-col">
-      {selectedHostId && selectedCwd ? (
-        <div className="mx-auto flex w-full max-w-3xl items-center gap-2 pb-2">
-          <label className="shrink-0 text-xs text-muted-foreground" htmlFor="remote-conversation-select">远程对话</label>
-          <select
-            id="remote-conversation-select"
-            aria-label="选择远程对话"
-            className="min-w-0 flex-1 rounded-lg border border-input bg-background px-2 py-1.5 text-xs text-foreground"
-            value={selectedConversation?.id ?? ""}
-            onChange={(event) => onSelectRemoteConversation(remoteConversations.find((item) => item.id === event.target.value))}
-          >
-            <option value="">新对话</option>
-            {remoteConversations.map((conversation) => <option key={conversation.id} value={conversation.id}>{conversation.title}</option>)}
-          </select>
-          <Button type="button" size="xs" variant="outline" onClick={() => onSelectRemoteConversation(undefined)}>
-            <Plus aria-hidden="true" />新对话
-          </Button>
-        </div>
-      ) : null}
       {lines.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 pb-8">
           <h2 id="agent-workspace-title" className="text-4xl font-bold tracking-tight text-foreground">{appName}, 我帮你</h2>
@@ -224,9 +184,10 @@ export function AgentWorkspacePanel({
       <div className="shrink-0 pb-2">
         <div className="relative mx-auto w-full max-w-3xl">
           <NewChatProjectBar
-            projectName={selectedCwd || projectName}
+            projectName={projectName}
             remote={Boolean(selectedHostId)}
-            onChooseProject={onChooseProject}
+            runtime={runtime}
+            onSelectProject={onSelectProject}
             onChooseRemoteHost={runtime.remoteHosts ? onChooseRemoteHost : undefined}
           />
           <PromptInput className="relative w-full" maxFiles={0} onSubmit={(message: PromptInputMessage) => submit(message)}>

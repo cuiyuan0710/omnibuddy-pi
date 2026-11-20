@@ -1,15 +1,26 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NumberField } from "@base-ui/react/number-field";
 import { Computer, Ellipsis, Eye, EyeOff, Minus, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
-import type { RemoteHostSummary, UiRuntime } from "@omnibuddy/contracts";
+import type { RemoteHostSummary, RemoteRuntimeInstallProgress, UiRuntime } from "@omnibuddy/contracts";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Progress } from "@/components/ui/progress";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   Form,
   FormControl,
@@ -74,8 +85,12 @@ export function RemoteHostSettingsPanel({
   refreshToken = 0,
 }: RemoteHostSettingsPanelProps) {
   const [hosts, setHosts] = useState<RemoteHost[]>([]);
+  const hostActionVersions = useRef(new Map<string, number>());
+  const [installProgress, setInstallProgress] = useState<Record<string, RemoteRuntimeInstallProgress>>({});
   const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
+  const [checkingHostIds, setCheckingHostIds] = useState<Set<string>>(() => new Set());
+  const [hostKeyApprovalQueue, setHostKeyApprovalQueue] = useState<string[]>([]);
+  const [approvingHostKey, setApprovingHostKey] = useState(false);
   const [localRefreshToken, setLocalRefreshToken] = useState(0);
   const [embeddedPage, setEmbeddedPage] = useState<"list" | "add">("list");
   const [showSshPassword, setShowSshPassword] = useState(false);
@@ -94,6 +109,21 @@ export function RemoteHostSettingsPanel({
   const formAuthMethod = addHostForm.watch("authMethod");
 
   const controls = runtime.remoteHosts;
+  const hostKeyApprovalId = hostKeyApprovalQueue[0];
+  const hostKeyApproval = hosts.find((host) => host.id === hostKeyApprovalId && host.hostKeyVerification);
+
+  function requestHostKeyApproval(host: RemoteHost): void {
+    if (!host.hostKeyVerification) return;
+    setHostKeyApprovalQueue((current) => current.includes(host.id) ? current : [...current, host.id]);
+  }
+
+  function dismissHostKeyApproval(hostId: string): void {
+    setHostKeyApprovalQueue((current) => current.filter((id) => id !== hostId));
+  }
+
+  function markHostAction(hostId: string): void {
+    hostActionVersions.current.set(hostId, (hostActionVersions.current.get(hostId) ?? 0) + 1);
+  }
 
   useEffect(() => {
     if (open) setEmbeddedPage("list");
@@ -101,11 +131,19 @@ export function RemoteHostSettingsPanel({
 
   useEffect(() => {
     if (!open || !controls) return;
+    return controls.subscribeInstallProgress(({ hostId, progress }) => {
+      setInstallProgress((current) => ({ ...current, [hostId]: progress }));
+    });
+  }, [open, controls]);
+
+  useEffect(() => {
+    if (!open || !controls) return;
     let active = true;
-    setError("");
     void controls.list().then(async (items) => {
       if (!active) return;
       setHosts(items);
+      setCheckingHostIds(new Set(items.map((item) => item.id)));
+      const requestedVersions = new Map(items.map((item) => [item.id, hostActionVersions.current.get(item.id) ?? 0]));
       const inspected = await Promise.all(items.map(async (item) => {
         try {
           return await controls.inspect(item.id);
@@ -113,9 +151,24 @@ export function RemoteHostSettingsPanel({
           return item;
         }
       }));
-      if (active) setHosts(inspected);
+      if (active) {
+        const inspectedById = new Map(inspected.map((item) => [item.id, item]));
+        setHosts((current) => current.map((item) => {
+          const requestedVersion = requestedVersions.get(item.id);
+          const currentVersion = hostActionVersions.current.get(item.id) ?? 0;
+          return requestedVersion === currentVersion ? inspectedById.get(item.id) ?? item : item;
+        }));
+        setCheckingHostIds((current) => {
+          const next = new Set(current);
+          for (const item of items) next.delete(item.id);
+          return next;
+        });
+      }
     }).catch((reason: unknown) => {
-      if (active) setError(toErrorMessage(reason, "无法加载远程主机"));
+      if (active) {
+        setCheckingHostIds(new Set());
+        toast.error(toRemoteHostErrorDescription(reason, "无法加载远程主机"));
+      }
     });
     return () => { active = false; };
   }, [open, controls, refreshToken, localRefreshToken]);
@@ -123,7 +176,6 @@ export function RemoteHostSettingsPanel({
   async function saveHost(values: RemoteHostFormValues): Promise<void> {
     if (!controls) return;
     setBusy("add");
-    setError("");
     try {
       const host = await controls.add({
         label: values.label.trim(),
@@ -138,7 +190,7 @@ export function RemoteHostSettingsPanel({
       setShowSshPassword(false);
       setEmbeddedPage("list");
     } catch (reason) {
-      setError(toErrorMessage(reason, "无法添加 SSH 主机"));
+      toast.error(toRemoteHostErrorDescription(reason, "无法添加 SSH 主机"));
     } finally {
       setBusy("");
     }
@@ -146,16 +198,20 @@ export function RemoteHostSettingsPanel({
 
   async function connectHost(host: RemoteHost): Promise<void> {
     if (!controls) return;
+    markHostAction(host.id);
     setBusy(host.id);
-    setError("");
-    setHosts((current) => current.map((item) => item.id === host.id ? { ...item, status: "connecting", error: undefined } : item));
     try {
       const connected = await controls.connect(host.id);
       setHosts((current) => current.map((item) => item.id === host.id ? connected : item));
+      requestHostKeyApproval(connected);
+      if ((connected.status === "error" || connected.runtimeStatus === "error") && !connected.hostKeyVerification) {
+        const message = toRemoteHostErrorDescription(connected.error, "SSH 连接失败，请检查主机地址、端口、认证信息和网络后重试。");
+        toast.error(message);
+      }
     } catch (reason) {
-      const message = toErrorMessage(reason, "SSH 连接失败");
+      const message = toRemoteHostErrorDescription(reason, "SSH 连接失败，请检查主机地址、端口、认证信息和网络后重试。");
       setHosts((current) => current.map((item) => item.id === host.id ? { ...item, status: "error", error: message } : item));
-      setError(message);
+      toast.error(message);
     } finally {
       setBusy("");
     }
@@ -163,30 +219,73 @@ export function RemoteHostSettingsPanel({
 
   async function inspectHost(host: RemoteHost): Promise<void> {
     if (!controls) return;
+    markHostAction(host.id);
     setBusy(host.id);
-    setError("");
     try {
       const inspected = await controls.inspect(host.id);
       setHosts((current) => current.map((item) => item.id === host.id ? inspected : item));
+      requestHostKeyApproval(inspected);
+      if ((inspected.status === "error" || inspected.runtimeStatus === "error") && !inspected.hostKeyVerification) {
+        toast.error(toRemoteHostErrorDescription(inspected.error, "无法检查远程运行服务"));
+      }
     } catch (reason) {
-      setError(toErrorMessage(reason, "无法检查远程运行服务"));
+      toast.error(toRemoteHostErrorDescription(reason, "无法检查远程运行服务"));
     } finally {
+      setBusy("");
+    }
+  }
+
+  async function approveHostKey(): Promise<void> {
+    const host = hostKeyApproval;
+    const verification = host?.hostKeyVerification;
+    if (!controls || !host || !verification) return;
+
+    markHostAction(host.id);
+    setApprovingHostKey(true);
+    setBusy(host.id);
+    try {
+      const trusted = await controls.trustHostKey(host.id, verification.fingerprint);
+      setHosts((current) => current.map((item) => item.id === host.id ? trusted : item));
+      dismissHostKeyApproval(host.id);
+      const inspected = await controls.inspect(host.id);
+      setHosts((current) => current.map((item) => item.id === host.id ? inspected : item));
+      requestHostKeyApproval(inspected);
+      if (inspected.status === "error" || inspected.runtimeStatus === "error") {
+        toast.error(toRemoteHostErrorDescription(inspected.error, "已保存 SSH 指纹，但无法检查远端运行服务。"));
+      } else {
+        toast.success("SSH 主机指纹已确认。");
+      }
+    } catch (reason) {
+      dismissHostKeyApproval(host.id);
+      toast.error(toRemoteHostErrorDescription(reason, "无法确认 SSH 主机指纹"));
+    } finally {
+      setApprovingHostKey(false);
       setBusy("");
     }
   }
 
   async function installHost(host: RemoteHost): Promise<void> {
     if (!controls) return;
+    markHostAction(host.id);
     setBusy(host.id);
-    setError("");
+    setInstallProgress((current) => ({ ...current, [host.id]: { stage: "checking", detail: "正在准备安装" } }));
     setHosts((current) => current.map((item) => item.id === host.id ? { ...item, runtimeStatus: "installing" } : item));
     try {
       const installed = await controls.installOrUpgrade(host.id);
+      requestHostKeyApproval(installed);
+      if (!installed.hostKeyVerification) toast.success("远程运行服务安装成功。");
+      setInstallProgress((current) => { const next = { ...current }; delete next[host.id]; return next; });
       setHosts((current) => current.map((item) => item.id === host.id ? installed : item));
     } catch (reason) {
-      const message = toErrorMessage(reason, "无法安装远程运行服务");
+      setInstallProgress((current) => {
+        const lastProgress = current[host.id];
+        return lastProgress
+          ? { ...current, [host.id]: { ...lastProgress, detail: `安装未完成：${lastProgress.detail}` } }
+          : current;
+      });
+      const message = toRemoteHostErrorDescription(reason, "远程运行服务安装失败，请检查 SSH 连接或网络后重试。");
       setHosts((current) => current.map((item) => item.id === host.id ? { ...item, runtimeStatus: "error", error: message } : item));
-      setError(message);
+      toast.error(message);
     } finally {
       setBusy("");
     }
@@ -194,13 +293,13 @@ export function RemoteHostSettingsPanel({
 
   async function disconnectHost(host: RemoteHost): Promise<void> {
     if (!controls) return;
+    markHostAction(host.id);
     setBusy(host.id);
-    setError("");
     try {
       await controls.disconnect(host.id);
       setHosts((current) => current.map((item) => item.id === host.id ? { ...item, status: "disconnected", error: undefined } : item));
     } catch (reason) {
-      setError(toErrorMessage(reason, "无法断开 SSH 连接"));
+      toast.error(toRemoteHostErrorDescription(reason, "无法断开 SSH 连接"));
     } finally {
       setBusy("");
     }
@@ -208,13 +307,13 @@ export function RemoteHostSettingsPanel({
 
   async function removeHost(host: RemoteHost): Promise<void> {
     if (!controls) return;
+    markHostAction(host.id);
     setBusy(host.id);
-    setError("");
     try {
       await controls.remove(host.id);
       setHosts((current) => current.filter((item) => item.id !== host.id));
     } catch (reason) {
-      setError(toErrorMessage(reason, "无法删除 SSH 主机"));
+      toast.error(toRemoteHostErrorDescription(reason, "无法删除 SSH 主机"));
     } finally {
       setBusy("");
     }
@@ -223,6 +322,7 @@ export function RemoteHostSettingsPanel({
   if (!controls) return null;
 
   return (
+    <>
     <ScrollArea className="min-h-0 min-w-0 flex-1">
         {embeddedPage === "add" ? (
           <>
@@ -358,8 +458,7 @@ export function RemoteHostSettingsPanel({
                       </FormItem>
                     )} />
                   ) : null}
-                  {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
-                </div>
+                    </div>
               <div className="flex justify-end gap-2 pt-4">
                 <Button type="button" variant="outline" onClick={() => setEmbeddedPage("list")}>取消</Button>
                 <Button type="submit" className="rounded-[var(--radius)]" disabled={busy === "add" || addHostForm.formState.isSubmitting}>
@@ -374,9 +473,9 @@ export function RemoteHostSettingsPanel({
             <div className="flex items-center justify-between gap-3 px-4 py-2 sm:px-6">
               <div>
                 <h3 className="text-sm font-medium">SSH 主机</h3>
-                <p className="mt-1 text-xs text-muted-foreground">管理已经启动的 {runtime.appName} 远程容器，并通过 SSH 直连远端项目。</p>
+                <p className="mt-1 text-xs text-muted-foreground">管理一台远程电脑，并通过 SSH 直连远端项目。</p>
               </div>
-              <Button type="button" size="sm" className="rounded-[var(--radius)]" onClick={() => { setError(""); setEmbeddedPage("add"); }}>
+              <Button type="button" size="sm" className="rounded-[var(--radius)]" onClick={() => setEmbeddedPage("add")}>
                 <Plus aria-hidden="true" />添加主机
               </Button>
             </div>
@@ -404,12 +503,47 @@ export function RemoteHostSettingsPanel({
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-sm font-medium">{host.label}</span>
                             <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground">{host.username}@{host.sshTarget}:{host.port}</span>
+                            {host.hostKeyVerification ? (
+                              <span className="mt-2 block max-w-lg space-y-1.5 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2">
+                                <span className="block text-xs text-amber-700 dark:text-amber-300">
+                                  {host.hostKeyVerification.changed ? "SSH 主机指纹与此前记录不同。" : "首次连接前请核对 SSH 主机指纹。"}
+                                </span>
+                                <code className="block select-all break-all font-mono text-[11px] text-foreground">{host.hostKeyVerification.fingerprint}</code>
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={busy === host.id}
+                                  onClick={() => requestHostKeyApproval(host)}
+                                >
+                                  核对指纹并确认
+                                </Button>
+                              </span>
+                            ) : null}
+                            {host.runtimeStatus === "installing" || (host.runtimeStatus === "error" && installProgress[host.id]) ? (
+                              <span className="mt-2 block max-w-md" role="status" aria-live="polite">
+                                <span className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                                  <span className="truncate">{installProgress[host.id]?.detail ?? "正在准备安装"}</span>
+                                  {installProgress[host.id]?.stage === "uploading" ? (
+                                    <span className="shrink-0 tabular-nums">
+                                      {installProgress[host.id]?.percentage ?? 0}%
+                                      {installProgress[host.id]?.totalBytes ? ` · ${formatTransferBytes(installProgress[host.id]?.transferredBytes ?? 0)} / ${formatTransferBytes(installProgress[host.id]?.totalBytes ?? 0)}` : ""}
+                                    </span>
+                                  ) : null}
+                                </span>
+                                <Progress
+                                  aria-label="远程运行包安装进度"
+                                  value={host.runtimeStatus === "installing" && installProgress[host.id]?.stage === "uploading" ? installProgress[host.id]?.percentage ?? null : null}
+                                  className="gap-0"
+                                />
+                              </span>
+                            ) : null}
                           </span>
                           {host.status === "connecting" ? (
                             <span role="status" className="shrink-0 text-xs text-muted-foreground">连接中</span>
-                          ) : host.status === "connected" || host.status === "error" ? (
-                            <span role="status" className={`shrink-0 text-xs font-medium ${host.status === "connected" ? "text-success" : "text-destructive"}`}>
-                              {host.status === "connected" ? "已连接" : "连接失败"}
+                          ) : host.status === "connected" || host.status === "error" || host.status === "unverified" ? (
+                            <span role="status" className={`shrink-0 text-xs font-medium ${host.status === "connected" ? "text-success" : host.status === "unverified" ? "text-amber-600 dark:text-amber-400" : "text-destructive"}`}>
+                              {host.status === "connected" ? "已连接" : host.status === "unverified" ? "待确认指纹" : "连接失败"}
                             </span>
                           ) : null}
                           {host.runtimeStatus === "missing" ? (
@@ -426,38 +560,34 @@ export function RemoteHostSettingsPanel({
                               type="button"
                               size="xs"
                               variant="ghost"
-                              disabled={busy === host.id}
+                              disabled={busy === host.id || checkingHostIds.has(host.id)}
                               onClick={() => void installHost(host)}
                             >
                               {host.runtimeStatus === "missing" ? "安装" : "升级"}
                             </Button>
                           ) : null}
-                          {host.runtimeStatus === "unknown" || host.runtimeStatus === "error" ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            disabled={busy === host.id || checkingHostIds.has(host.id)}
+                            onClick={() => void inspectHost(host)}
+                          >
+                            检查
+                          </Button>
+                          {host.status !== "connecting" && host.status !== "unverified" && host.runtimeStatus !== "missing" ? (
                             <Button
                               type="button"
                               size="xs"
                               variant="ghost"
-                              disabled={busy === host.id}
-                              className="opacity-0 transition-none group-hover/remote-host-row:opacity-100 group-focus-within/remote-host-row:opacity-100"
-                              onClick={() => void inspectHost(host)}
-                            >
-                              检查
-                            </Button>
-                          ) : null}
-                          {host.status !== "connecting" && host.runtimeStatus !== "missing" ? (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              disabled={busy === host.id}
-                              className={host.status === "disconnected" ? "opacity-0 transition-none group-hover/remote-host-row:opacity-100 group-focus-within/remote-host-row:opacity-100" : undefined}
+                              disabled={busy === host.id || checkingHostIds.has(host.id)}
                               onClick={() => void (host.status === "connected" ? disconnectHost(host) : connectHost(host))}
                             >
                               {host.status === "connected" ? "断开" : "连接"}
                             </Button>
                           ) : null}
                           <DropdownMenu>
-                            <DropdownMenuTrigger render={<Button type="button" size="icon-sm" variant="ghost" aria-label={`${host.label} 更多操作`} title="更多操作" disabled={busy === host.id} />}>
+                            <DropdownMenuTrigger render={<Button type="button" size="icon-sm" variant="ghost" aria-label={`${host.label} 更多操作`} title="更多操作" disabled={busy === host.id || checkingHostIds.has(host.id)} />}>
                               <Ellipsis aria-hidden="true" />
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" animated={false} className="min-w-36">
@@ -472,14 +602,71 @@ export function RemoteHostSettingsPanel({
                   </div>
                 </section>
               )}
-              {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
             </main>
           </>
         )}
     </ScrollArea>
+    <AlertDialog
+      open={Boolean(hostKeyApproval)}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !approvingHostKey && hostKeyApproval) dismissHostKeyApproval(hostKeyApproval.id);
+      }}
+    >
+      <AlertDialogContent size="sm">
+        <AlertDialogHeader>
+          <AlertDialogTitle>{hostKeyApproval?.hostKeyVerification?.changed ? "确认 SSH 主机密钥变更" : "确认 SSH 主机指纹"}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {hostKeyApproval?.hostKeyVerification?.changed
+              ? "该主机提供的指纹与此前保存的记录不同。仅当你确认主机已按预期重建，并已通过可信渠道核对新指纹时，才替换旧记录。"
+              : "首次连接无法自动证明服务器身份。请通过可信渠道向主机管理员核对下方指纹；确认一致后再继续。"}
+          </AlertDialogDescription>
+          <code className="select-all break-all rounded-md bg-muted p-2 font-mono text-xs text-foreground">{hostKeyApproval?.hostKeyVerification?.fingerprint}</code>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={approvingHostKey} onClick={() => { if (hostKeyApproval) dismissHostKeyApproval(hostKeyApproval.id); }}>取消</AlertDialogCancel>
+          <Button type="button" disabled={approvingHostKey} onClick={() => void approveHostKey()}>
+            {approvingHostKey ? "正在确认…" : "已核对，信任此主机"}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+    </>
   );
 }
 
-function toErrorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
+function toRemoteHostErrorDescription(error: unknown, fallback: string): string {
+  let message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  message = message
+    .replace(/^Error invoking remote method '[^']+':\s*/u, "")
+    .replace(/^(?:Error|TypeError):\s*/u, "")
+    .split(/\r?\n/u, 1)[0]
+    ?.trim() ?? "";
+
+  if (/ECONNRESET|EPIPE|socket hang up|connection reset by peer/iu.test(message)) {
+    return "与 SSH 主机的连接意外中断，请检查主机状态和网络后重试。";
+  }
+  if (/ECONNREFUSED/iu.test(message)) {
+    return "SSH 主机拒绝了连接，请确认 SSH 服务已启动且端口正确。";
+  }
+  if (/ETIMEDOUT|timed?\s*out|timeout/iu.test(message)) {
+    return "连接 SSH 主机超时，请检查主机地址、端口和网络。";
+  }
+  if (/ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EHOSTDOWN|no route to host/iu.test(message)) {
+    return "无法找到或访问 SSH 主机，请检查主机地址和网络。";
+  }
+  if (/authentication|permission denied|configured authentication methods failed/iu.test(message)) {
+    return "SSH 身份验证失败，请检查用户名、密码或 SSH 密钥。";
+  }
+  if (/host key|fingerprint|host verification failed/iu.test(message)) {
+    return "SSH 主机密钥校验失败，请确认主机身份后重试。";
+  }
+  if (!message || !/[\u3400-\u9fff]/u.test(message)) {
+    return fallback;
+  }
+  return message;
+}
+
+function formatTransferBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }

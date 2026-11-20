@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { CSSProperties } from "react";
+import { Toaster } from "@/components/ui/sonner";
 
 import { AppInfoPanel } from "@/features/about/app-info-panel";
 import { UpdatePrompt } from "@/features/about/update-prompt";
@@ -45,114 +46,143 @@ export function Root({ runtime }: RootProps) {
   const windowControls = runtime.windowControls;
 
   function openNewConversation(project?: WorkspaceProject): void {
-    if (project) {
-      setSelectedProject(project);
-      setSelectedRemote(undefined);
-    }
+    setSelectedProject(project);
+    setSelectedRemote(project?.hostId ? { hostId: project.hostId, cwd: project.path } : undefined);
     setSelectedConversation(undefined);
     setActiveSection("agent");
   }
 
-  async function chooseProject(): Promise<void> {
-    if (!runtime.projects) return;
-    try {
-      const project = await runtime.projects.choose();
-      if (!project) return;
-      setSelectedProject(project);
-      setSelectedRemote(undefined);
-      setSelectedConversation(undefined);
-      setProjectRefreshToken((value) => value + 1);
-    } catch (error) {
-      console.error("无法选择项目文件夹", error);
+  function openSshHostSettings(): void {
+    setSettingsSection("ssh-hosts");
+    setSettingsOpen(true);
+  }
+
+  function handleSettingsOpenChange(open: boolean): void {
+    setSettingsOpen(open);
+    if (!open) setProjectRefreshToken((value) => value + 1);
+  }
+
+  async function selectProject(project: WorkspaceProject): Promise<boolean> {
+    if (project.hostId) {
+      if (!runtime.remoteHosts) throw new Error("当前环境不支持 SSH 远程项目");
+      const host = await runtime.remoteHosts.connect(project.hostId);
+      if (host.hostKeyVerification) {
+        openSshHostSettings();
+        return true;
+      }
+      if (host.status !== "connected" || host.runtimeStatus !== "ready") {
+        openSshHostSettings();
+        return true;
+      }
     }
+
+    setSelectedProject(project);
+    setSelectedRemote(project.hostId ? { hostId: project.hostId, cwd: project.path } : undefined);
+    setSelectedConversation(undefined);
+    setActiveSection("agent");
+    return true;
   }
 
   return (
-    <div className="flex h-svh w-full flex-col overflow-hidden">
-      <TooltipProvider delay={250}>
-        <UpdatePrompt updater={runtime.updater} appName={runtime.appName} />
-        <SettingsDialog
-          runtime={runtime}
-          open={settingsOpen}
-          onOpenChange={setSettingsOpen}
-          section={settingsSection}
-          onSectionChange={setSettingsSection}
-        />
-        <SidebarProvider
-          open={sidebarExpanded}
-          onOpenChange={setSidebarExpanded}
-          className="min-h-0 flex-1 flex-col"
-          style={SIDEBAR_WIDTH_STYLE}
-        >
-          {windowControls
-            ? <AppTitleBar controls={windowControls} platform={runtime.platform} />
-            : null}
-          <div className="flex min-h-0 flex-1 bg-sidebar">
-            <AppSidebar
-              runtime={runtime}
-              activeSection={activeSection}
-              onSectionChange={setActiveSection}
-              onOpenSettings={() => {
-                setSettingsSection("appearance");
-                setSettingsOpen(true);
-              }}
-              onNewConversation={() => openNewConversation()}
-              selectedConversation={selectedConversation}
-              refreshToken={projectRefreshToken}
-              projectRefreshToken={projectRefreshToken}
-              onSelectProject={(project) => {
-                setSelectedProject(project);
-                setSelectedRemote(undefined);
-                setSelectedConversation(undefined);
-                setActiveSection("agent");
-              }}
-              onSelectDailyConversation={(conversation) => {
-                setSelectedProject(undefined);
-                setSelectedRemote(undefined);
-                setSelectedConversation(conversation);
-                setActiveSection("agent");
-              }}
-              onSelectProjectConversation={(conversation, project) => {
-                setSelectedProject(project);
-                setSelectedRemote(undefined);
-                setSelectedConversation(conversation);
-                setActiveSection("agent");
-              }}
-              onCreateProjectConversation={openNewConversation}
-            />
-            <SidebarInset className="min-w-0 overflow-hidden rounded-tl-none border-t border-sidebar-header-border">
-              <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
-                <div className="mx-auto w-full max-w-4xl">
-                  {activeSection === "agent" && (
-                    <AgentWorkspacePanel
-                      runtime={runtime}
-                      appName={runtime.appName}
-                      projectName={selectedProject?.name}
-                      projectId={selectedProject?.id}
-                      selectedConversation={selectedConversation}
-                      selectedHostId={selectedRemote?.hostId ?? selectedConversation?.hostId}
-                      selectedCwd={selectedRemote?.cwd ?? (selectedConversation?.hostId ? selectedConversation.cwd : undefined)}
-                      onChooseProject={() => void chooseProject()}
-                      onChooseRemoteHost={runtime.remoteHosts ? () => {
-                        setSettingsSection("ssh-hosts");
-                        setSettingsOpen(true);
-                      } : undefined}
-                      onConversationCreated={(conversation) => {
-                        setSelectedConversation(conversation);
-                        setProjectRefreshToken((value) => value + 1);
-                      }}
-                      onSelectRemoteConversation={setSelectedConversation}
-                    />
-                  )}
-                  {activeSection === "capabilities" && <CapabilityCenterPanel />}
-                  {activeSection === "ui-showcase" && <UiShowcasePanel theme={theme} />}
-                  {activeSection === "about" && <AppInfoPanel runtime={runtime} />}
+    <>
+      <div className="flex h-svh w-full flex-col overflow-hidden">
+        <TooltipProvider delay={250}>
+          <UpdatePrompt updater={runtime.updater} appName={runtime.appName} />
+          <SettingsDialog
+            runtime={runtime}
+            open={settingsOpen}
+            onOpenChange={handleSettingsOpenChange}
+            section={settingsSection}
+            onSectionChange={setSettingsSection}
+          />
+          <SidebarProvider
+            open={sidebarExpanded}
+            onOpenChange={setSidebarExpanded}
+            className="min-h-0 flex-1 flex-col"
+            style={SIDEBAR_WIDTH_STYLE}
+          >
+            {windowControls
+              ? <AppTitleBar controls={windowControls} platform={runtime.platform} />
+              : null}
+            <div className="flex min-h-0 flex-1 bg-sidebar">
+              <AppSidebar
+                runtime={runtime}
+                activeSection={activeSection}
+                onSectionChange={setActiveSection}
+                onOpenSettings={() => {
+                  setSettingsSection("appearance");
+                  setSettingsOpen(true);
+                }}
+                onNewConversation={() => openNewConversation()}
+                selectedConversation={selectedConversation}
+                refreshToken={projectRefreshToken}
+                projectRefreshToken={projectRefreshToken}
+                onSelectProject={(project) => {
+                  setSelectedProject(project);
+                  setSelectedRemote(project?.hostId ? { hostId: project.hostId, cwd: project.path } : undefined);
+                  setSelectedConversation(undefined);
+                  setActiveSection("agent");
+                }}
+                onSelectRemoteWorkspace={(project) => {
+                  if (!project.hostId) return;
+                  setSelectedProject(project);
+                  setSelectedRemote({ hostId: project.hostId, cwd: project.path });
+                  setSelectedConversation(undefined);
+                  setProjectRefreshToken((value) => value + 1);
+                  setActiveSection("agent");
+                }}
+                onRemoveProject={(project) => {
+                  if (selectedProject?.id !== project.id) return;
+                  setSelectedProject(undefined);
+                  setSelectedRemote(undefined);
+                  setSelectedConversation(undefined);
+                }}
+                onOpenSshSettings={openSshHostSettings}
+                onSelectDailyConversation={(conversation) => {
+                  setSelectedProject(undefined);
+                  setSelectedRemote(undefined);
+                  setSelectedConversation(conversation);
+                  setActiveSection("agent");
+                }}
+                onSelectProjectConversation={(conversation, project) => {
+                  setSelectedProject(project);
+                  setSelectedRemote(project.hostId ? { hostId: project.hostId, cwd: project.path } : undefined);
+                  setSelectedConversation(conversation);
+                  setActiveSection("agent");
+                }}
+                onCreateProjectConversation={openNewConversation}
+              />
+              <SidebarInset className="min-w-0 overflow-hidden rounded-tl-none border-t border-sidebar-header-border">
+                <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+                  <div className="mx-auto w-full max-w-4xl">
+                    {activeSection === "agent" && (
+                      <AgentWorkspacePanel
+                        runtime={runtime}
+                        appName={runtime.appName}
+                        projectName={selectedProject?.name}
+                        projectId={selectedProject?.hostId ? undefined : selectedProject?.id}
+                        selectedConversation={selectedConversation}
+                        selectedHostId={selectedRemote?.hostId ?? selectedConversation?.hostId}
+                        selectedCwd={selectedRemote?.cwd ?? (selectedConversation?.hostId ? selectedConversation.cwd : undefined)}
+                        onSelectProject={selectProject}
+                        onChooseRemoteHost={runtime.remoteHosts ? openSshHostSettings : undefined}
+                        onConversationCreated={(conversation) => {
+                          setSelectedConversation(conversation);
+                          setProjectRefreshToken((value) => value + 1);
+                        }}
+                      />
+                    )}
+                    {activeSection === "capabilities" && <CapabilityCenterPanel />}
+                    {activeSection === "ui-showcase" && <UiShowcasePanel theme={theme} />}
+                    {activeSection === "about" && <AppInfoPanel runtime={runtime} />}
+                  </div>
                 </div>
-              </div>
-            </SidebarInset>
-          </div>
-        </SidebarProvider>
-      </TooltipProvider>
-    </div>
+              </SidebarInset>
+            </div>
+          </SidebarProvider>
+        </TooltipProvider>
+      </div>
+      <Toaster position="bottom-right" theme={theme} />
+    </>
   );
 }

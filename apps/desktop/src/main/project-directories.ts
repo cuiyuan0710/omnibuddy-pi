@@ -2,7 +2,7 @@ import { mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/prom
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute } from "node:path";
 
-import type { WorkspaceProject } from "@omnibuddy/contracts";
+import type { RemoteWorkspaceSummary, WorkspaceProject } from "@omnibuddy/contracts";
 import { removePiSessionsForCwd } from "@omnibuddy/agent-pi";
 
 /** Desktop-owned directory bookmarks used to organize local workspaces. */
@@ -31,6 +31,20 @@ export class ProjectDirectories {
     });
   }
 
+  public addRemoteWorkspace(hostId: string, workspace: RemoteWorkspaceSummary): Promise<WorkspaceProject> {
+    return this.run(async () => {
+      if (!hostId.trim() || !isRemoteWorkspacePath(workspace.path, workspace.name)) {
+        throw new Error("远程工作目录信息无效");
+      }
+      const projects = await this.read();
+      const existing = projects.find((project) => project.hostId === hostId && project.path === workspace.path);
+      if (existing) return existing;
+      const project: WorkspaceProject = { id: randomUUID(), name: workspace.name, path: workspace.path, hostId };
+      await this.write([...projects, project]);
+      return project;
+    });
+  }
+
   public rename(projectId: string, name: string): Promise<void> {
     return this.run(async () => {
       const projects = await this.read();
@@ -45,7 +59,7 @@ export class ProjectDirectories {
       const projects = await this.read();
       const project = projects.find((candidate) => candidate.id === projectId);
       await this.write(projects.filter((project) => project.id !== projectId));
-      if (project) {
+      if (project && !project.hostId) {
         await removePiSessionsForCwd({ cwd: project.path, agentDir: this.piAgentDir });
       }
     });
@@ -64,10 +78,7 @@ export class ProjectDirectories {
       throw error;
     }
     const value: unknown = JSON.parse(source);
-    if (!Array.isArray(value) || !value.every((item) =>
-      item && typeof item === "object" && typeof item.id === "string" &&
-      typeof item.name === "string" && typeof item.path === "string" && isAbsolute(item.path),
-    )) throw new Error("项目目录配置格式无效");
+    if (!Array.isArray(value) || !value.every(isWorkspaceProject)) throw new Error("项目目录配置格式无效");
     return value;
   }
 
@@ -83,4 +94,19 @@ export class ProjectDirectories {
     this.queued = result.catch(() => undefined);
     return result;
   }
+}
+
+function isWorkspaceProject(value: unknown): value is WorkspaceProject {
+  if (!value || typeof value !== "object") return false;
+  const project = value as Record<string, unknown>;
+  if (typeof project.id !== "string" || typeof project.name !== "string" || typeof project.path !== "string") return false;
+  if (project.hostId === undefined) return isAbsolute(project.path);
+  return typeof project.hostId === "string" && Boolean(project.hostId.trim()) &&
+    isRemoteWorkspacePath(project.path, project.name);
+}
+
+function isRemoteWorkspacePath(path: string, name: string): boolean {
+  return Boolean(name.trim()) && name !== "." && name !== ".." &&
+    !/[\\/\0-\x1f\x7f]/u.test(name) && Buffer.byteLength(name, "utf8") <= 255 &&
+    path === `/workspaces/${name}`;
 }

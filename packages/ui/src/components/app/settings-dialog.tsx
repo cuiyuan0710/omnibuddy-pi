@@ -34,7 +34,7 @@ export function SettingsDialog({
         showCloseButton
         overlayClassName="bg-black/10 supports-backdrop-filter:backdrop-blur-none"
         contentMotion="lifecycle"
-        className="corner-squircle [&_button]:rounded-[var(--radius)] flex h-[min(70vh,40rem)] w-[min(800px,calc(100vw_-_2rem))] max-w-none flex-col gap-0 overflow-hidden rounded-2xl bg-popover p-0 text-popover-foreground shadow-2xl ring-0 sm:max-w-none"
+        className="corner-squircle [&_button]:rounded-[var(--radius)] flex h-[min(70vh,40rem)] w-[min(800px,calc(100vw_-_2rem))] max-w-none flex-col gap-0 overflow-hidden rounded-[var(--dialog-radius)] bg-popover p-0 text-popover-foreground shadow-2xl ring-0 sm:max-w-none"
       >
         <DialogHeader className="flex h-11 shrink-0 flex-row items-center justify-between px-4 pr-14">
           <DialogTitle className="text-sm font-semibold">设置</DialogTitle>

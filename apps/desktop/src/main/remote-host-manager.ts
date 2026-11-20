@@ -5,9 +5,15 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
-import { safeStorage } from "electron";
+import { app, safeStorage } from "electron";
 import { appConfig } from "../../../../app.config.js";
 import type { Client, ClientChannel } from "ssh2";
+import {
+  isHostKeyVerificationRequired,
+  serializeKnownHostEntry,
+  verifyHostKeyFile,
+  type PendingHostKey,
+} from "./ssh/host-key-verifier.js";
 import type {
   AgentEventEnvelope,
   AgentRunRequest,
@@ -16,6 +22,7 @@ import type {
   RemoteHostInput,
   RemoteHostSummary,
   RemoteRuntimeStatus,
+  RemoteRuntimeInstallProgress,
   RemoteWorkspaceSummary,
 } from "@omnibuddy/contracts";
 
@@ -29,6 +36,7 @@ const REMOTE_RUNTIME_REQUIRED_VERSION = appConfig.remoteRuntimeVersion;
 const REMOTE_RUNTIME_BUNDLE_NAME = `omnibuddy-remote-runtime-linux-${process.arch}-${REMOTE_RUNTIME_REQUIRED_VERSION}.tar.gz`;
 const WORKER_REQUEST_TIMEOUT_MS = 30_000;
 const PROMPT_ACCEPTANCE_TIMEOUT_MS = 60_000;
+const REMOTE_RUNTIME_INSTALL_TIMEOUT_MS = 10 * 60_000;
 
 interface StoredHost {
   id: string;
@@ -77,7 +85,9 @@ interface PendingPrompt {
 export class RemoteHostManager {
   private readonly hosts = new Map<string, StoredHost>();
   private readonly connecting = new Map<string, Promise<RemoteHostSummary>>();
+  private readonly hostOperations = new Map<string, Promise<void>>();
   private readonly connectionAbortControllers = new Map<string, AbortController>();
+  private readonly pendingHostKeys = new Map<string, PendingHostKey>();
   private readonly workers = new Map<string, RemoteWorkerClient>();
   private readonly statusErrors = new Map<string, string>();
   private readonly runtimeStates = new Map<string, RuntimeState>();
@@ -159,6 +169,7 @@ export class RemoteHostManager {
     await this.disconnect(hostId);
     this.hosts.delete(hostId);
     this.statusErrors.delete(hostId);
+    this.pendingHostKeys.delete(hostId);
     await this.persist();
     const keyDirectory = resolve(this.keysRoot, host.id);
     const relativeKeyDirectory = relative(resolve(this.keysRoot), keyDirectory);
@@ -177,43 +188,128 @@ export class RemoteHostManager {
     const host = this.requireHost(hostId);
     const controller = new AbortController();
     this.connectionAbortControllers.set(hostId, controller);
-    const operation = this.connectDirect(host, controller.signal).finally(() => {
-      if (this.connectionAbortControllers.get(hostId) === controller) this.connectionAbortControllers.delete(hostId);
-      this.connecting.delete(hostId);
-    });
+    const operation = this.serializeHostOperation(hostId, async () => {
+      try {
+        await this.connectDirect(host, controller.signal);
+      } catch (error) {
+        if (!isHostKeyVerificationRequired(error)) throw error;
+        this.recordPendingHostKey(hostId, error.verification);
+        this.runtimeStates.set(hostId, { status: "unknown" });
+        this.statusErrors.delete(hostId);
+      } finally {
+        if (this.connectionAbortControllers.get(hostId) === controller) this.connectionAbortControllers.delete(hostId);
+        this.connecting.delete(hostId);
+      }
+    }).then(() => this.toSummary(host));
     this.connecting.set(hostId, operation);
     return operation;
   }
 
+  /** Persist only the exact host key the user explicitly approved by fingerprint. */
+  async trustHostKey(hostId: string, fingerprint: string): Promise<RemoteHostSummary> {
+    return this.serializeHostOperation(hostId, async () => {
+      const host = this.requireHost(hostId);
+      const pending = this.pendingHostKeys.get(hostId);
+      if (!pending || pending.fingerprint !== fingerprint) {
+        throw new Error("SSH 主机指纹已过期，请重新检查主机后再确认。");
+      }
+
+      const knownHostsFile = join(this.keysRoot, host.id, "known_hosts");
+      const hostKeyAlias = `omnibuddy-${host.id}`;
+      const knownHostLine = serializeKnownHostEntry(hostKeyAlias, pending.key);
+      await mkdir(dirname(knownHostsFile), { recursive: true, mode: 0o700 });
+
+      if (pending.changed) {
+        const temporaryPath = `${knownHostsFile}.${randomUUID()}.tmp`;
+        try {
+          await writeFile(temporaryPath, knownHostLine, { encoding: "utf8", mode: 0o600, flag: "wx" });
+          await rename(temporaryPath, knownHostsFile);
+        } finally {
+          await rm(temporaryPath, { force: true }).catch(() => undefined);
+        }
+      } else {
+        try {
+          await writeFile(knownHostsFile, knownHostLine, { encoding: "utf8", mode: 0o600, flag: "wx" });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          const existing = await readFile(knownHostsFile, "utf8");
+          if (existing.trim()) {
+            await verifyHostKeyFile(knownHostsFile, hostKeyAlias, pending.key);
+          } else {
+            const temporaryPath = `${knownHostsFile}.${randomUUID()}.tmp`;
+            try {
+              await writeFile(temporaryPath, knownHostLine, { encoding: "utf8", mode: 0o600, flag: "wx" });
+              await rename(temporaryPath, knownHostsFile);
+            } finally {
+              await rm(temporaryPath, { force: true }).catch(() => undefined);
+            }
+          }
+        }
+      }
+
+      this.pendingHostKeys.delete(hostId);
+      this.statusErrors.delete(hostId);
+      this.runtimeStates.set(hostId, { status: "unknown" });
+      return this.toSummary(host);
+    });
+  }
+
   /** Probe the remote SSH endpoint without starting a worker session. */
   async inspect(hostId: string): Promise<RemoteHostSummary> {
-    const host = this.requireHost(hostId);
-    try {
-      const state = await this.inspectRuntime(host);
-      this.runtimeStates.set(host.id, state);
-      if (state.status !== "error") this.statusErrors.delete(host.id);
-      return this.toSummary(host);
-    } catch (error) {
-      const message = errorMessage(error);
-      this.runtimeStates.set(host.id, { status: "error", error: message });
-      this.statusErrors.set(host.id, message);
-      return this.toSummary(host);
-    }
+    return this.serializeHostOperation(hostId, async () => {
+      const host = this.requireHost(hostId);
+      try {
+        const state = await this.inspectRuntime(host);
+        this.pendingHostKeys.delete(host.id);
+        this.runtimeStates.set(host.id, state);
+        if (state.status !== "error") this.statusErrors.delete(host.id);
+        return this.toSummary(host);
+      } catch (error) {
+        if (isHostKeyVerificationRequired(error)) {
+          this.recordPendingHostKey(host.id, error.verification);
+          this.runtimeStates.set(host.id, { status: "unknown" });
+          this.statusErrors.delete(host.id);
+          return this.toSummary(host);
+        }
+        const message = errorMessage(error);
+        this.runtimeStates.set(host.id, { status: "error", error: message });
+        this.statusErrors.set(host.id, message);
+        return this.toSummary(host);
+      }
+    });
   }
 
   /** Install or upgrade the remote runtime when a packaged bundle is available. */
-  async installOrUpgrade(hostId: string): Promise<RemoteHostSummary> {
+  async installOrUpgrade(hostId: string, onProgress?: (progress: RemoteRuntimeInstallProgress) => void): Promise<RemoteHostSummary> {
+    return this.serializeHostOperation(hostId, () => this.installOrUpgradeDirect(hostId, onProgress));
+  }
+
+  private async installOrUpgradeDirect(hostId: string, onProgress?: (progress: RemoteRuntimeInstallProgress) => void): Promise<RemoteHostSummary> {
     const host = this.requireHost(hostId);
+    const reportProgress = (progress: RemoteRuntimeInstallProgress) => onProgress?.(progress);
+    reportProgress({ stage: "checking", detail: "正在检查远端环境" });
     const activeWorker = this.workers.get(hostId);
     if (activeWorker) {
       activeWorker.close();
       this.workers.delete(hostId);
     }
-    const state = await this.inspectRuntime(host);
+    let state: RuntimeState;
+    try {
+      state = await this.inspectRuntime(host);
+      this.pendingHostKeys.delete(host.id);
+    } catch (error) {
+      if (isHostKeyVerificationRequired(error)) {
+        this.recordPendingHostKey(host.id, error.verification);
+        this.runtimeStates.set(host.id, { status: "unknown" });
+        this.statusErrors.delete(host.id);
+        return this.toSummary(host);
+      }
+      throw error;
+    }
     this.runtimeStates.set(host.id, { ...state, status: "installing" });
     const bundlePath = resolveRuntimeBundlePath();
     if (!bundlePath) {
-      const message = "当前桌面应用没有可上传的 OmniBuddy 远程运行包。请先准备 Linux 远程运行包后再安装。";
+      const message = `找不到可上传的 OmniBuddy Linux 远程运行包。请下载 omnibuddy-remote-runtime-linux-${process.arch}-${REMOTE_RUNTIME_REQUIRED_VERSION}.tar.gz，放入项目的 apps/remote-worker/release 目录后重试。`;
       const failed = { status: "error" as const, error: message, version: state.version };
       this.runtimeStates.set(host.id, failed);
       this.statusErrors.set(host.id, message);
@@ -235,7 +331,7 @@ export class RemoteHostManager {
         authMethod: host.authMethod,
         knownHostsFile: knownHosts,
         hostKeyAlias: `omnibuddy-${host.id}`,
-      }, bundlePath);
+      }, bundlePath, reportProgress);
       const runtime: RuntimeState = {
         status: isRuntimeOutdated(installedVersion) ? "update-available" : "ready",
         version: installedVersion,
@@ -244,6 +340,12 @@ export class RemoteHostManager {
       this.statusErrors.delete(host.id);
       return this.toSummary(host);
     } catch (error) {
+      if (isHostKeyVerificationRequired(error)) {
+        this.recordPendingHostKey(host.id, error.verification);
+        this.runtimeStates.set(host.id, { status: "unknown", version: state.version });
+        this.statusErrors.delete(host.id);
+        return this.toSummary(host);
+      }
       const message = errorMessage(error);
       this.runtimeStates.set(host.id, { status: "error", error: message, version: state.version });
       this.statusErrors.set(host.id, message);
@@ -255,13 +357,15 @@ export class RemoteHostManager {
     this.requireHost(hostId);
     this.connectionAbortControllers.get(hostId)?.abort();
     const connecting = this.connecting.get(hostId);
-    if (connecting) {
-      try { await connecting; } catch { /* A cancelled connection is expected here. */ }
-    }
-    const worker = this.workers.get(hostId);
-    this.workers.delete(hostId);
-    this.statusErrors.delete(hostId);
-    worker?.close();
+    await this.serializeHostOperation(hostId, async () => {
+      if (connecting) {
+        try { await connecting; } catch { /* A cancelled connection is expected here. */ }
+      }
+      const worker = this.workers.get(hostId);
+      this.workers.delete(hostId);
+      this.statusErrors.delete(hostId);
+      worker?.close();
+    });
   }
 
   async listWorkspaces(hostId: string): Promise<RemoteWorkspaceSummary[]> {
@@ -325,6 +429,25 @@ export class RemoteHostManager {
     this.workers.clear();
   }
 
+  private async serializeHostOperation<T>(hostId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.hostOperations.get(hostId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolvePromise) => { release = resolvePromise; });
+    this.hostOperations.set(hostId, current);
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+      if (this.hostOperations.get(hostId) === current) this.hostOperations.delete(hostId);
+    }
+  }
+
+  private recordPendingHostKey(hostId: string, verification: PendingHostKey): void {
+    this.pendingHostKeys.set(hostId, verification);
+    this.statusErrors.delete(hostId);
+  }
+
   private async connectDirect(host: StoredHost, signal: AbortSignal): Promise<RemoteHostSummary> {
     this.statusErrors.delete(host.id);
     const hostKey = join(this.keysRoot, host.id, "id_ed25519");
@@ -340,6 +463,7 @@ export class RemoteHostManager {
         : undefined;
       this.assertConnectionActive(host.id, signal);
       const runtime = await this.inspectRuntime(host, { privateKey, password, hostKeyFile: knownHosts });
+      this.pendingHostKeys.delete(host.id);
       this.runtimeStates.set(host.id, runtime);
       if (runtime.status === "missing") {
         // Missing runtime is a supported pre-install state, not an SSH error.
@@ -373,6 +497,7 @@ export class RemoteHostManager {
       this.workers.set(host.id, worker);
       return this.toSummary(host);
     } catch (error) {
+      if (isHostKeyVerificationRequired(error)) throw error;
       const message = errorMessage(error);
       if (!signal.aborted && this.hosts.has(host.id)) this.statusErrors.set(host.id, message);
       throw new Error(message);
@@ -438,8 +563,22 @@ export class RemoteHostManager {
       authMethod: host.authMethod,
       username: host.username,
       ...(host.clientPublicKey ? { clientPublicKey: host.clientPublicKey } : {}),
-      status: worker?.isAlive ? "connected" : this.connecting.has(host.id) ? "connecting" : this.statusErrors.has(host.id) ? "error" : "disconnected",
+      status: this.pendingHostKeys.has(host.id)
+        ? "unverified"
+        : worker?.isAlive
+          ? "connected"
+          : this.connecting.has(host.id)
+            ? "connecting"
+            : this.statusErrors.has(host.id)
+              ? "error"
+              : "disconnected",
       ...(this.statusErrors.has(host.id) ? { error: this.statusErrors.get(host.id) } : {}),
+      ...(this.pendingHostKeys.has(host.id) ? {
+        hostKeyVerification: {
+          fingerprint: this.pendingHostKeys.get(host.id)!.fingerprint,
+          changed: this.pendingHostKeys.get(host.id)!.changed,
+        },
+      } : {}),
       runtimeStatus: runtime.status,
       ...(runtime.version ? { runtimeVersion: runtime.version } : {}),
       runtimeRequiredVersion: REMOTE_RUNTIME_REQUIRED_VERSION,
@@ -556,7 +695,7 @@ function runRemoteCommand(options: RemoteCommandOptions, command: string): Promi
 }
 
 /** Upload a prepared Linux runtime archive and publish it atomically in the user's home. */
-function uploadAndInstallRuntime(options: RemoteCommandOptions, bundlePath: string): Promise<string> {
+function uploadAndInstallRuntime(options: RemoteCommandOptions, bundlePath: string, reportProgress: (progress: RemoteRuntimeInstallProgress) => void): Promise<string> {
   const transferId = randomUUID();
   const remoteArchive = `/tmp/omnibuddy-runtime-${transferId}.tar.gz`;
   const installCommand = [
@@ -569,22 +708,25 @@ function uploadAndInstallRuntime(options: RemoteCommandOptions, bundlePath: stri
     "command -v tar >/dev/null 2>&1 || { echo '远端缺少 tar，无法解压 OmniBuddy 运行包。' >&2; exit 42; }",
     "rm -rf \"$stage\"",
     "mkdir -p \"$stage\"",
+    "printf '__OMNIBUDDY_INSTALL_PROGRESS__:extracting\\n'",
     "tar -xzf \"$archive\" -C \"$stage\"",
+    "printf '__OMNIBUDDY_INSTALL_PROGRESS__:verifying\\n'",
     "test -x \"$stage/bin/omnibuddy-worker\"",
     "metadata=$(\"$stage/bin/omnibuddy-worker\" --version)",
     "version=$(printf '%s\\n' \"$metadata\" | sed -n 's/.*\"version\":\"\\([^\"]*\\)\".*/\\1/p')",
     "test -n \"$version\"",
     "case \"$version\" in ''|*[!0-9A-Za-z._+-]*) echo '远端运行包版本号无效。' >&2; exit 43 ;; esac",
     "release=\"$releases/$version\"",
-    "backup=\"$releases/.backup-$version-${transferId}\"",
+    `backup=\"$releases/.backup-$version-${transferId}\"`,
     "current=\"$base/current\"",
-    "current_tmp=\"$base/.current-${transferId}\"",
-    "current_backup=\"$base/.current-backup-${transferId}\"",
+    `current_tmp=\"$base/.current-${transferId}\"`,
+    `current_backup=\"$base/.current-backup-${transferId}\"`,
     "old_release_moved=0",
     "old_current_moved=0",
     "restore_release() { rm -rf \"$release\"; if [ \"$old_release_moved\" = 1 ] && [ -e \"$backup\" ]; then mv \"$backup\" \"$release\"; fi; }",
     "restore_current() { if [ \"$old_current_moved\" = 1 ]; then rm -rf \"$current\"; if [ -e \"$current_backup\" ] || [ -L \"$current_backup\" ]; then mv \"$current_backup\" \"$current\"; fi; fi; }",
     "trap 'status=$?; rm -f \"$archive\" \"$current_tmp\"; rm -rf \"$stage\"; if [ \"$status\" -ne 0 ]; then restore_release; restore_current; fi; exit \"$status\"' EXIT",
+    "printf '__OMNIBUDDY_INSTALL_PROGRESS__:publishing\\n'",
     "if [ -e \"$release\" ] || [ -L \"$release\" ]; then rm -rf \"$backup\"; mv \"$release\" \"$backup\"; old_release_moved=1; fi",
     "mv \"$stage\" \"$release\"",
     "ln -s \"$release\" \"$current_tmp\"",
@@ -610,13 +752,27 @@ function uploadAndInstallRuntime(options: RemoteCommandOptions, bundlePath: stri
       else rejectPromise(new Error("远端安装没有返回运行时版本。"));
     };
     client.on("error", (error) => finish(new Error(errorMessage(error))));
+    reportProgress({ stage: "connecting", detail: "正在连接远端服务器" });
     client.on("ready", () => {
       client.sftp((sftpError, sftp) => {
         if (sftpError || !sftp) {
           finish(sftpError ?? new Error("远端 SSH 不支持 SFTP，无法上传运行包。"));
           return;
         }
-        sftp.fastPut(bundlePath, remoteArchive, (uploadError) => {
+        let lastReportedPercentage = -1;
+        let lastReportedAt = 0;
+        reportProgress({ stage: "uploading", detail: "正在上传运行包" });
+        sftp.fastPut(bundlePath, remoteArchive, {
+          step: (transferredBytes, _chunkBytes, totalBytes) => {
+            const percentage = totalBytes > 0 ? Math.min(100, Math.floor((transferredBytes / totalBytes) * 100)) : 0;
+            const now = Date.now();
+            if (percentage !== lastReportedPercentage && (percentage === 100 || now - lastReportedAt >= 200)) {
+              lastReportedPercentage = percentage;
+              lastReportedAt = now;
+              reportProgress({ stage: "uploading", detail: "正在上传运行包", transferredBytes, totalBytes, percentage });
+            }
+          },
+        }, (uploadError) => {
           if (uploadError) {
             finish(uploadError);
             return;
@@ -626,26 +782,48 @@ function uploadAndInstallRuntime(options: RemoteCommandOptions, bundlePath: stri
               finish(execError);
               return;
             }
-            let stdout = "";
+            let stdoutPending = "";
             let stderr = "";
+            const outputLines: string[] = [];
+            const progressPrefix = "__OMNIBUDDY_INSTALL_PROGRESS__:";
+            const processOutputLine = (line: string) => {
+              if (line.startsWith(progressPrefix)) {
+                const phase = line.slice(progressPrefix.length).trim();
+                const detail = phase === "extracting"
+                  ? "正在解压运行包"
+                  : phase === "verifying"
+                    ? "正在验证运行服务"
+                    : phase === "publishing"
+                      ? "正在完成安装"
+                      : undefined;
+                if (detail) reportProgress({ stage: "installing", detail });
+              } else if (line.trim()) {
+                outputLines.push(line);
+              }
+            };
             channel.setEncoding("utf8");
             channel.stderr.setEncoding("utf8");
-            channel.on("data", (chunk: string) => { stdout += chunk; });
+            channel.on("data", (chunk: string) => {
+              const lines = (stdoutPending + chunk).split(/\r?\n/u);
+              stdoutPending = lines.pop() ?? "";
+              lines.forEach(processOutputLine);
+            });
             channel.stderr.on("data", (chunk: string) => { stderr += chunk; });
             channel.on("error", (channelError: Error) => finish(channelError));
             channel.on("close", (code: number | null) => {
+              if (stdoutPending) processOutputLine(stdoutPending);
               if (code !== 0) {
                 finish(new Error(stderr.trim() || `远端安装失败（退出码 ${String(code)}）。`));
                 return;
               }
-              const version = stdout.trim().split(/\r?\n/u).filter(Boolean).at(-1);
+              const version = outputLines.at(-1)?.trim();
               finish(undefined, version);
             });
           });
         });
       });
     });
-    timer = setTimeout(() => finish(new Error("等待远端运行包安装完成超时。")), 120_000);
+    timer = setTimeout(() => finish(new Error("远端运行包安装等待超过 10 分钟，已超时。")), REMOTE_RUNTIME_INSTALL_TIMEOUT_MS);
     client.connect({
       host: options.target,
       port: options.port,
@@ -666,25 +844,6 @@ function uploadAndInstallRuntime(options: RemoteCommandOptions, bundlePath: stri
   });
 }
 
-async function verifyHostKeyFile(knownHostsFile: string, hostKeyAlias: string, key: Buffer): Promise<boolean> {
-  let knownHosts: string;
-  try {
-    knownHosts = await readFile(knownHostsFile, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    const keyType = readSshKeyType(key);
-    await writeFile(knownHostsFile, `${hostKeyAlias} ${keyType} ${key.toString("base64")}\n`, { mode: 0o600, flag: "wx" });
-    return true;
-  }
-  const savedKeys = knownHosts.split(/\r?\n/).flatMap((line) => {
-    const parts = line.trim().split(/\s+/);
-    const offset = parts[0]?.startsWith("@") ? 1 : 0;
-    return parts.length >= offset + 3 ? [parts[offset + 2]] : [];
-  });
-  if (savedKeys.some((savedKey) => savedKey === key.toString("base64"))) return true;
-  if (savedKeys.length) throw new Error("容器 SSH 主机指纹与首次连接时记录的不一致，连接已拒绝。");
-  throw new Error("已有 SSH 主机指纹文件无法识别，为保护连接已拒绝登录。");
-}
 
 class RemoteWorkerClient {
   private readonly client: Client;
@@ -735,7 +894,7 @@ class RemoteWorkerClient {
       authHandler: [options.authMethod === "password" ? "password" : "publickey"],
       readyTimeout: 20_000,
       hostVerifier: (key: Buffer, callback: (verified: boolean) => void) => {
-        void this.verifyHostKey(options.knownHostsFile, options.hostKeyAlias, key).then(callback).catch((error: unknown) => {
+        void verifyHostKeyFile(options.knownHostsFile, options.hostKeyAlias, key).then(callback).catch((error: unknown) => {
           this.hostKeyError = error instanceof Error ? error : new Error(String(error));
           callback(false);
         });
@@ -916,28 +1075,6 @@ class RemoteWorkerClient {
     this.channel.write(`${JSON.stringify(value)}\n`);
   }
 
-  private async verifyHostKey(knownHostsFile: string, hostKeyAlias: string, key: Buffer): Promise<boolean> {
-    let knownHosts: string;
-    try {
-      knownHosts = await readFile(knownHostsFile, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      const keyType = readSshKeyType(key);
-      await writeFile(knownHostsFile, `${hostKeyAlias} ${keyType} ${key.toString("base64")}\n`, { mode: 0o600, flag: "wx" });
-      return true;
-    }
-
-    const savedKeys = knownHosts.split(/\r?\n/).flatMap((line) => {
-      const parts = line.trim().split(/\s+/);
-      const offset = parts[0]?.startsWith("@") ? 1 : 0;
-      return parts.length >= offset + 3 ? [parts[offset + 2]] : [];
-    });
-    if (savedKeys.some((savedKey) => savedKey === key.toString("base64"))) return true;
-    if (savedKeys.length) {
-      throw new Error("容器 SSH 主机指纹与首次连接时记录的不一致，连接已拒绝。请确认容器是否被重建或替换；如确为你主动重建，可删除并重新添加该远程主机后再连接。");
-    }
-    throw new Error("已有 SSH 主机指纹文件无法识别，为保护连接已拒绝登录。请删除并重新添加此主机后再试。");
-  }
 
   private fail(error: Error): void {
     if (!this.alive) return;
@@ -966,8 +1103,10 @@ function loadSsh2(): typeof import("ssh2") {
 
 function resolveRuntimeBundlePath(): string | undefined {
   const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  const appPath = app.getAppPath();
   const resourceDirectories = [
     resourcesPath ? join(resourcesPath, "remote-runtime") : undefined,
+    join(appPath, "..", "remote-worker", "release"),
     join(process.cwd(), "apps", "desktop", "release", "runtime"),
     join(process.cwd(), "apps", "remote-worker", "release"),
   ].filter((directory): directory is string => Boolean(directory));
@@ -976,6 +1115,7 @@ function resolveRuntimeBundlePath(): string | undefined {
     resourcesPath ? join(resourcesPath, "remote-runtime", REMOTE_RUNTIME_BUNDLE_NAME) : undefined,
     resourcesPath ? join(resourcesPath, "app.asar", "remote-runtime", REMOTE_RUNTIME_BUNDLE_NAME) : undefined,
     resourcesPath ? join(resourcesPath, REMOTE_RUNTIME_BUNDLE_NAME) : undefined,
+    join(appPath, "..", "remote-worker", "release", REMOTE_RUNTIME_BUNDLE_NAME),
     join(process.cwd(), "apps", "desktop", "release", "runtime", REMOTE_RUNTIME_BUNDLE_NAME),
     join(process.cwd(), "apps", "remote-worker", "release", REMOTE_RUNTIME_BUNDLE_NAME),
   ];
@@ -1100,12 +1240,6 @@ function hasSecurePasswordStorage(): boolean {
   return getSelectedStorageBackend.call(safeStorage) !== "basic_text";
 }
 
-function readSshKeyType(key: Buffer): string {
-  if (key.length < 4) throw new Error("远程 SSH 主机返回了无效的密钥。");
-  const length = key.readUInt32BE(0);
-  if (length === 0 || length > key.length - 4) throw new Error("远程 SSH 主机返回了无效的密钥。");
-  return key.subarray(4, 4 + length).toString("ascii");
-}
 
 function requiredSshUsername(value: unknown): string {
   const username = requiredText(value, "SSH 用户名", 64);

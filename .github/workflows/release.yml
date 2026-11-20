@@ -20,11 +20,38 @@ jobs:
           bun-version: 1.4.0
       - run: bun run scripts/validate-release-tag.ts "$GITHUB_REF_NAME"
 
-  build-windows:
+  build-remote-runtime:
     needs: validate
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build Linux remote runtime
+        env:
+          OMNIBUDDY_RUNTIME_ARCH: ${{ matrix.arch }}
+        run: node apps/remote-worker/scripts/build-runtime.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-runtime-${{ matrix.arch }}
+          path: apps/remote-worker/release/omnibuddy-remote-runtime-linux-${{ matrix.arch }}-*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  build-windows:
+    needs: [validate, build-remote-runtime]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-runtime-x64
+          path: apps/remote-worker/release
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -43,7 +70,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    needs: validate
+    needs: [validate, build-remote-runtime]
     strategy:
       fail-fast: false
       matrix:
@@ -55,6 +82,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-runtime-${{ matrix.arch }}
+          path: apps/remote-worker/release
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -72,10 +103,14 @@ jobs:
           if-no-files-found: error
 
   build-linux:
-    needs: validate
+    needs: [validate, build-remote-runtime]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-runtime-x64
+          path: apps/remote-worker/release
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -155,8 +190,8 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: [validate, build-windows, build-macos, build-linux, build-remote-images]
-    if: ${{ always() && needs.validate.result == 'success' && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success' && needs.build-remote-images.result == 'success' }}
+    needs: [validate, build-remote-runtime, build-windows, build-macos, build-linux, build-remote-images]
+    if: ${{ always() && needs.validate.result == 'success' && needs.build-remote-runtime.result == 'success' && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success' && needs.build-remote-images.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -169,6 +204,11 @@ jobs:
         with:
           path: release-assets
           pattern: desktop-*
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: remote-runtime-*
           merge-multiple: true
       - uses: actions/download-artifact@v4
         with:
@@ -186,6 +226,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
+          REMOTE_RUNTIME_VERSION="$(node -p "require('./apps/remote-worker/package.json').version")"
           APP_DISPLAY_NAME="$(bun -e 'import { appConfig } from "./app.config.ts"; process.stdout.write(appConfig.displayName)')"
           for pattern in \
             "${APP_DISPLAY_NAME}-*-win-x64.exe" \
@@ -195,6 +236,8 @@ jobs:
             "${APP_DISPLAY_NAME}-*-mac-x64.zip" \
             "${APP_DISPLAY_NAME}-*-linux-x86_64.AppImage" \
             "${APP_DISPLAY_NAME}-*-linux-amd64.deb" \
+            "omnibuddy-remote-runtime-linux-x64-${REMOTE_RUNTIME_VERSION}.tar.gz" \
+            "omnibuddy-remote-runtime-linux-arm64-${REMOTE_RUNTIME_VERSION}.tar.gz" \
             "omnibuddy-remote-worker-preinstalled-linux-amd64-${TAG}.tar.gz" \
             "omnibuddy-remote-worker-preinstalled-linux-arm64-${TAG}.tar.gz" \
             "omnibuddy-remote-worker-ssh-only-linux-amd64-${TAG}.tar.gz" \

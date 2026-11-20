@@ -2,7 +2,7 @@ import { BrowserWindow, dialog, ipcMain } from "electron";
 import type { IpcMainInvokeEvent } from "electron";
 import { ProjectDirectories } from "./project-directories";
 import {
-  PROJECT_CHOOSE_CHANNEL, PROJECT_LIST_CHANNEL,
+  PROJECT_ADD_REMOTE_CHANNEL, PROJECT_CHOOSE_CHANNEL, PROJECT_LIST_CHANNEL,
   PROJECT_REMOVE_CHANNEL, PROJECT_RENAME_CHANNEL,
 } from "../shared/ipc";
 
@@ -27,6 +27,15 @@ export function registerProjectHandlers(projectFilePath: string, piAgentDir: str
     const window = owningWindow(event);
     const result = await dialog.showOpenDialog(window, { title: "添加项目", properties: ["openDirectory"] });
     return result.canceled || !result.filePaths[0] ? null : projects.add(result.filePaths[0]);
+  });
+  ipcMain.handle(PROJECT_ADD_REMOTE_CHANNEL, (event, hostId: unknown, workspace: unknown) => {
+    owningWindow(event);
+    if (!workspace || typeof workspace !== "object") throw new Error("远程工作目录参数无效");
+    const value = workspace as Record<string, unknown>;
+    return projects.addRemoteWorkspace(requiredString(hostId), {
+      name: requiredString(value.name),
+      path: requiredString(value.path),
+    });
   });
   ipcMain.handle(PROJECT_RENAME_CHANNEL, (event, id: unknown, name: unknown) => {
     owningWindow(event);

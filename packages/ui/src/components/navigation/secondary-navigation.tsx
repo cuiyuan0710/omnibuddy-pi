@@ -25,7 +25,7 @@ export function SecondaryNavigation({
       <SidebarGroupContent>
         <SidebarMenu className="gap-1">
           {SECTION_NAV_ITEMS.map(({ id, title, icon: Icon, section }) => {
-            const isActive = activeSection === section;
+            const isActive = id !== "new-chat" && activeSection === section;
 
             return (
               <SidebarMenuItem key={id}>

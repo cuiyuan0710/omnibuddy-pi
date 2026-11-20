@@ -1,5 +1,5 @@
 import type { HostPlatform, WindowChrome } from "./window-chrome.js";
-import type { AgentEventEnvelope, RemoteHostControls } from "./agent.js";
+import type { AgentEventEnvelope, RemoteHostControls, RemoteWorkspaceSummary } from "./agent.js";
 
 export * from "./agent.js";
 
@@ -10,11 +10,12 @@ export {
 } from "./window-chrome.js";
 export type { HostPlatform } from "./window-chrome.js";
 export { windowChromeConfig } from "./window-chrome.config.js";
-/** Desktop persists user-selected project directories and display names. */
-export interface WorkspaceProject { id: string; name: string; path: string }
+/** Desktop persists user-selected local and remote workspace bookmarks. */
+export interface WorkspaceProject { id: string; name: string; path: string; hostId?: string }
 export interface ProjectControls {
   list(): Promise<WorkspaceProject[]>;
   choose(): Promise<WorkspaceProject | null>;
+  addRemoteWorkspace(hostId: string, workspace: RemoteWorkspaceSummary): Promise<WorkspaceProject>;
   rename(projectId: string, name: string): Promise<void>;
   remove(projectId: string): Promise<void>;
 }

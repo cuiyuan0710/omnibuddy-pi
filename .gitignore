@@ -3,6 +3,7 @@
 node_modules/
 dist/
 apps/desktop/release/
+apps/remote-worker/release/
 apps/desktop/assets/omnibuddy.icns
 apps/ssh_password
 out/
@@ -10,3 +11,5 @@ out/
 .bun/
 .tmp/
 .workbuddy/
+apps/data/
+apps/authorized_keys

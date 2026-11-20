@@ -1,8 +1,9 @@
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gunzipSync, gzipSync } from "node:zlib";
 
 const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -54,15 +55,66 @@ try {
   // either supported server architecture.
   const nodeArchivePath = await downloadNode();
   await mkdir(join(staging, "node"), { recursive: true });
-  await execFileAsync("tar", ["-xJf", nodeArchivePath, "--strip-components=1", "-C", join(staging, "node")]);
+  await execFileAsync("tar", [
+    "-xJf",
+    nodeArchivePath,
+    "--strip-components=1",
+    "-C",
+    join(staging, "node"),
+    `node-${nodeVersion}-linux-${nodeArch}/bin/node`,
+  ]);
   await mkdir(join(staging, "bin"), { recursive: true });
   await writeFile(join(staging, "bin", "omnibuddy-worker"), `#!/bin/sh\nset -eu\nbase=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\nstate_dir="\${OMNIBUDDY_STATE_DIR:-\$HOME/.omnibuddy}"\nexport OMNIBUDDY_WORKER_VERSION='${version.replace(/'/g, "'\\''")}'\nexport OMNIBUDDY_WORKSPACE_ROOT="\${OMNIBUDDY_WORKSPACE_ROOT:-\$state_dir/workspaces}"\nexport OMNIBUDDY_AGENT_DIR="\${OMNIBUDDY_AGENT_DIR:-\$state_dir/agent}"\nmkdir -p "$OMNIBUDDY_WORKSPACE_ROOT" "$OMNIBUDDY_AGENT_DIR"\nexec "$base/node/bin/node" "$base/worker.mjs" "$@"\n`, { mode: 0o755 });
-  await execFileAsync(process.platform === "win32" ? "npm.cmd" : "npm", ["install", "--omit=dev", "--no-audit", "--no-fund"], {
-    cwd: staging,
-    env: { ...process.env, npm_config_platform: "linux", npm_config_arch: nodeArch },
-  });
+  const npmArguments = ["install", "--omit=dev", "--no-audit", "--no-fund"];
+  const npmCliPath = process.env.npm_execpath
+    ?? join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+  await execFileAsync(
+    process.platform === "win32" ? process.execPath : "npm",
+    process.platform === "win32" ? [npmCliPath, ...npmArguments] : npmArguments,
+    { cwd: staging, env: { ...process.env, npm_config_platform: "linux", npm_config_arch: nodeArch } },
+  );
   await execFileAsync("tar", ["-czf", archive, "-C", staging, "."]);
+  if (process.platform === "win32") await restoreExecutableModes(archive);
   console.log(`Built ${archive}`);
 } finally {
   await rm(temporaryRoot, { recursive: true, force: true });
+}
+
+async function restoreExecutableModes(archivePath) {
+  const compressed = await readFile(archivePath);
+  const tar = gunzipSync(compressed);
+  const expectedModes = new Map([
+    ["bin/omnibuddy-worker", 0o755],
+    ["node/bin/node", 0o755],
+  ]);
+  const found = new Set();
+
+  for (let offset = 0; offset + 512 <= tar.length;) {
+    const header = tar.subarray(offset, offset + 512);
+    if (header.every((byte) => byte === 0)) break;
+    const field = (start, length) => header.subarray(start, start + length).toString("utf8").replace(/\0.*$/su, "");
+    const name = field(0, 100);
+    const prefix = field(345, 155);
+    const path = prefix ? `${prefix}/${name}` : name;
+    const mode = expectedModes.get(path.replace(/^\.\//u, ""));
+    const sizeText = field(124, 12).trim();
+    const size = sizeText ? Number.parseInt(sizeText, 8) : 0;
+
+    if (mode !== undefined) {
+      header.write(mode.toString(8).padStart(7, "0") + String.fromCharCode(0), 100, "ascii");
+      header.fill(0x20, 148, 156);
+      let checksum = 0;
+      for (const byte of header) checksum += byte;
+      header.write(checksum.toString(8).padStart(6, "0"), 148, "ascii");
+      header[154] = 0;
+      header[155] = 0x20;
+      found.add(path.replace(/^\.\//u, ""));
+    }
+
+    offset += 512 + Math.ceil(size / 512) * 512;
+  }
+
+  const missing = [...expectedModes.keys()].filter((path) => !found.has(path));
+  if (missing.length) throw new Error(`Unable to mark runtime files executable in the archive: ${missing.join(", ")}`);
+  await writeFile(archivePath, gzipSync(tar));
 }
