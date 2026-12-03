@@ -10,6 +10,7 @@ import {
 import type { ConversationMessage } from "@omnibuddy/contracts";
 
 export { PiAgentRunner, type PiAgentOptionsResolver } from "./runner.js";
+export { PiModelSettings } from "../model-settings.mjs";
 
 /** Pi SDK host configuration kept out of UI and transport packages. */
 export interface PiAgentHostOptions {

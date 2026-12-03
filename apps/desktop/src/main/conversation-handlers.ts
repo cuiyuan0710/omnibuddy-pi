@@ -55,7 +55,7 @@ export function registerConversationHandlers(
   piAgentDir: string,
   projectFilePath: string,
   remoteHosts: RemoteHostManager,
-): { dispose(): void } {
+): { dispose(): void; invalidateModelSettings(): void } {
   const projects = new ProjectDirectories(projectFilePath, piAgentDir);
   const localRunner = new PiAgentRunner((_, cwd) => ({ cwd, agentDir: piAgentDir }));
   const activeRuns = new Map<string, { hostId?: string; runner?: PiAgentRunner }>();
@@ -142,5 +142,8 @@ export function registerConversationHandlers(
     else await (active.runner ?? localRunner).abort(runId);
   });
 
-  return { dispose: () => localRunner.dispose() };
+  return {
+    dispose: () => localRunner.dispose(),
+    invalidateModelSettings: () => localRunner.invalidateModelSettings(),
+  };
 }

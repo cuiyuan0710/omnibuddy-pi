@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, realpath } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { format } from "node:util";
@@ -8,18 +8,19 @@ import { format } from "node:util";
 // Keep the runtime version available without starting a Pi session.  The
 // desktop client uses this lightweight command to distinguish a preinstalled
 // worker from a container that still needs the OmniBuddy runtime.
-const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.1.0";
+const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.4";
 if (process.argv.includes("--version")) {
   process.stdout.write(`${JSON.stringify({
     name: "omnibuddy-remote-worker",
     version: workerVersion,
-    protocolVersion: 1,
+    protocolVersion: 2,
     node: process.versions.node,
   })}\n`);
   process.exit(0);
 }
 
-const { createAgentSession, ModelRuntime, SessionManager } = await import("@earendil-works/pi-coding-agent");
+const { createAgentSession, SessionManager } = await import("@earendil-works/pi-coding-agent");
+const { PiModelSettings, createAgentModelRuntime } = await import("./model-settings.mjs");
 const workspaceRoot = await realpath(process.env.OMNIBUDDY_WORKSPACE_ROOT ?? "/workspaces");
 const agentDir = resolve(process.env.OMNIBUDDY_AGENT_DIR ?? "/var/lib/omnibuddy/agent");
 await mkdir(agentDir, { recursive: true });
@@ -32,7 +33,17 @@ for (const method of ["log", "info", "debug", "warn", "error"]) {
 const sessions = new Map();
 const activeRuns = new Map();
 const activeBySession = new Map();
+const staleSessions = new Set();
 let sequence = 0;
+const modelSettings = new PiModelSettings(agentDir, () => {
+  for (const [sessionId, { session }] of sessions) {
+    if (activeBySession.has(sessionId)) staleSessions.add(sessionId);
+    else {
+      session.dispose();
+      sessions.delete(sessionId);
+    }
+  }
+});
 
 function writeLine(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -71,58 +82,12 @@ async function createWorkspace(name) {
   return { name, cwd: name };
 }
 
-async function setApiKey(provider, apiKey) {
-  if (activeRuns.size > 0) throw new Error("Wait for active Pi turns to finish before changing model credentials.");
-  const providers = new Set(["anthropic", "openai", "google", "openrouter", "deepseek"]);
-  if (!providers.has(provider)) throw new Error("Unsupported model provider.");
-  if (typeof apiKey !== "string" || apiKey.trim() !== apiKey || apiKey.length < 8 || apiKey.length > 4096 || /[\r\n\0]/u.test(apiKey)) {
-    throw new Error("API key is empty or contains unsupported characters.");
-  }
-  const authFile = resolve(agentDir, "auth.json");
-  let auth = {};
-  try {
-    auth = JSON.parse(await readFile(authFile, "utf8"));
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-  if (!auth || typeof auth !== "object" || Array.isArray(auth)) throw new Error("Pi auth.json has an unsupported format.");
-  auth[provider] = { type: "api_key", key: apiKey };
-  const temporaryPath = `${authFile}.${randomUUID()}.tmp`;
-  await writeFile(temporaryPath, `${JSON.stringify(auth, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  await rename(temporaryPath, authFile);
-  await chmod(authFile, 0o600);
-  const providerFile = resolve(agentDir, "default-provider");
-  const providerTemporaryPath = `${providerFile}.${randomUUID()}.tmp`;
-  await writeFile(providerTemporaryPath, `${provider}\n`, { encoding: "utf8", mode: 0o600 });
-  await rename(providerTemporaryPath, providerFile);
-  await chmod(providerFile, 0o600);
-  for (const { session } of sessions.values()) session.dispose();
-  sessions.clear();
-}
-
-async function createConfiguredSession(projectCwd, sessionManager) {
-  const providerFile = resolve(agentDir, "default-provider");
-  let provider;
-  try {
-    provider = (await readFile(providerFile, "utf8")).trim();
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-  const modelRuntime = await ModelRuntime.create({
-    authPath: resolve(agentDir, "auth.json"),
-    modelsPath: resolve(agentDir, "models.json"),
-  });
-  let model;
-  if (provider) {
-    model = (await modelRuntime.getAvailable()).find((candidate) => candidate.provider === provider);
-    if (!model) throw new Error(`No available model is configured for ${provider}. Save a valid provider API key in Remote Host settings.`);
-  }
+async function createConfiguredSession(projectCwd, sessionManager, hasExistingSession) {
   return createAgentSession({
     cwd: projectCwd,
     agentDir,
     sessionManager,
-    modelRuntime,
-    ...(model ? { model } : {}),
+    modelRuntime: await createAgentModelRuntime(agentDir, { includeDisabled: hasExistingSession }),
   });
 }
 
@@ -233,7 +198,7 @@ async function openSession(cwd, sessionId) {
   const sessionManager = info
     ? SessionManager.open(info.path, directory, projectCwd)
     : SessionManager.create(projectCwd, directory, { id: sessionId });
-  const { session } = await createConfiguredSession(projectCwd, sessionManager);
+  const { session } = await createConfiguredSession(projectCwd, sessionManager, Boolean(info));
   sessions.set(sessionId, { cwd: projectCwd, session });
   return session;
 }
@@ -276,6 +241,10 @@ async function startPrompt(request) {
 function finishPrompt(run, ok, status, error) {
   activeRuns.delete(run.runId);
   if (activeBySession.get(run.sessionId) === run.runId) activeBySession.delete(run.sessionId);
+  if (staleSessions.delete(run.sessionId)) {
+    sessions.get(run.sessionId)?.session.dispose();
+    sessions.delete(run.sessionId);
+  }
   writeLine({
     type: "response",
     id: run.id,
@@ -298,8 +267,31 @@ async function handleRequest(request) {
       return listWorkspaces();
     case "create-workspace":
       return createWorkspace(request.name);
-    case "set-api-key":
-      return setApiKey(request.provider, request.apiKey).then(() => ({ saved: true }));
+    case "model-list-providers":
+      return modelSettings.listProviders();
+    case "model-list-apis":
+      return modelSettings.listApis();
+    case "model-list-upstream-models":
+      return modelSettings.listUpstreamModels(request.input);
+    case "model-set-builtin-model-limits":
+      return modelSettings.setBuiltinModelLimits(request.providerId, request.modelId, request.limits).then(() => ({ saved: true }));
+    case "model-set-builtin-model-enabled":
+    case "model-set-model-enabled":
+      return modelSettings.setModelEnabled(request.providerId, request.modelId, request.enabled).then(() => ({ saved: true }));
+    case "model-test-network":
+      return modelSettings.testNetwork(request.providerId);
+    case "model-test-model":
+      return modelSettings.testModel(request.providerId, request.modelId);
+    case "model-remove-credential":
+      return modelSettings.removeCredential(request.providerId).then(() => ({ saved: true }));
+    case "model-save-provider-settings":
+      return modelSettings.saveProviderSettings(request.providerId, request.baseUrl, request.apiKey).then(() => ({ saved: true }));
+    case "model-add-custom-provider":
+      return modelSettings.addCustomProvider(request.input).then(() => ({ saved: true }));
+    case "model-update-custom-provider":
+      return modelSettings.updateCustomProvider(request.input).then(() => ({ saved: true }));
+    case "model-remove-custom-provider":
+      return modelSettings.removeCustomProvider(request.providerId).then(() => ({ saved: true }));
     case "create-session":
       return createSession(request.cwd);
     case "list-sessions":

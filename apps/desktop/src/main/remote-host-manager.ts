@@ -18,7 +18,13 @@ import type {
   AgentEventEnvelope,
   AgentRunRequest,
   AgentRunTerminalStatus,
+  BuiltinModelLimitsPatch,
   ConversationMessage,
+  ModelApiOption,
+  ModelProviderInput,
+  ModelProviderSettings,
+  ModelSettingsControls,
+  ModelUpstreamModelsInput,
   RemoteHostInput,
   RemoteHostSummary,
   RemoteRuntimeStatus,
@@ -390,9 +396,26 @@ export class RemoteHostManager {
     }
   }
 
-  async setApiKey(hostId: string, provider: "anthropic" | "openai" | "google" | "openrouter" | "deepseek", apiKey: string): Promise<void> {
-    const secret = requiredText(apiKey, "API 密钥", 4096);
-    await this.request(hostId, "set-api-key", { provider, apiKey: secret });
+  modelSettings(hostId: string): ModelSettingsControls {
+    const request = <T>(command: string, values: Record<string, unknown>) =>
+      this.request<T>(hostId, `model-${command}`, values);
+    return {
+      listProviders: () => request<ModelProviderSettings[]>("list-providers", {}),
+      listApis: () => request<ModelApiOption[]>("list-apis", {}),
+      listUpstreamModels: (input: ModelUpstreamModelsInput) => request("list-upstream-models", { input }),
+      setBuiltinModelLimits: (providerId: string, modelId: string, limits: BuiltinModelLimitsPatch) =>
+        request("set-builtin-model-limits", { providerId, modelId, limits }),
+      setModelEnabled: (providerId: string, modelId: string, enabled: boolean) =>
+        request("set-builtin-model-enabled", { providerId, modelId, enabled }),
+      testNetwork: (providerId) => request("test-network", { providerId }),
+      testModel: (providerId, modelId) => request("test-model", { providerId, modelId }),
+      removeCredential: (providerId) => request("remove-credential", { providerId }),
+      saveProviderSettings: (providerId, baseUrl, apiKey) =>
+        request("save-provider-settings", { providerId, baseUrl, apiKey }),
+      addCustomProvider: (input: ModelProviderInput) => request("add-custom-provider", { input }),
+      updateCustomProvider: (input: ModelProviderInput) => request("update-custom-provider", { input }),
+      removeCustomProvider: (providerId) => request("remove-custom-provider", { providerId }),
+    };
   }
 
   async listSessions(hostId: string, cwd: string): Promise<unknown[]> {

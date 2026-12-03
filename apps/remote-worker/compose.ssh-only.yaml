@@ -1,8 +1,8 @@
 services:
   omnibuddy-worker:
     build:
-      context: .
-      dockerfile: Dockerfile.ssh-only
+      context: ../..
+      dockerfile: apps/remote-worker/Dockerfile.ssh-only
       args:
         OMNIBUDDY_SSH_IMAGE_VERSION: "0.1.0"
     image: omnibuddy/remote-worker:ssh-only-0.1.0

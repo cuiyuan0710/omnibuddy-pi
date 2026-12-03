@@ -15,8 +15,8 @@ RUN apt-get -o Acquire::Retries=5 update \
     && install -d -o root -g root -m 0755 /run/sshd /run/omnibuddy \
     && install -d -o omnibuddy -g omnibuddy -m 0755 /workspaces /var/lib/omnibuddy/agent
 
-COPY sshd_config /etc/ssh/sshd_config
-COPY entrypoint.sh /usr/local/sbin/omnibuddy-entrypoint
+COPY apps/remote-worker/sshd_config /etc/ssh/sshd_config
+COPY apps/remote-worker/entrypoint.sh /usr/local/sbin/omnibuddy-entrypoint
 
 RUN chmod 0755 /usr/local/sbin/omnibuddy-entrypoint \
     && sed -i 's/\r$//' /usr/local/sbin/omnibuddy-entrypoint /etc/ssh/sshd_config

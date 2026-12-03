@@ -3,15 +3,18 @@ import { createRoot } from "react-dom/client";
 import { Root } from "@omnibuddy/ui";
 import type { UiRuntime } from "@omnibuddy/contracts";
 import "@omnibuddy/ui/styles.css";
+import { initializeShellPreferences } from "@omnibuddy/ui";
 
 const runtime: UiRuntime = {
   appName: window.omniBuddy.appName,
   getAppInfo: () => window.omniBuddy.getAppInfo(),
+  preferences: window.omniBuddy.preferences,
   updater: window.omniBuddy.updater,
   windowControls: window.omniBuddy.windowControls,
   platform: window.omniBuddy.platform,
   projects: window.omniBuddy.projects,
   conversations: window.omniBuddy.conversations,
+  modelSettings: window.omniBuddy.modelSettings,
   remoteHosts: window.omniBuddy.remoteHosts,
 };
 
@@ -20,8 +23,10 @@ if (!rootElement) {
   throw new Error("Missing root element");
 }
 
-createRoot(rootElement).render(
-  <StrictMode>
-    <Root runtime={runtime} />
-  </StrictMode>,
-);
+void initializeShellPreferences(runtime.preferences).then(() => {
+  createRoot(rootElement).render(
+    <StrictMode>
+      <Root runtime={runtime} />
+    </StrictMode>,
+  );
+});

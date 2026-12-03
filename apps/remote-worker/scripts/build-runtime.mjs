@@ -41,11 +41,12 @@ try {
   await mkdir(staging, { recursive: true });
   await mkdir(outputDirectory, { recursive: true });
   await cp(join(root, "worker.mjs"), join(staging, "worker.mjs"));
+  await cp(join(root, "..", "..", "packages", "agent-pi", "model-settings.mjs"), join(staging, "model-settings.mjs"));
   await cp(join(root, "package.json"), join(staging, "package.json"));
   await writeFile(join(staging, "runtime.json"), `${JSON.stringify({
     name: "omnibuddy-remote-worker",
     version,
-    protocolVersion: 1,
+    protocolVersion: 2,
     platform: "linux",
     architecture: nodeArch,
     nodeVersion,

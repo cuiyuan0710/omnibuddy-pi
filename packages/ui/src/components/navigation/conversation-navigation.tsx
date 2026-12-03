@@ -61,7 +61,7 @@ export function ConversationNavigation({
         {conversations.length === 0
           ? <NavigationEmptyRow>{loading ? "正在加载对话…" : error || "暂无对话"}</NavigationEmptyRow>
           : (
-            <SidebarMenu>
+            <SidebarMenu className="gap-0.5">
               {conversations.map((conversation) => (
                 <SidebarMenuItem key={conversation.id}>
                   <SidebarMenuButton

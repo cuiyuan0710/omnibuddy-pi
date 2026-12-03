@@ -1,5 +1,6 @@
-import { Server, Settings2 } from "lucide-react";
+import { Box, Server, Settings2 } from "lucide-react";
 import type { UiRuntime } from "@omnibuddy/contracts";
+import { useState } from "react";
 
 import {
   Dialog,
@@ -8,9 +9,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { AppearancePanel } from "@/components/app/settings/appearance-panel";
+import { ModelsPanel } from "@/components/app/settings/models-panel";
 import { RemoteHostSettingsPanel } from "@/features/agent/remote-host-dialog";
 
-export type SettingsSection = "appearance" | "ssh-hosts";
+export type SettingsSection = "appearance" | "models" | "ssh-hosts";
 
 interface SettingsDialogProps {
   runtime: UiRuntime;
@@ -28,13 +30,15 @@ export function SettingsDialog({
   section,
   onSectionChange,
 }: SettingsDialogProps) {
+  const [modelTargetKey, setModelTargetKey] = useState("local");
+
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => onOpenChange(nextOpen)}>
       <DialogContent
         showCloseButton
         overlayClassName="bg-black/10 supports-backdrop-filter:backdrop-blur-none"
         contentMotion="lifecycle"
-        className="corner-squircle [&_button]:rounded-[var(--radius)] flex h-[min(70vh,40rem)] w-[min(800px,calc(100vw_-_2rem))] max-w-none flex-col gap-0 overflow-hidden rounded-[var(--dialog-radius)] bg-popover p-0 text-popover-foreground shadow-2xl ring-0 sm:max-w-none"
+        className="corner-squircle [&_button]:rounded-[var(--radius)] flex h-[min(74vh,44rem)] w-[min(880px,calc(100vw_-_2rem))] max-w-none flex-col gap-0 overflow-hidden rounded-[var(--dialog-radius)] bg-popover p-0 text-popover-foreground shadow-2xl ring-0 sm:max-w-none"
       >
         <DialogHeader className="flex h-11 shrink-0 flex-row items-center justify-between px-4 pr-14">
           <DialogTitle className="text-sm font-semibold">设置</DialogTitle>
@@ -61,6 +65,17 @@ export function SettingsDialog({
                 <Settings2 aria-hidden="true" className="size-4 shrink-0" />
                 <span>外观</span>
               </button>
+              {runtime.modelSettings ? (
+                <button
+                  type="button"
+                  aria-current={section === "models" ? "page" : undefined}
+                  className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${section === "models" ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"}`}
+                  onClick={() => onSectionChange("models")}
+                >
+                  <Box aria-hidden="true" className="size-4 shrink-0" />
+                  <span>模型设置</span>
+                </button>
+              ) : null}
             </div>
 
             {runtime.remoteHosts ? (
@@ -84,8 +99,12 @@ export function SettingsDialog({
             ) : null}
           </nav>
 
-          {section === "appearance" ? (
-            <AppearancePanel />
+          {section === "appearance" ? <AppearancePanel /> : section === "models" && runtime.modelSettings ? (
+            <ModelsPanel
+              runtime={runtime}
+              targetKey={modelTargetKey}
+              onTargetChange={setModelTargetKey}
+            />
           ) : (
             <RemoteHostSettingsPanel
               runtime={runtime}

@@ -1,5 +1,10 @@
 import type { HostPlatform, WindowChrome } from "./window-chrome.js";
-import type { AgentEventEnvelope, RemoteHostControls, RemoteWorkspaceSummary } from "./agent.js";
+import type {
+  AgentEventEnvelope,
+  ModelSettingsCapability,
+  RemoteHostControls,
+  RemoteWorkspaceSummary,
+} from "./agent.js";
 
 export * from "./agent.js";
 
@@ -10,6 +15,72 @@ export {
 } from "./window-chrome.js";
 export type { HostPlatform } from "./window-chrome.js";
 export { windowChromeConfig } from "./window-chrome.config.js";
+
+export type ThemePreference = "system" | "light" | "dark";
+
+/** Device-local preferences shared by the desktop and browser UI hosts. */
+export interface UiPreferences {
+  theme: ThemePreference;
+  sidebarExpanded: boolean;
+}
+
+export type UiPreferencesPatch = Partial<UiPreferences>;
+
+export const DEFAULT_UI_PREFERENCES: UiPreferences = {
+  theme: "system",
+  sidebarExpanded: true,
+};
+
+/** Normalize persisted values so old, partial, or malformed settings have safe defaults. */
+export function normalizeUiPreferences(value: unknown): UiPreferences {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return { ...DEFAULT_UI_PREFERENCES };
+  }
+  const record = value as Record<string, unknown>;
+  return {
+    theme:
+      record.theme === "light" || record.theme === "dark" || record.theme === "system"
+        ? record.theme
+        : DEFAULT_UI_PREFERENCES.theme,
+    sidebarExpanded:
+      typeof record.sidebarExpanded === "boolean"
+        ? record.sidebarExpanded
+        : DEFAULT_UI_PREFERENCES.sidebarExpanded,
+  };
+}
+
+/** Validate an untrusted host-boundary update before it reaches persistence. */
+export function parseUiPreferencesPatch(value: unknown): UiPreferencesPatch {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("UI preferences update must be an object.");
+  }
+  const record = value as Record<string, unknown>;
+  const patch: UiPreferencesPatch = {};
+  for (const key of Object.keys(record)) {
+    if (key === "theme") {
+      if (record.theme !== "system" && record.theme !== "light" && record.theme !== "dark") {
+        throw new Error("Invalid theme preference.");
+      }
+      patch.theme = record.theme;
+    } else if (key === "sidebarExpanded") {
+      if (typeof record.sidebarExpanded !== "boolean") {
+        throw new Error("Invalid sidebar preference.");
+      }
+      patch.sidebarExpanded = record.sidebarExpanded;
+    } else {
+      throw new Error(`Unknown UI preference: ${key}`);
+    }
+  }
+  if (Object.keys(patch).length === 0) throw new Error("UI preferences update cannot be empty.");
+  return patch;
+}
+
+/** Narrow persistence capability; the host chooses JSON or browser-local storage. */
+export interface UiPreferencesControls {
+  load(): Promise<UiPreferences>;
+  save(patch: UiPreferencesPatch): Promise<void>;
+}
+
 /** Desktop persists user-selected local and remote workspace bookmarks. */
 export interface WorkspaceProject { id: string; name: string; path: string; hostId?: string }
 export interface ProjectControls {
@@ -113,6 +184,8 @@ export interface UiRuntime {
   /** Configurable user-visible application name, independent of package IDs. */
   appName: string;
   getAppInfo(): Promise<AppInfo>;
+  /** Device-local appearance and shell preferences. */
+  preferences: UiPreferencesControls;
   /** Present only in the Electron host on supported auto-update targets. */
   updater?: AppUpdater;
   /** Missing window controls means the host does not render a title bar. */
@@ -123,6 +196,8 @@ export interface UiRuntime {
   projects?: ProjectControls;
   /** Local Pi session operations are available only in Desktop. */
   conversations?: ConversationControls;
+  /** Local Pi model configuration is available only in Desktop. */
+  modelSettings?: ModelSettingsCapability;
   /** Remote SSH hosts and their Dockerized Pi worker lifecycle. */
   remoteHosts?: RemoteHostControls;
 }

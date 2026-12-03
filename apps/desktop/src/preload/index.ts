@@ -1,8 +1,9 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { AgentEventEnvelope, AppInfo, AppUpdater, AppUpdateState, ConversationControls, HostPlatform, RemoteHostControls, RemoteRuntimeInstallProgressEvent, RemoteWorkspaceSummary, WindowControls, WindowState } from "@omnibuddy/contracts";
+import type { AgentEventEnvelope, AppInfo, AppUpdater, AppUpdateState, BuiltinModelLimitsPatch, ConversationControls, HostPlatform, ModelProviderInput, ModelSettingsCapability, ModelSettingsControls, ModelSettingsTarget, ModelUpstreamModelsInput, RemoteHostControls, RemoteRuntimeInstallProgressEvent, RemoteWorkspaceSummary, UiPreferencesControls, WindowControls, WindowState } from "@omnibuddy/contracts";
 import { appConfig } from "../../../../app.config.js";
 import {
   APP_INFO_CHANNEL,
+  UI_PREFERENCES_LOAD_CHANNEL, UI_PREFERENCES_SAVE_CHANNEL,
   WINDOW_STATE_CHANNEL, WINDOW_STATE_CHANGED_CHANNEL, WINDOW_MINIMIZE_CHANNEL,
   WINDOW_DEVTOOLS_AVAILABLE_CHANNEL, WINDOW_TOGGLE_MAXIMIZE_CHANNEL,
   WINDOW_TOGGLE_DEVTOOLS_CHANNEL, WINDOW_CLOSE_CHANNEL,
@@ -14,8 +15,16 @@ import {
   REMOTE_HOST_LIST_CHANNEL, REMOTE_HOST_ADD_CHANNEL, REMOTE_HOST_REMOVE_CHANNEL,
   REMOTE_HOST_CONNECT_CHANNEL, REMOTE_HOST_TRUST_KEY_CHANNEL, REMOTE_HOST_DISCONNECT_CHANNEL,
   REMOTE_HOST_LIST_WORKSPACES_CHANNEL, REMOTE_HOST_CREATE_WORKSPACE_CHANNEL,
-  REMOTE_HOST_SET_API_KEY_CHANNEL, REMOTE_HOST_PUBLIC_KEY_CHANNEL,
+  REMOTE_HOST_PUBLIC_KEY_CHANNEL,
   REMOTE_HOST_INSPECT_CHANNEL, REMOTE_HOST_INSTALL_CHANNEL, REMOTE_HOST_INSTALL_PROGRESS_CHANNEL,
+  MODEL_SETTINGS_LIST_PROVIDERS_CHANNEL, MODEL_SETTINGS_LIST_APIS_CHANNEL,
+  MODEL_SETTINGS_LIST_UPSTREAM_MODELS_CHANNEL,
+  MODEL_SETTINGS_SET_BUILTIN_MODEL_LIMITS_CHANNEL,
+  MODEL_SETTINGS_SET_MODEL_ENABLED_CHANNEL,
+  MODEL_SETTINGS_TEST_NETWORK_CHANNEL, MODEL_SETTINGS_TEST_MODEL_CHANNEL,
+  MODEL_SETTINGS_REMOVE_CREDENTIAL_CHANNEL, MODEL_SETTINGS_SAVE_PROVIDER_SETTINGS_CHANNEL,
+  MODEL_SETTINGS_ADD_CUSTOM_PROVIDER_CHANNEL,
+  MODEL_SETTINGS_UPDATE_CUSTOM_PROVIDER_CHANNEL, MODEL_SETTINGS_REMOVE_CUSTOM_PROVIDER_CHANNEL,
   UPDATE_STATE_CHANNEL, UPDATE_CHECK_CHANNEL, UPDATE_DOWNLOAD_CHANNEL, UPDATE_INSTALL_CHANNEL, UPDATE_STATE_CHANGED_CHANNEL,
 } from "../shared/ipc.js";
 
@@ -36,11 +45,31 @@ const windowControls: WindowControls = {
     return () => { ipcRenderer.removeListener(WINDOW_STATE_CHANGED_CHANNEL, listener); };
   },
 };
+const modelSettings: ModelSettingsCapability = {
+  forTarget: (target: ModelSettingsTarget): ModelSettingsControls => ({
+    listProviders: () => ipcRenderer.invoke(MODEL_SETTINGS_LIST_PROVIDERS_CHANNEL, target),
+    listApis: () => ipcRenderer.invoke(MODEL_SETTINGS_LIST_APIS_CHANNEL, target),
+    listUpstreamModels: (input: ModelUpstreamModelsInput) => ipcRenderer.invoke(MODEL_SETTINGS_LIST_UPSTREAM_MODELS_CHANNEL, target, input),
+    setBuiltinModelLimits: (providerId: string, modelId: string, limits: BuiltinModelLimitsPatch) => ipcRenderer.invoke(MODEL_SETTINGS_SET_BUILTIN_MODEL_LIMITS_CHANNEL, target, providerId, modelId, limits),
+    setModelEnabled: (providerId: string, modelId: string, enabled: boolean) => ipcRenderer.invoke(MODEL_SETTINGS_SET_MODEL_ENABLED_CHANNEL, target, providerId, modelId, enabled),
+    testNetwork: (providerId) => ipcRenderer.invoke(MODEL_SETTINGS_TEST_NETWORK_CHANNEL, target, providerId),
+    testModel: (providerId, modelId) => ipcRenderer.invoke(MODEL_SETTINGS_TEST_MODEL_CHANNEL, target, providerId, modelId),
+    removeCredential: (providerId) => ipcRenderer.invoke(MODEL_SETTINGS_REMOVE_CREDENTIAL_CHANNEL, target, providerId),
+    saveProviderSettings: (providerId, baseUrl, apiKey) => ipcRenderer.invoke(MODEL_SETTINGS_SAVE_PROVIDER_SETTINGS_CHANNEL, target, providerId, baseUrl, apiKey),
+    addCustomProvider: (input: ModelProviderInput) => ipcRenderer.invoke(MODEL_SETTINGS_ADD_CUSTOM_PROVIDER_CHANNEL, target, input),
+    updateCustomProvider: (input: ModelProviderInput) => ipcRenderer.invoke(MODEL_SETTINGS_UPDATE_CUSTOM_PROVIDER_CHANNEL, target, input),
+    removeCustomProvider: (providerId) => ipcRenderer.invoke(MODEL_SETTINGS_REMOVE_CUSTOM_PROVIDER_CHANNEL, target, providerId),
+  }),
+};
 contextBridge.exposeInMainWorld("omniBuddy", {
   appName: appConfig.displayName,
   /** 同步平台标识，供 UI 首帧决定窗口 chrome 布局，避免异步查询造成跳动。 */
   platform: process.platform as HostPlatform,
   getAppInfo: (): Promise<AppInfo> => ipcRenderer.invoke(APP_INFO_CHANNEL), windowControls,
+  preferences: {
+    load: () => ipcRenderer.invoke(UI_PREFERENCES_LOAD_CHANNEL),
+    save: (patch) => ipcRenderer.invoke(UI_PREFERENCES_SAVE_CHANNEL, patch),
+  } satisfies UiPreferencesControls,
   updater: {
     getState: () => ipcRenderer.invoke(UPDATE_STATE_CHANNEL),
     checkForUpdates: () => ipcRenderer.invoke(UPDATE_CHECK_CHANNEL),
@@ -71,6 +100,7 @@ contextBridge.exposeInMainWorld("omniBuddy", {
       return () => { ipcRenderer.removeListener(CONVERSATION_EVENT_CHANNEL, listener); };
     },
   } satisfies ConversationControls,
+  modelSettings,
   remoteHosts: {
     list: () => ipcRenderer.invoke(REMOTE_HOST_LIST_CHANNEL),
     add: (input) => ipcRenderer.invoke(REMOTE_HOST_ADD_CHANNEL, input),
@@ -88,6 +118,5 @@ contextBridge.exposeInMainWorld("omniBuddy", {
     disconnect: (hostId) => ipcRenderer.invoke(REMOTE_HOST_DISCONNECT_CHANNEL, hostId),
     listWorkspaces: (hostId) => ipcRenderer.invoke(REMOTE_HOST_LIST_WORKSPACES_CHANNEL, hostId),
     createWorkspace: (hostId, name) => ipcRenderer.invoke(REMOTE_HOST_CREATE_WORKSPACE_CHANNEL, hostId, name),
-    setApiKey: (hostId, provider, apiKey) => ipcRenderer.invoke(REMOTE_HOST_SET_API_KEY_CHANNEL, hostId, provider, apiKey),
   } satisfies RemoteHostControls,
 });

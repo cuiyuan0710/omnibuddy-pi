@@ -1,7 +1,7 @@
 # Workspace instructions
 
 - Do not stage or commit changes unless asked.
-- 应用技术标识固定为 `omnibuddy`；用户可见显示名独立配置在根目录 `app.config.ts` 的 `displayName`。
+- Don't be overly defensive, just defend moderately.
 
 ## 包职责与依赖
 

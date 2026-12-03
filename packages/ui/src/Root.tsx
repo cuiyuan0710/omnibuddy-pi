@@ -59,7 +59,6 @@ export function Root({ runtime }: RootProps) {
 
   function handleSettingsOpenChange(open: boolean): void {
     setSettingsOpen(open);
-    if (!open) setProjectRefreshToken((value) => value + 1);
   }
 
   async function selectProject(project: WorkspaceProject): Promise<boolean> {

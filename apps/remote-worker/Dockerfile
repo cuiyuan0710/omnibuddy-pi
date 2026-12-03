@@ -1,6 +1,6 @@
 FROM node:22-bookworm-slim
 
-ARG OMNIBUDDY_WORKER_VERSION=0.1.0
+ARG OMNIBUDDY_WORKER_VERSION=0.2.4
 
 ENV NODE_ENV=production \
     OMNIBUDDY_WORKER_VERSION=${OMNIBUDDY_WORKER_VERSION} \
@@ -18,14 +18,15 @@ RUN apt-get -o Acquire::Retries=5 update \
     && install -d -o omnibuddy -g omnibuddy -m 0755 /workspaces /var/lib/omnibuddy/agent
 
 WORKDIR /opt/omnibuddy
-COPY package.json ./package.json
+COPY apps/remote-worker/package.json ./package.json
 RUN npm install --omit=dev --no-audit --no-fund
-COPY worker.mjs ./worker.mjs
-COPY sshd_config /etc/ssh/sshd_config
-COPY entrypoint.sh /usr/local/sbin/omnibuddy-entrypoint
+COPY apps/remote-worker/worker.mjs ./worker.mjs
+COPY packages/agent-pi/model-settings.mjs ./model-settings.mjs
+COPY apps/remote-worker/sshd_config /etc/ssh/sshd_config
+COPY apps/remote-worker/entrypoint.sh /usr/local/sbin/omnibuddy-entrypoint
 
 RUN chmod 0755 /usr/local/sbin/omnibuddy-entrypoint \
-    && sed -i 's/\r$//' /usr/local/sbin/omnibuddy-entrypoint /etc/ssh/sshd_config /opt/omnibuddy/worker.mjs \
+    && sed -i 's/\r$//' /usr/local/sbin/omnibuddy-entrypoint /etc/ssh/sshd_config /opt/omnibuddy/worker.mjs /opt/omnibuddy/model-settings.mjs \
     && chmod 0755 /opt/omnibuddy/worker.mjs \
     && ln -s /opt/omnibuddy/worker.mjs /usr/local/bin/omnibuddy-worker
 

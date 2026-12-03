@@ -1,0 +1,616 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>模型设置布局草图</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family:
+          Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+          "Segoe UI", "Microsoft YaHei", sans-serif;
+        color: #292a2d;
+        background: #f4f5f7;
+        font-synthesis: none;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        min-width: 900px;
+        min-height: 100vh;
+        margin: 0;
+        display: grid;
+        place-items: center;
+        padding: 32px;
+      }
+
+      button,
+      input,
+      select {
+        font: inherit;
+      }
+
+      .window {
+        width: min(1120px, 100%);
+        height: 740px;
+        overflow: hidden;
+        border: 1px solid #dedfe3;
+        border-radius: 18px;
+        background: #fff;
+        box-shadow: 0 18px 60px #2428331a;
+      }
+
+      .window-titlebar {
+        height: 54px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 22px;
+        border-bottom: 1px solid #ececef;
+      }
+
+      .window-title {
+        font-size: 14px;
+        font-weight: 650;
+      }
+
+      .close {
+        width: 28px;
+        height: 28px;
+        display: grid;
+        place-items: center;
+        border: 0;
+        border-radius: 8px;
+        color: #777a82;
+        background: transparent;
+        font-size: 20px;
+        line-height: 1;
+      }
+
+      .settings-layout {
+        height: calc(100% - 54px);
+        display: grid;
+        grid-template-columns: 178px minmax(0, 1fr);
+      }
+
+      .settings-nav {
+        padding: 22px 12px;
+        border-right: 1px solid #ececef;
+        background: #fbfbfc;
+      }
+
+      .nav-caption {
+        margin: 0 10px 8px;
+        color: #898b93;
+        font-size: 11px;
+        font-weight: 650;
+        letter-spacing: 0.04em;
+      }
+
+      .nav-item {
+        height: 36px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0 10px;
+        border-radius: 8px;
+        color: #646771;
+        font-size: 13px;
+      }
+
+      .nav-item + .nav-item {
+        margin-top: 3px;
+      }
+
+      .nav-item.active {
+        color: #27282c;
+        background: #eeeff2;
+        font-weight: 600;
+      }
+
+      .nav-icon {
+        width: 16px;
+        color: #777a82;
+        text-align: center;
+      }
+
+      .main {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .model-layout {
+        min-height: 0;
+        flex: 1;
+        display: grid;
+        grid-template-columns: 232px minmax(0, 1fr);
+      }
+
+      .provider-list {
+        position: relative;
+        min-height: 0;
+        overflow: auto;
+        padding: 17px 12px;
+        border-right: 1px solid #ececef;
+        background: #fdfdfe;
+      }
+
+      .group-heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 2px 5px 7px 9px;
+        color: #777a82;
+        font-size: 11px;
+        font-weight: 650;
+      }
+
+      .host-add,
+      .more {
+        width: 25px;
+        height: 25px;
+        display: grid;
+        place-items: center;
+        flex: 0 0 auto;
+        border: 0;
+        border-radius: 6px;
+        color: #777a82;
+        background: transparent;
+        font-size: 17px;
+        line-height: 1;
+      }
+
+      .host-add:hover,
+      .more:hover {
+        color: #292a2d;
+        background: transparent;
+      }
+
+      .host-group {
+        margin-top: 10px;
+      }
+
+      .host-name {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 7px;
+        padding: 2px 5px 3px 9px;
+        color: #41434a;
+        font-size: 11px;
+        font-weight: 600;
+      }
+
+      .host-label {
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+
+      .host-indicator {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #36a878;
+      }
+
+      .provider-row {
+        position: relative;
+        min-height: 35px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 2px;
+        padding: 0 9px 0 27px;
+        border-radius: 8px;
+        color: #595c65;
+        font-size: 12px;
+      }
+
+      .provider-main {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .provider-row.selected {
+        color: #292a2d;
+        background: #eeeff2;
+        font-weight: 600;
+      }
+
+      .provider-row:hover {
+        background: #f4f5f6;
+      }
+
+      .provider-row.selected:hover {
+        background: #eeeff2;
+      }
+
+      .more {
+        flex: 0 0 auto;
+        font-size: 16px;
+        opacity: 0;
+      }
+
+      .provider-row:hover .more,
+      .provider-row:focus-within .more,
+      .provider-row.menu-open .more {
+        opacity: 1;
+      }
+
+      .more-menu {
+        position: absolute;
+        z-index: 2;
+        top: calc(100% + 2px);
+        right: 0;
+        width: 144px;
+        display: none;
+        padding: 4px;
+        border: 1px solid #e2e3e7;
+        border-radius: 8px;
+        background: #fff;
+        box-shadow: 0 8px 20px #24283314;
+      }
+
+      .provider-row.menu-open .more-menu {
+        display: block;
+      }
+
+      .more-menu-item {
+        width: 100%;
+        height: 30px;
+        padding: 0 8px;
+        border: 0;
+        border-radius: 5px;
+        background: transparent;
+        font-size: 11px;
+        text-align: left;
+      }
+
+      .more-menu-item:hover {
+        background: #f3f4f6;
+      }
+
+      .more-menu-item.danger {
+        color: #a44747;
+      }
+
+      .editor {
+        min-width: 0;
+        overflow: auto;
+        padding: 21px 25px;
+      }
+
+      .editor-title {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 17px;
+      }
+
+      .editor-title h2 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 650;
+      }
+
+      .editor-title p {
+        margin: 5px 0 0;
+        color: #858791;
+        font-size: 11px;
+      }
+
+      .field {
+        margin-top: 14px;
+      }
+
+      .field label {
+        display: block;
+        margin-bottom: 6px;
+        color: #44464d;
+        font-size: 11px;
+        font-weight: 600;
+      }
+
+      .field small {
+        display: block;
+        margin-top: 5px;
+        color: #888a92;
+        font-size: 10px;
+      }
+
+      .control {
+        width: 100%;
+        height: 35px;
+        padding: 0 10px;
+        border: 1px solid #dfe0e4;
+        border-radius: 7px;
+        outline: none;
+        color: #373940;
+        background: #fff;
+        font-size: 12px;
+      }
+
+      .control[readonly] {
+        background: #fafafb;
+      }
+
+      .form-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 0 12px;
+      }
+
+      .model-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-top: 17px;
+        padding-top: 14px;
+        border-top: 1px solid #ececef;
+      }
+
+      .model-header strong {
+        font-size: 12px;
+      }
+
+      .add-model {
+        border: 0;
+        color: #555861;
+        background: transparent;
+        font-size: 11px;
+      }
+
+      .model-card {
+        margin-top: 9px;
+        padding: 10px;
+        border: 1px solid #e6e7eb;
+        border-radius: 9px;
+      }
+
+      .model-card-title {
+        margin-bottom: 8px;
+        color: #686b73;
+        font-size: 10px;
+        font-weight: 600;
+      }
+
+      .model-fields {
+        display: grid;
+        grid-template-columns: 1.1fr 1.1fr 0.8fr 0.8fr;
+        gap: 7px;
+      }
+
+      .model-fields .control {
+        height: 31px;
+        padding: 0 7px;
+        font-size: 10px;
+      }
+
+      .form-footer {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        margin-top: 17px;
+      }
+
+      .secondary-button,
+      .primary-button {
+        height: 33px;
+        padding: 0 13px;
+        border-radius: 7px;
+        font-size: 11px;
+        font-weight: 600;
+      }
+
+      .secondary-button {
+        border: 1px solid #dfe0e4;
+        color: #4f5159;
+        background: #fff;
+      }
+
+      .primary-button {
+        border: 1px solid #292a2d;
+        color: #fff;
+        background: #292a2d;
+      }
+
+      .note {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        margin-top: 12px;
+        padding: 9px 10px;
+        border-radius: 8px;
+        color: #686a72;
+        background: #f3f4f6;
+        font-size: 10px;
+        line-height: 1.5;
+      }
+
+      @media (max-width: 940px) {
+        body {
+          min-width: 0;
+          display: block;
+          padding: 12px;
+        }
+
+        .window {
+          min-width: 820px;
+          width: 100%;
+          height: calc(100vh - 24px);
+        }
+
+        .settings-layout {
+          grid-template-columns: 150px minmax(0, 1fr);
+        }
+
+        .model-layout {
+          grid-template-columns: 200px minmax(0, 1fr);
+        }
+
+        .editor {
+          padding: 18px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="window" aria-label="模型设置布局草图">
+      <header class="window-titlebar">
+        <div class="window-title">设置</div>
+        <button class="close" aria-label="关闭">×</button>
+      </header>
+
+      <div class="settings-layout">
+        <nav class="settings-nav" aria-label="设置分类">
+          <p class="nav-caption">通用</p>
+          <div class="nav-item"><span class="nav-icon">◌</span>外观</div>
+          <div class="nav-item active"><span class="nav-icon">▦</span>模型设置</div>
+          <p class="nav-caption" style="margin-top: 24px">远程主机</p>
+          <div class="nav-item"><span class="nav-icon">⌘</span>SSH 主机</div>
+        </nav>
+
+        <section class="main">
+          <div class="model-layout">
+            <aside class="provider-list" aria-label="已配置的模型服务商">
+              <div class="group-heading">
+                <span>本机</span>
+                <button class="host-add" type="button" aria-label="在本机添加服务商" title="在本机添加服务商">＋</button>
+              </div>
+              <div class="provider-row">
+                <span class="provider-main">Anthropic</span>
+                <button class="more" type="button" aria-label="Anthropic 更多操作" title="更多操作">⋯</button>
+              </div>
+              <div class="provider-row selected menu-open">
+                <span class="provider-main">OpenAI Compatible</span>
+                <button class="more" type="button" aria-label="OpenAI Compatible 更多操作" title="更多操作">⋯</button>
+                <div class="more-menu" aria-label="服务商更多操作">
+                  <button class="more-menu-item" type="button">测速</button>
+                  <button class="more-menu-item danger" type="button">移除凭证</button>
+                </div>
+              </div>
+
+              <div class="host-group">
+                <div class="host-name">
+                  <span class="host-label">
+                    <span class="host-indicator"></span>
+                    <span>远程主机1</span>
+                  </span>
+                  <button class="host-add" type="button" aria-label="在远程主机1添加服务商" title="在远程主机1添加服务商">＋</button>
+                </div>
+                <div class="provider-row">
+                  <span class="provider-main">DeepSeek</span>
+                  <button class="more" type="button" aria-label="DeepSeek 更多操作" title="更多操作">⋯</button>
+                </div>
+                <div class="provider-row">
+                  <span class="provider-main">公司代理</span>
+                  <button class="more" type="button" aria-label="公司代理 更多操作" title="更多操作">⋯</button>
+                </div>
+              </div>
+
+              <div class="host-group">
+                <div class="host-name">
+                  <span class="host-label">
+                    <span class="host-indicator"></span>
+                    <span>远程主机2</span>
+                  </span>
+                  <button class="host-add" type="button" aria-label="在远程主机2添加服务商" title="在远程主机2添加服务商">＋</button>
+                </div>
+                <div class="provider-row">
+                  <span class="provider-main">Anthropic</span>
+                  <button class="more" type="button" aria-label="Anthropic 更多操作" title="更多操作">⋯</button>
+                </div>
+              </div>
+            </aside>
+
+            <form class="editor">
+              <div class="editor-title">
+                <div>
+                  <h2>OpenAI Compatible</h2>
+                  <p>本机 · 编辑服务商配置</p>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="provider-source">服务商</label>
+                <select class="control" id="provider-source">
+                  <option>OpenAI Compatible</option>
+                  <option>Anthropic</option>
+                  <option>Google</option>
+                  <option>OpenRouter</option>
+                </select>
+                <small>点击“＋”新增或选择条目编辑时，自动加载当前主机可用的服务商。</small>
+              </div>
+
+              <div class="form-grid">
+                <div class="field">
+                  <label for="provider-name">显示名称</label>
+                  <input class="control" id="provider-name" value="OpenAI Compatible" />
+                </div>
+                <div class="field">
+                  <label for="provider-id">服务商 ID</label>
+                  <input class="control" id="provider-id" value="openai-compatible" />
+                </div>
+                <div class="field">
+                  <label for="provider-api">API 类型</label>
+                  <select class="control" id="provider-api">
+                    <option>openai-completions</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="provider-key">API Key</label>
+                  <input class="control" id="provider-key" value="••••••••••••••••" />
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="base-url">Base URL</label>
+                <input
+                  class="control"
+                  id="base-url"
+                  value="https://api.example.com/v1"
+                />
+              </div>
+
+              <div class="model-header">
+                <strong>模型列表</strong>
+                <button class="add-model" type="button">＋ 添加模型</button>
+              </div>
+
+              <div class="model-card">
+                <div class="model-card-title">模型 1</div>
+                <div class="model-fields">
+                  <input class="control" aria-label="模型 ID" value="gpt-example" />
+                  <input class="control" aria-label="模型名称" value="GPT Example" />
+                  <input class="control" aria-label="上下文窗口" value="128000" />
+                  <input class="control" aria-label="最大输出" value="16000" />
+                </div>
+              </div>
+
+              <div class="note">
+                <span>ⓘ</span>
+                <span>主机由左侧分组决定；打开新增或编辑时自动查询当前主机可用服务商，并在普通下拉框中选择。</span>
+              </div>
+
+              <div class="form-footer">
+                <button class="secondary-button" type="button">取消</button>
+                <button class="primary-button" type="button">保存更改</button>
+              </div>
+            </form>
+          </div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

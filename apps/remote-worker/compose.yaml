@@ -1,10 +1,11 @@
 services:
   omnibuddy-worker:
     build:
-      context: .
+      context: ../..
+      dockerfile: apps/remote-worker/Dockerfile
       args:
-        OMNIBUDDY_WORKER_VERSION: "0.1.0"
-    image: omnibuddy/remote-worker:0.1.0
+        OMNIBUDDY_WORKER_VERSION: "0.2.4"
+    image: omnibuddy/remote-worker:0.2.4
     container_name: omnibuddy-remote-worker
     restart: unless-stopped
     environment:

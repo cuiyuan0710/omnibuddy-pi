@@ -10,6 +10,17 @@ import { registerProjectHandlers } from "./project-handlers";
 import { registerConversationHandlers } from "./conversation-handlers";
 import { RemoteHostManager } from "./remote-host-manager";
 import { registerRemoteHostHandlers } from "./remote-host-handlers";
+import { registerModelSettingsHandlers } from "./model-settings-handlers";
+import { registerUiPreferencesHandlers } from "./ui-preferences-handlers";
+import { UiPreferencesStore, type PersistedWindowState, type WindowBounds } from "./ui-preferences-store";
+import {
+  observeWindowBounds,
+  sanitizeWindowBounds,
+  WINDOW_DEFAULT_HEIGHT,
+  WINDOW_DEFAULT_WIDTH,
+  WINDOW_MIN_HEIGHT,
+  WINDOW_MIN_WIDTH,
+} from "./window-bounds";
 import { ensureAppDirectories, resolveAppDirectories } from "./app-directories";
 import { APP_INFO_CHANNEL } from "../shared/ipc.js";
 import { isAppUpdateSupported, registerUpdateHandlers, startUpdateChecks } from "./updater.js";
@@ -37,12 +48,25 @@ function registerAppInfoHandler(): void {
 app.setName(appConfig.displayName);
 
 /** 创建隔离的桌面窗口，预加载脚本仅暴露允许的 IPC 方法。 */
-function createMainWindow(): void {
+function createMainWindow(
+  initialBounds: WindowBounds | null,
+  initiallyMaximized: boolean,
+  saveWindowState: (state: PersistedWindowState) => Promise<void>,
+  saveWindowStateSync: (state: PersistedWindowState) => void,
+): void {
+  // These bounds are the normal/restored bounds. The window stays hidden until
+  // the saved maximized state has been applied, so startup does not flash a
+  // normal-sized window before maximizing.
   const window = new BrowserWindow({
-    width: 1100,
-    height: 720,
-    minWidth: 720,
-    minHeight: 500,
+    ...(initialBounds
+      ? initialBounds
+      : {
+          width: WINDOW_DEFAULT_WIDTH,
+          height: WINDOW_DEFAULT_HEIGHT,
+        }),
+    minWidth: WINDOW_MIN_WIDTH,
+    minHeight: WINDOW_MIN_HEIGHT,
+    show: false,
     ...resolveWindowChromeOptions(),
     webPreferences: {
       preload: resolveDesktopAsset("dist", "preload", "index.cjs"),
@@ -55,7 +79,11 @@ function createMainWindow(): void {
 
   window.setMenu(null);
   observeWindowState(window);
+  const stopObservingBounds = observeWindowBounds(window, saveWindowState, saveWindowStateSync);
+  window.once("closed", stopObservingBounds);
+  if (initiallyMaximized) window.maximize();
   registerWindowShortcuts(window, { allowDevTools: !app.isPackaged });
+  window.once("ready-to-show", () => window.show());
   void window.loadFile(resolveDesktopAsset("dist", "renderer", "index.html"));
 }
 
@@ -63,6 +91,21 @@ void app.whenReady().then(async () => {
   registerAppInfoHandler();
   const directories = resolveAppDirectories(homedir(), app.isPackaged);
   await ensureAppDirectories(directories);
+  const uiPreferences = new UiPreferencesStore(join(directories.home, "preferences.json"));
+  registerUiPreferencesHandlers(uiPreferences);
+  const savedWindowState = await uiPreferences.loadWindowState();
+  let lastWindowBounds = sanitizeWindowBounds(savedWindowState.bounds);
+  let lastWindowMaximized = savedWindowState.maximized;
+  const saveWindowState = async (state: PersistedWindowState): Promise<void> => {
+    lastWindowBounds = state.bounds;
+    lastWindowMaximized = state.maximized;
+    await uiPreferences.saveWindowState(state);
+  };
+  const saveWindowStateSync = (state: PersistedWindowState): void => {
+    lastWindowBounds = state.bounds;
+    lastWindowMaximized = state.maximized;
+    uiPreferences.saveWindowStateSync(state);
+  };
   const remoteHosts = await RemoteHostManager.create(
     join(directories.home, "remote-hosts.json"),
     join(directories.home, "remote-host-keys"),
@@ -70,9 +113,14 @@ void app.whenReady().then(async () => {
   registerProjectHandlers(directories.projectFilePath, directories.piAgentDir);
   const conversations = registerConversationHandlers(directories.dailyCwd, directories.piAgentDir, directories.projectFilePath, remoteHosts);
   registerRemoteHostHandlers(remoteHosts);
+  registerModelSettingsHandlers(
+    directories.piAgentDir,
+    remoteHosts,
+    conversations.invalidateModelSettings,
+  );
   registerWindowControlHandlers({ allowDevTools: !app.isPackaged });
   registerUpdateHandlers();
-  createMainWindow();
+  createMainWindow(lastWindowBounds, lastWindowMaximized, saveWindowState, saveWindowStateSync);
   startUpdateChecks();
 
   app.on("before-quit", () => {
@@ -82,7 +130,7 @@ void app.whenReady().then(async () => {
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      createMainWindow();
+      createMainWindow(lastWindowBounds, lastWindowMaximized, saveWindowState, saveWindowStateSync);
     }
   });
 }).catch((error: unknown) => {

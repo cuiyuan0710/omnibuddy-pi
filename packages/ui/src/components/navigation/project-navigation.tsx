@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Ellipsis, Folder, FolderOpen, SquarePen, Trash2 } from "lucide-react";
 import type { ConversationSummary, RemoteWorkspaceSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
+import { toast } from "sonner";
 
 import { AddProjectMenu } from "./add-project-menu";
 import { NavigationEmptyRow } from "./navigation-empty-row";
@@ -20,6 +21,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { userFacingError } from "@/lib/user-facing-error";
 
 interface ProjectNavigationProps {
   runtime: UiRuntime;
@@ -143,8 +145,8 @@ export function ProjectNavigation({
       setProjects((current) => current.some((item) => item.id === project.id) ? current : [...current, project]);
       setExpandedProjectIds((current) => new Set(current).add(project.id));
       onSelectRemoteWorkspace(project);
-    } catch {
-      setError("无法保存远程项目");
+    } catch (reason) {
+      toast.error("无法保存远程项目", { description: userFacingError(reason, "请重试。") });
     }
   }
 
@@ -247,7 +249,7 @@ export function ProjectNavigation({
       <SidebarGroupContent>
         {projectsLoading && projects.length === 0 ? <NavigationEmptyRow>正在加载项目…</NavigationEmptyRow>
           : projects.length === 0 ? <NavigationEmptyRow>{error || "点击 + 添加项目文件夹"}</NavigationEmptyRow> : (
-          <SidebarMenu>
+          <SidebarMenu className="gap-0.5">
             {projects.map((project) => {
               const expanded = expandedProjectIds.has(project.id);
               const projectConversations = conversationsByProject[project.id] ?? [];
@@ -326,7 +328,7 @@ export function ProjectNavigation({
                     </div>
                   </div>
                   {expanded && projectConversations.length > 0 ? (
-                    <SidebarMenu className="mt-0.5">
+                    <SidebarMenu className="mt-0.5 gap-0.5">
                       {projectConversations.map((conversation) => (
                         <SidebarMenuItem key={conversation.id}>
                           <SidebarMenuButton

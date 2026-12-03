@@ -9,6 +9,7 @@ import type {
   AgentRunTerminalStatus,
 } from "@omnibuddy/contracts";
 import { getPiSessionDirectory, listPiSessions, normalizeSessionCwd, type PiAgentHostOptions } from "./index.js";
+import { createAgentModelRuntime } from "../model-settings.mjs";
 
 export type PiAgentOptionsResolver = (sessionId: string, cwd: string) => PiAgentHostOptions | Promise<PiAgentHostOptions>;
 
@@ -23,6 +24,7 @@ export class PiAgentRunner implements AgentRunner {
   private readonly activeBySession = new Map<string, string>();
   private readonly sessionsByRun = new Map<string, AgentSession>();
   private readonly abortRequested = new Set<string>();
+  private readonly staleSessions = new Set<string>();
 
   constructor(private readonly resolveOptions: PiAgentOptionsResolver) {}
 
@@ -65,6 +67,10 @@ export class PiAgentRunner implements AgentRunner {
           this.activeBySession.delete(request.sessionId);
         }
         this.sessionsByRun.delete(runId);
+        if (this.staleSessions.delete(request.sessionId)) {
+          this.sessions.get(request.sessionId)?.session.dispose();
+          this.sessions.delete(request.sessionId);
+        }
       });
 
     return { runId, completion };
@@ -83,6 +89,19 @@ export class PiAgentRunner implements AgentRunner {
     this.sessions.clear();
     this.activeBySession.clear();
     this.sessionsByRun.clear();
+    this.staleSessions.clear();
+  }
+
+  /** Apply changed provider credentials/config to sessions the next time they open. */
+  invalidateModelSettings(): void {
+    for (const [sessionId, cached] of this.sessions) {
+      if (this.activeBySession.has(sessionId)) {
+        this.staleSessions.add(sessionId);
+      } else {
+        cached.session.dispose();
+        this.sessions.delete(sessionId);
+      }
+    }
   }
 
   private async getSession(sessionId: string, cwd: string): Promise<AgentSession> {
@@ -113,6 +132,7 @@ export class PiAgentRunner implements AgentRunner {
       cwd: options.cwd,
       agentDir: options.agentDir,
       sessionManager,
+      modelRuntime: await createAgentModelRuntime(options.agentDir, { includeDisabled: Boolean(existing) }),
     });
     if (session.sessionId !== sessionId) {
       session.dispose();

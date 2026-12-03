@@ -107,6 +107,107 @@ export interface RemoteWorkspaceSummary {
   path: string;
 }
 
+export interface ModelProviderModel {
+  id: string;
+  name: string;
+  /** Whether a newly created Pi session may select this catalog model. */
+  enabled?: boolean;
+  reasoning?: boolean;
+  contextWindow?: number;
+  maxTokens?: number;
+  imageInput?: boolean;
+}
+
+export interface ModelProviderSettingsModel extends ModelProviderModel {
+  defaultContextWindow?: number;
+  defaultMaxTokens?: number;
+  contextWindowOverridden?: boolean;
+  maxTokensOverridden?: boolean;
+}
+
+export interface BuiltinModelLimitsPatch {
+  /** A null value removes the override and restores Pi's bundled value. */
+  contextWindow?: number | null;
+  /** A null value removes the override and restores Pi's bundled value. */
+  maxTokens?: number | null;
+}
+
+export type ModelSettingsTarget =
+  | { kind: "local" }
+  | { kind: "remote"; hostId: string };
+
+export interface ModelProviderSettings {
+  id: string;
+  name: string;
+  custom: boolean;
+  configured: boolean;
+  apiKeySaved: boolean;
+  credentialSaved: boolean;
+  baseUrl?: string;
+  api?: string;
+  models: ModelProviderSettingsModel[];
+}
+
+export interface ModelProviderInput {
+  id: string;
+  name: string;
+  baseUrl: string;
+  api: string;
+  models: ModelProviderModel[];
+  apiKey?: string;
+}
+
+export interface ModelUpstreamModelsInput {
+  baseUrl: string;
+  api: string;
+  apiKey?: string;
+  /** Reuse the saved credential when editing an existing provider. */
+  providerId?: string;
+}
+
+export interface ModelUpstreamModelsResult {
+  baseUrl: string;
+  models: ModelProviderModel[];
+}
+
+export interface ModelApiOption {
+  id: string;
+  label: string;
+}
+
+export interface ModelNetworkTestResult {
+  reachable: boolean;
+  elapsedMs: number;
+  statusCode?: number;
+  error?: string;
+}
+
+export interface ModelRequestTestResult {
+  modelId: string;
+  elapsedMs: number;
+}
+
+/** Model configuration operations implemented by the host that owns the Pi runtime. */
+export interface ModelSettingsControls {
+  listProviders(): Promise<ModelProviderSettings[]>;
+  listApis(): Promise<ModelApiOption[]>;
+  listUpstreamModels(input: ModelUpstreamModelsInput): Promise<ModelUpstreamModelsResult>;
+  setBuiltinModelLimits(providerId: string, modelId: string, limits: BuiltinModelLimitsPatch): Promise<void>;
+  setModelEnabled(providerId: string, modelId: string, enabled: boolean): Promise<void>;
+  testNetwork(providerId: string): Promise<ModelNetworkTestResult>;
+  testModel(providerId: string, modelId: string): Promise<ModelRequestTestResult>;
+  removeCredential(providerId: string): Promise<void>;
+  saveProviderSettings(providerId: string, baseUrl: string, apiKey?: string): Promise<void>;
+  addCustomProvider(input: ModelProviderInput): Promise<void>;
+  updateCustomProvider(input: ModelProviderInput): Promise<void>;
+  removeCustomProvider(providerId: string): Promise<void>;
+}
+
+/** Selects the host for each model-settings operation. */
+export interface ModelSettingsCapability {
+  forTarget(target: ModelSettingsTarget): ModelSettingsControls;
+}
+
 /** Direct SSH access to a prestarted remote worker; private keys never cross IPC. */
 export interface RemoteHostControls {
   list(): Promise<RemoteHostSummary[]>;
@@ -125,5 +226,4 @@ export interface RemoteHostControls {
   disconnect(hostId: string): Promise<void>;
   listWorkspaces(hostId: string): Promise<RemoteWorkspaceSummary[]>;
   createWorkspace(hostId: string, name: string): Promise<RemoteWorkspaceSummary>;
-  setApiKey(hostId: string, provider: "anthropic" | "openai" | "google" | "openrouter" | "deepseek", apiKey: string): Promise<void>;
 }

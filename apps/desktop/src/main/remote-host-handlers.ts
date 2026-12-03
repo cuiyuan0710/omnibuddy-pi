@@ -15,7 +15,6 @@ import {
   REMOTE_HOST_INSPECT_CHANNEL,
   REMOTE_HOST_INSTALL_CHANNEL,
   REMOTE_HOST_INSTALL_PROGRESS_CHANNEL,
-  REMOTE_HOST_SET_API_KEY_CHANNEL,
 } from "../shared/ipc.js";
 
 function assertOwningWindow(event: IpcMainInvokeEvent): void {
@@ -81,12 +80,5 @@ export function registerRemoteHostHandlers(manager: RemoteHostManager): void {
   ipcMain.handle(REMOTE_HOST_CREATE_WORKSPACE_CHANNEL, (event, hostId: unknown, name: unknown) => {
     assertOwningWindow(event);
     return manager.createWorkspace(requiredString(hostId, "主机 ID"), requiredString(name, "项目目录名"));
-  });
-  ipcMain.handle(REMOTE_HOST_SET_API_KEY_CHANNEL, (event, hostId: unknown, provider: unknown, apiKey: unknown) => {
-    assertOwningWindow(event);
-    if (provider !== "anthropic" && provider !== "openai" && provider !== "google" && provider !== "openrouter" && provider !== "deepseek") {
-      throw new Error("暂不支持此模型服务商");
-    }
-    return manager.setApiKey(requiredString(hostId, "主机 ID"), provider, requiredString(apiKey, "API 密钥"));
   });
 }

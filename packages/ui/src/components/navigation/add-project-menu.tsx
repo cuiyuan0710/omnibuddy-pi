@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Computer, Folder, FolderPlus, LoaderCircle, Plus, RefreshCw, Server, Settings2 } from "lucide-react";
 import type { RemoteHostSummary, RemoteWorkspaceSummary, UiRuntime } from "@omnibuddy/contracts";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -25,6 +26,7 @@ import {
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { SidebarGroupAction } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
+import { userFacingError } from "@/lib/user-facing-error";
 
 interface AddProjectMenuProps {
   runtime: UiRuntime;
@@ -143,7 +145,7 @@ export function AddProjectMenu({
       await onSelectRemoteWorkspace(createHost.id, workspace);
       setCreateHost(undefined);
     } catch (reason) {
-      setCreateError(errorMessage(reason, "无法创建远程目录"));
+      toast.error(errorMessage(reason, "无法创建远程目录"));
     } finally {
       setCreatingWorkspace(false);
     }
@@ -359,7 +361,6 @@ export function AddProjectMenu({
 }
 
 function errorMessage(reason: unknown, fallback: string): string {
-  if (!(reason instanceof Error)) return fallback;
-  return reason.message.replace(/^Error invoking remote method '[^']+':\s*/u, "") || fallback;
+  return userFacingError(reason, fallback);
 }
 

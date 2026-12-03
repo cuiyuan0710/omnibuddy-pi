@@ -1,0 +1,10 @@
+.git
+.bun
+.tmp
+node_modules
+**/node_modules
+out
+apps/remote-worker/release
+apps/data
+apps/ssh_password
+apps/authorized_keys

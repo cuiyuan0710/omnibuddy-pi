@@ -107,9 +107,9 @@ docker compose up -d --force-recreate
 
 For the legacy public-key file option, include `-f compose.authorized-keys.yaml` in that command.
 
-## Model credentials
+## Model providers
 
-After connecting, enter a provider API key in the Desktop remote-host settings. The worker stores it in `../data/agent/auth.json` with file mode `0600`; the selected provider is stored beside it and used for new Pi sessions. Credentials are sent only after you enter them and press **Save**. Local Pi credentials are not copied automatically. Supported providers are DeepSeek, Anthropic, OpenAI, Google, and OpenRouter. DeepSeek keys use the Pi provider name `deepseek`.
+The Desktop model settings can manage every provider supplied by the Pi SDK as well as custom OpenAI-compatible or other Pi-supported API providers. Select a connected SSH host in **Settings → General → Model Settings**. Provider definitions are written to `../data/agent/models.json` and API keys to `../data/agent/auth.json` with file mode `0600`; the Desktop does not copy local credentials to the server.
 
 ## JSONL worker protocol
 
@@ -124,11 +124,15 @@ On startup, the worker writes `{"type":"ready"}` as its first stdout line. Then 
 {"id":"4","command":"list-sessions","cwd":"my-project"}
 {"id":"5","command":"prompt","cwd":"my-project","sessionId":"...","prompt":"Inspect this project"}
 {"id":"6","command":"abort","runId":"..."}
-{"id":"7","command":"set-api-key","provider":"deepseek","apiKey":"..."}
 {"id":"8","command":"session-history","cwd":"my-project","sessionId":"..."}
+{"id":"9","command":"model-list-providers"}
+{"id":"10","command":"model-save-provider-settings","providerId":"openai","baseUrl":"https://api.example.com/v1","apiKey":"..."}
+{"id":"10a","command":"model-test-network","providerId":"openai"}
+{"id":"10b","command":"model-test-model","providerId":"openai","modelId":"gpt-example"}
+{"id":"11","command":"model-add-custom-provider","input":{"id":"my-provider","name":"My Provider","baseUrl":"https://api.example.com/v1","api":"openai-completions","models":[{"id":"my-model"}]}}
 ```
 
-`list-workspaces` returns the names of first-level directories under `/workspaces`. `create-workspace` creates one such directory and returns `{ "name": "my-project", "cwd": "my-project" }`; its `name` must be a single directory name, not a path. `set-api-key` only accepts a supported provider and stores a Pi-compatible API-key credential; the secret is never printed in worker output. `session-history` returns visible user and assistant text from the selected session's active history. `cwd` for session commands is relative to `/workspaces` (or an absolute path inside it). The worker rejects project directories outside the mounted root. Each request gets a `response` line, except `prompt`, which first gets an accepted response with a `runId`, streams Pi SDK messages as `event` lines, and then gets a terminal response with `completed`, `cancelled`, or `failed` status. Events and responses are JSON only on stdout; diagnostic messages go to stderr.
+`list-workspaces` returns the names of first-level directories under `/workspaces`. `create-workspace` creates one such directory and returns `{ "name": "my-project", "cwd": "my-project" }`; its `name` must be a single directory name, not a path. Model settings commands use the same Pi provider catalog as the local runtime. API keys are never printed in worker output or returned by the provider-list command. `session-history` returns visible user and assistant text from the selected session's active history. `cwd` for session commands is relative to `/workspaces` (or an absolute path inside it). The worker rejects project directories outside the mounted root. Each request gets a `response` line, except `prompt`, which first gets an accepted response with a `runId`, streams Pi SDK messages as `event` lines, and then gets a terminal response with `completed`, `cancelled`, or `failed` status. Events and responses are JSON only on stdout; diagnostic messages go to stderr.
 
 ## Optional password login
 
@@ -174,4 +178,4 @@ bun run build:runtime
 
 The archive contains the worker, its production dependencies, an official Linux Node.js runtime, and version metadata. Build on Windows or Linux for `x64` (the default on an x64 builder) or explicitly for `arm64` with `OMNIBUDDY_RUNTIME_ARCH=arm64`. It is installed under the SSH user's home directory at `~/.omnibuddy/releases/<version>` and published through `~/.omnibuddy/current`; project files and Pi data under `/workspaces` and `/var/lib/omnibuddy` are not replaced.
 
-The GitHub Release workflow builds the Linux runtime archives separately and includes the matching archive inside each desktop installer. It also publishes `omnibuddy-remote-runtime-linux-x64-0.1.0.tar.gz` and `omnibuddy-remote-runtime-linux-arm64-0.1.0.tar.gz` as standalone downloads. When running the app from source with `bun run dev:desktop`, download the archive matching your local desktop architecture, place it in `apps/remote-worker/release`, and retry installation. The desktop looks there automatically. It uploads the bundle over the already authenticated SSH connection, validates `--version`, and publishes it only after extraction succeeds. The remote account only needs a POSIX shell and `tar`; the archive supplies Node.js itself.
+The GitHub Release workflow builds the Linux runtime archives separately and includes the matching archive inside each desktop installer. It also publishes the matching `omnibuddy-remote-runtime-linux-x64-<version>.tar.gz` and `omnibuddy-remote-runtime-linux-arm64-<version>.tar.gz` archives as standalone downloads. When running the app from source with `bun run dev:desktop`, download the archive matching your local desktop architecture, place it in `apps/remote-worker/release`, and retry installation. The desktop looks there automatically. It uploads the bundle over the already authenticated SSH connection, validates `--version`, and publishes it only after extraction succeeds. The remote account only needs a POSIX shell and `tar`; the archive supplies Node.js itself.
