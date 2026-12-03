@@ -7,7 +7,7 @@ const displayName = "OmniBuddy";
 
 export const appConfig = {
   displayName,
-  version: "0.1.3",
+  version: "0.1.4",
   /** Version of the separately deployed Linux SSH runtime. */
   remoteRuntimeVersion: "0.2.4",
   appId: "com.omnibuddy.desktop",
