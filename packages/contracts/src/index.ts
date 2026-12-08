@@ -1,6 +1,10 @@
 import type { HostPlatform, WindowChrome } from "./window-chrome.js";
 import type {
+  AgentModelOption,
+  AgentModelSelection,
+  AgentModelSettings,
   AgentEventEnvelope,
+  ContextUsageInfo,
   ModelSettingsCapability,
   RemoteHostControls,
   RemoteWorkspaceSummary,
@@ -113,11 +117,16 @@ export interface ConversationControls {
   list(projectId?: string, hostId?: string, cwd?: string): Promise<ConversationSummary[]>;
   create(projectId?: string, hostId?: string, cwd?: string): Promise<ConversationSummary>;
   history(sessionId: string, cwd: string, hostId?: string): Promise<ConversationMessage[]>;
+  listModels(cwd?: string, hostId?: string): Promise<AgentModelOption[]>;
+  getModelSettings(sessionId: string, cwd: string, hostId?: string): Promise<AgentModelSettings | undefined>;
+  setModelSettings(sessionId: string, cwd: string, settings: AgentModelSelection, hostId?: string): Promise<void>;
+  getContextUsage(sessionId: string, cwd: string, hostId?: string): Promise<ContextUsageInfo | null>;
   startTurn(request: {
     sessionId: string;
     cwd: string;
     prompt: string;
     hostId?: string;
+    model?: AgentModelSelection;
   }): Promise<{ runId: string }>;
   abort(runId: string): Promise<void>;
   subscribe(handler: (event: AgentEventEnvelope) => void): () => void;

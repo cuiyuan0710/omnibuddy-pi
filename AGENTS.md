@@ -18,3 +18,4 @@
 # UI
 - Do not add transition animations to styles unless there are special requirements
 - Change the rounded corners of the card to continuous rounded corners in IOS style, making the transition from straight edges to rounded corners smoother.
+- Show operation errors with toast notifications instead of rendering them in the page content.

@@ -2,7 +2,7 @@
   "name": "@omnibuddy/remote-worker",
   "private": true,
   "type": "module",
-  "version": "0.2.4",
+  "version": "0.2.6",
   "scripts": {
     "build:runtime": "node scripts/build-runtime.mjs"
   },

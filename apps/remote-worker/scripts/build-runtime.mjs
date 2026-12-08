@@ -46,7 +46,7 @@ try {
   await writeFile(join(staging, "runtime.json"), `${JSON.stringify({
     name: "omnibuddy-remote-worker",
     version,
-    protocolVersion: 2,
+    protocolVersion: 3,
     platform: "linux",
     architecture: nodeArch,
     nodeVersion,

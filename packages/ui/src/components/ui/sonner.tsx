@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import { createPortal } from "react-dom";
+import { CircleCheck, CircleX } from "lucide-react";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 
 import { cn } from "@/lib/utils";
@@ -9,7 +10,11 @@ function Toaster({ className, ...props }: ToasterProps) {
     <Sonner
       data-slot="sonner"
       className={cn("toaster group", className)}
-      icons={{ success: null, error: null, close: null }}
+      icons={{
+        success: <CircleCheck aria-hidden="true" className="size-4 text-emerald-600" />,
+        error: <CircleX aria-hidden="true" className="size-4 text-destructive" />,
+        close: null,
+      }}
       style={{
         "--normal-bg": "var(--popover)",
         "--normal-text": "var(--popover-foreground)",

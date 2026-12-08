@@ -9,6 +9,10 @@ import {
   CONVERSATION_HISTORY_CHANNEL,
   CONVERSATION_EVENT_CHANNEL,
   CONVERSATION_LIST_CHANNEL,
+  CONVERSATION_LIST_MODELS_CHANNEL,
+  CONVERSATION_GET_MODEL_SETTINGS_CHANNEL,
+  CONVERSATION_SET_MODEL_SETTINGS_CHANNEL,
+  CONVERSATION_GET_CONTEXT_USAGE_CHANNEL,
   CONVERSATION_START_CHANNEL,
 } from "../shared/ipc.js";
 import { ProjectDirectories } from "./project-directories.js";
@@ -67,6 +71,36 @@ export function registerConversationHandlers(
     return project.path;
   }
 
+  ipcMain.handle(CONVERSATION_LIST_MODELS_CHANNEL, async (event, cwd?: unknown, hostId?: unknown) => {
+    assertOwningWindow(event);
+    if (hostId !== undefined) return remoteHosts.listModels(requiredString(hostId, "主机 ID"), requiredString(cwd, "工作目录"));
+    return localRunner.listModels(typeof cwd === "string" ? cwd : "");
+  });
+  ipcMain.handle(CONVERSATION_GET_MODEL_SETTINGS_CHANNEL, async (event, sessionId: unknown, cwd: unknown, hostId?: unknown) => {
+    assertOwningWindow(event);
+    const id = requiredString(sessionId, "会话 ID");
+    const workingDirectory = requiredString(cwd, "工作目录");
+    return hostId === undefined
+      ? localRunner.getModelSettings(id, workingDirectory)
+      : remoteHosts.getModelSettings(requiredString(hostId, "主机 ID"), workingDirectory, id);
+  });
+  ipcMain.handle(CONVERSATION_SET_MODEL_SETTINGS_CHANNEL, async (event, sessionId: unknown, cwd: unknown, settings: unknown, hostId?: unknown) => {
+    assertOwningWindow(event);
+    const id = requiredString(sessionId, "会话 ID");
+    const workingDirectory = requiredString(cwd, "工作目录");
+    const selection = parseModelSelection(settings);
+    if (hostId === undefined) return localRunner.setModelSettings(id, workingDirectory, selection);
+    return remoteHosts.setModelSettings(requiredString(hostId, "主机 ID"), workingDirectory, id, selection);
+  });
+  ipcMain.handle(CONVERSATION_GET_CONTEXT_USAGE_CHANNEL, async (event, sessionId: unknown, cwd: unknown, hostId?: unknown) => {
+    assertOwningWindow(event);
+    const id = requiredString(sessionId, "会话 ID");
+    const workingDirectory = requiredString(cwd, "工作目录");
+    return hostId === undefined
+      ? localRunner.getContextUsage(id, workingDirectory)
+      : remoteHosts.getContextUsage(requiredString(hostId, "主机 ID"), workingDirectory, id);
+  });
+
   ipcMain.handle(CONVERSATION_LIST_CHANNEL, async (event, projectId?: unknown, hostId?: unknown, remoteCwd?: unknown): Promise<ConversationSummary[]> => {
     assertOwningWindow(event);
     if (projectId !== undefined && typeof projectId !== "string") throw new Error("项目参数无效");
@@ -114,9 +148,10 @@ export function registerConversationHandlers(
       prompt: requiredString(input.prompt, "消息内容"),
     };
     const hostId = input.hostId === undefined ? undefined : requiredString(input.hostId, "主机 ID");
+    const model = input.model === undefined ? undefined : parseModelSelection(input.model);
     const handle = hostId
-      ? await remoteHosts.startTurn(hostId, request, (agentEvent) => sendConversationEvent(event, agentEvent))
-      : await localRunner.startTurn(request, (agentEvent) => sendConversationEvent(event, agentEvent));
+      ? await remoteHosts.startTurn(hostId, { ...request, ...(model ? { model } : {}) }, (agentEvent) => sendConversationEvent(event, agentEvent))
+      : await localRunner.startTurn({ ...request, ...(model ? { model } : {}) }, (agentEvent) => sendConversationEvent(event, agentEvent));
     activeRuns.set(handle.runId, hostId ? { hostId } : { runner: localRunner });
     void handle.completion
       .then((status) => sendConversationEvent(event, {
@@ -146,4 +181,14 @@ export function registerConversationHandlers(
     dispose: () => localRunner.dispose(),
     invalidateModelSettings: () => localRunner.invalidateModelSettings(),
   };
+}
+
+function parseModelSelection(value: unknown): import("@omnibuddy/contracts").AgentModelSelection {
+  if (!value || typeof value !== "object") throw new Error("模型设置无效。");
+  const record = value as Record<string, unknown>;
+  const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  if (typeof record.providerId !== "string" || typeof record.modelId !== "string" || !levels.includes(String(record.thinkingLevel))) {
+    throw new Error("模型设置无效。");
+  }
+  return { providerId: record.providerId, modelId: record.modelId, thinkingLevel: record.thinkingLevel as import("@omnibuddy/contracts").AgentThinkingLevel };
 }

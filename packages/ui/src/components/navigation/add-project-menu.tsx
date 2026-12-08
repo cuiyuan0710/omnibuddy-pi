@@ -322,13 +322,15 @@ export function AddProjectMenu({
             <DialogHeader className="gap-1">
               <DialogTitle className="text-sm font-semibold">新建远程目录</DialogTitle>
               <DialogDescription>
-                将在所选远程主机的 /workspaces/ 下新建目录，并自动添加到项目列表。
+                将在所选远程主机的工作目录下新建目录，并自动添加到项目列表。
               </DialogDescription>
             </DialogHeader>
             <div className="grid gap-2">
               <label htmlFor="remote-workspace-name" className="text-sm font-medium">目录名</label>
               <InputGroup>
-                <InputGroupAddon className="h-full shrink-0 border-r px-3 font-mono text-xs">/workspaces/</InputGroupAddon>
+                <InputGroupAddon className="h-full shrink-0 border-r px-3 text-muted-foreground">
+                  <Folder aria-hidden="true" className="size-4" />
+                </InputGroupAddon>
                 <InputGroupInput
                   id="remote-workspace-name"
                   autoFocus

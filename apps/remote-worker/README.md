@@ -125,6 +125,10 @@ On startup, the worker writes `{"type":"ready"}` as its first stdout line. Then 
 {"id":"5","command":"prompt","cwd":"my-project","sessionId":"...","prompt":"Inspect this project"}
 {"id":"6","command":"abort","runId":"..."}
 {"id":"8","command":"session-history","cwd":"my-project","sessionId":"..."}
+{"id":"8a","command":"model-list","cwd":"my-project"}
+{"id":"8b","command":"model-get-session","cwd":"my-project","sessionId":"..."}
+{"id":"8c","command":"model-set-session","cwd":"my-project","sessionId":"...","settings":{"providerId":"openai","modelId":"gpt-example","thinkingLevel":"high"}}
+{"id":"8d","command":"context-usage","cwd":"my-project","sessionId":"..."}
 {"id":"9","command":"model-list-providers"}
 {"id":"10","command":"model-save-provider-settings","providerId":"openai","baseUrl":"https://api.example.com/v1","apiKey":"..."}
 {"id":"10a","command":"model-test-network","providerId":"openai"}
@@ -132,7 +136,7 @@ On startup, the worker writes `{"type":"ready"}` as its first stdout line. Then 
 {"id":"11","command":"model-add-custom-provider","input":{"id":"my-provider","name":"My Provider","baseUrl":"https://api.example.com/v1","api":"openai-completions","models":[{"id":"my-model"}]}}
 ```
 
-`list-workspaces` returns the names of first-level directories under `/workspaces`. `create-workspace` creates one such directory and returns `{ "name": "my-project", "cwd": "my-project" }`; its `name` must be a single directory name, not a path. Model settings commands use the same Pi provider catalog as the local runtime. API keys are never printed in worker output or returned by the provider-list command. `session-history` returns visible user and assistant text from the selected session's active history. `cwd` for session commands is relative to `/workspaces` (or an absolute path inside it). The worker rejects project directories outside the mounted root. Each request gets a `response` line, except `prompt`, which first gets an accepted response with a `runId`, streams Pi SDK messages as `event` lines, and then gets a terminal response with `completed`, `cancelled`, or `failed` status. Events and responses are JSON only on stdout; diagnostic messages go to stderr.
+`list-workspaces` returns the names of first-level directories under `/workspaces`. `create-workspace` creates one such directory and returns `{ "name": "my-project", "cwd": "my-project" }`; its `name` must be a single directory name, not a path. The `model-list`, `model-get-session`, and `model-set-session` commands power the Prompt model and thinking-level controls. `context-usage` returns the selected Pi session's current token count, context window, and percentage for the Prompt footer indicator. `prompt` accepts an optional `model` selection for a new conversation. Model settings commands use the same Pi provider catalog as the local runtime. API keys are never printed in worker output or returned by the provider-list command. `session-history` returns visible user and assistant text from the selected session's active history. `cwd` for session commands is relative to `/workspaces` (or an absolute path inside it). The worker rejects project directories outside the mounted root. Each request gets a `response` line, except `prompt`, which first gets an accepted response with a `runId`, streams Pi SDK messages as `event` lines, and then gets a terminal response with `completed`, `cancelled`, or `failed` status. Events and responses are JSON only on stdout; diagnostic messages go to stderr.
 
 ## Optional password login
 

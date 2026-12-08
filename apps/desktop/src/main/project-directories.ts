@@ -1,6 +1,6 @@
 import { mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { basename, dirname, isAbsolute } from "node:path";
+import { basename, dirname, isAbsolute, posix as posixPath } from "node:path";
 
 import type { RemoteWorkspaceSummary, WorkspaceProject } from "@omnibuddy/contracts";
 import { removePiSessionsForCwd } from "@omnibuddy/agent-pi";
@@ -108,5 +108,5 @@ function isWorkspaceProject(value: unknown): value is WorkspaceProject {
 function isRemoteWorkspacePath(path: string, name: string): boolean {
   return Boolean(name.trim()) && name !== "." && name !== ".." &&
     !/[\\/\0-\x1f\x7f]/u.test(name) && Buffer.byteLength(name, "utf8") <= 255 &&
-    path === `/workspaces/${name}`;
+    posixPath.isAbsolute(path) && posixPath.normalize(path) === path && posixPath.basename(path) === name;
 }

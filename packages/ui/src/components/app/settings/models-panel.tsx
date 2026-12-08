@@ -223,6 +223,18 @@ function controlsFor(runtime: UiRuntime, targetKey: string): ModelSettingsContro
   return runtime.modelSettings?.forTarget(targetFromKey(targetKey));
 }
 
+function isRemoteTarget(targetKey: string): boolean {
+  return targetKey.startsWith("remote:");
+}
+
+function modelSettingsSavedMessage(targetKey: string): string {
+  return isRemoteTarget(targetKey) ? "SSH 主机模型设置已保存" : "本机模型设置已保存";
+}
+
+function modelSettingsSaveFailedMessage(targetKey: string): string {
+  return isRemoteTarget(targetKey) ? "SSH 主机模型设置保存失败" : "本机模型设置保存失败";
+}
+
 function fetchModelsForTarget(
   runtime: UiRuntime,
   targetKey: string,
@@ -424,16 +436,31 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange }: ModelsPanelP
       return false;
     }
 
-    if (busyRef.current) return false;
+    if (busyRef.current) {
+      toast.error("模型设置操作进行中", { description: "请稍后再保存。" });
+      return false;
+    }
     busyRef.current = true;
     setBusy(true);
+    let operationSucceeded = false;
     try {
       await operation(controls);
+      operationSucceeded = true;
       await refreshTarget(target);
       after?.();
+      toast.success(modelSettingsSavedMessage(target));
       return true;
     } catch (reason) {
-      toast.error("模型设置操作失败", { description: errorMessage(reason) });
+      if (operationSucceeded) {
+        after?.();
+        toast.success(modelSettingsSavedMessage(target), {
+          description: `设置已保存，但模型列表刷新失败：${errorMessage(reason)}`,
+        });
+        return true;
+      }
+      toast.error(modelSettingsSaveFailedMessage(target), {
+        description: errorMessage(reason),
+      });
       return false;
     } finally {
       busyRef.current = false;
@@ -450,12 +477,23 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange }: ModelsPanelP
       return false;
     }
 
+    let operationSucceeded = false;
     try {
       await operation();
+      operationSucceeded = true;
       await refreshTarget(target);
+      toast.success(modelSettingsSavedMessage(target));
       return true;
     } catch (reason) {
-      toast.error("模型设置更新失败", { description: errorMessage(reason) });
+      if (operationSucceeded) {
+        toast.success(modelSettingsSavedMessage(target), {
+          description: `设置已保存，但模型列表刷新失败：${errorMessage(reason)}`,
+        });
+        return true;
+      }
+      toast.error(modelSettingsSaveFailedMessage(target), {
+        description: errorMessage(reason),
+      });
       return false;
     }
   }
@@ -676,6 +714,7 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange }: ModelsPanelP
             {adding && selectedId === CUSTOM_PROVIDER_VALUE ? (
               <CustomProviderEditor
                 busy={busy}
+                remoteTarget={isRemoteTarget(targetKey)}
                 provider={draft}
                 apiOptions={apiOptions}
               onFetchModels={(input) => fetchModelsForTarget(runtime, targetKey, input)}
@@ -706,6 +745,7 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange }: ModelsPanelP
             ) : selectedProvider?.custom ? (
               <CustomProviderEditor
                 busy={busy}
+                remoteTarget={isRemoteTarget(targetKey)}
                 provider={toInput(selectedProvider)}
                 apiKeySaved={selectedProvider.apiKeySaved}
                 apiOptions={apiOptions}
@@ -743,6 +783,8 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange }: ModelsPanelP
                 provider={selectedProvider}
                 resetKey={`${targetKey}:${selectedProvider.id}:${editorRevision}`}
                 controls={controlsFor(runtime, targetKey)}
+                busy={busy}
+                remoteTarget={isRemoteTarget(targetKey)}
                 onRemove={() => setPendingRemoval({
                   kind: "credential",
                   targetKey,
@@ -1087,6 +1129,8 @@ function BuiltinProviderEditor({
   provider,
   resetKey,
   controls,
+  busy,
+  remoteTarget,
   onRemove,
   onRunSettings,
   onRunModel,
@@ -1096,6 +1140,8 @@ function BuiltinProviderEditor({
   provider: ModelProviderSettings;
   resetKey: string;
   controls: ModelSettingsControls | undefined;
+  busy: boolean;
+  remoteTarget: boolean;
   onRemove: () => void;
   onRunSettings: (operation: () => Promise<void>) => Promise<boolean>;
   onRunModel: (operation: () => Promise<void>) => Promise<boolean>;
@@ -1117,13 +1163,21 @@ function BuiltinProviderEditor({
   }, [provider.apiKeySaved, provider.baseUrl, provider.id, resetKey]);
 
   async function saveSettings(): Promise<void> {
-    if (!controls) return;
+    if (!controls) {
+      toast.error(remoteTarget ? "SSH 主机模型设置保存失败" : "模型设置保存失败", {
+        description: "模型设置暂不可用。",
+      });
+      return;
+    }
     const validation = builtinProviderSettingsSchema.safeParse({
       baseUrl,
       apiKey: changingApiKey && apiKey.trim() ? apiKey : undefined,
     });
     if (!validation.success) {
       setFieldErrors(zodFieldErrors(validation.error));
+      toast.error(remoteTarget ? "SSH 主机模型设置未保存" : "本机模型设置未保存", {
+        description: "请检查标红字段后重试。",
+      });
       return;
     }
     setFieldErrors({});
@@ -1249,11 +1303,6 @@ function BuiltinProviderEditor({
           ) : null}
         </div>
       </div>
-      <div className="flex justify-end">
-        <Button type="button" disabled={!controls} onClick={() => void saveSettings()}>
-          保存更改
-        </Button>
-      </div>
       <div className="pt-4">
         <div className="flex items-center justify-between gap-3">
           <h5 className="text-sm font-medium">模型目录</h5>
@@ -1267,15 +1316,29 @@ function BuiltinProviderEditor({
           renderAction={(model) => (
             <BuiltinModelLimitsEditor
               model={model}
-              disabled={!controls}
+              disabled={!controls || busy}
+              remoteTarget={remoteTarget}
               testing={isModelTesting(model.id)}
               onTest={() => onTestModel(model)}
               onSave={(limits) => controls
-                ? onRunModel(() => controls.setBuiltinModelLimits(provider.id, model.id, limits))
+                ? onRunModel(
+                  () => controls.setBuiltinModelLimits(provider.id, model.id, limits),
+                )
                 : Promise.resolve(false)}
             />
           )}
         />
+      </div>
+      <div className="flex items-center justify-end gap-2 pt-3">
+        <Button
+          type="button"
+          size="sm"
+          className="rounded-[var(--radius)]"
+          disabled={!controls || busy}
+          onClick={() => void saveSettings()}
+        >
+          保存更改
+        </Button>
       </div>
     </div>
   );
@@ -1284,10 +1347,12 @@ function BuiltinProviderEditor({
 function ModelSettingsDialogFrame({
   title,
   children,
+  footer,
   size = "regular",
 }: {
   title: string;
   children: ReactNode;
+  footer?: ReactNode;
   size?: "narrow" | "regular";
 }) {
   const widthClassName = size === "narrow"
@@ -1310,6 +1375,7 @@ function ModelSettingsDialogFrame({
           {children}
         </div>
       </ScrollArea>
+      {footer ? <div className="shrink-0 px-4 py-3 sm:px-6">{footer}</div> : null}
     </DialogContent>
   );
 }
@@ -1383,12 +1449,14 @@ function TokenLimitNumberInput({
 function BuiltinModelLimitsEditor({
   model,
   disabled,
+  remoteTarget,
   testing,
   onTest,
   onSave,
 }: {
   model: ModelProviderSettingsModel;
   disabled: boolean;
+  remoteTarget: boolean;
   testing: boolean;
   onTest: () => void;
   onSave: (limits: { contextWindow?: number | null; maxTokens?: number | null }) => Promise<boolean>;
@@ -1419,6 +1487,9 @@ function BuiltinModelLimitsEditor({
     const validation = builtinModelLimitsSchema.safeParse(changedValues);
     if (!validation.success) {
       setFieldErrors(zodFieldErrors(validation.error));
+      toast.error(remoteTarget ? "SSH 主机模型设置未保存" : "本机模型设置未保存", {
+        description: "请检查标红字段后重试。",
+      });
       return;
     }
 
@@ -1428,6 +1499,7 @@ function BuiltinModelLimitsEditor({
     if (resetMaxTokens) limits.maxTokens = null;
     else if (validation.data.maxTokens !== undefined) limits.maxTokens = validation.data.maxTokens;
     if (Object.keys(limits).length === 0) {
+      toast.info("模型设置没有变化", { description: "没有需要保存的更改。" });
       setOpen(false);
       return;
     }
@@ -1449,7 +1521,18 @@ function BuiltinModelLimitsEditor({
         onTest={onTest}
         onEdit={model.defaultContextWindow !== undefined || model.defaultMaxTokens !== undefined ? () => setOpen(true) : undefined}
       />
-      <ModelSettingsDialogFrame title="编辑模型参数" size="narrow">
+      <ModelSettingsDialogFrame
+        title="编辑模型参数"
+        size="narrow"
+        footer={(
+          <div className="flex justify-end gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={() => setOpen(false)}>取消</Button>
+            <Button type="button" size="sm" disabled={disabled} onClick={() => void saveLimits()}>
+              保存更改
+            </Button>
+          </div>
+        )}
+      >
         <div className="space-y-5">
           <div className="space-y-2">
             <label htmlFor={`model-context-window-${model.id}`} className="text-sm font-medium">
@@ -1532,12 +1615,6 @@ function BuiltinModelLimitsEditor({
             </p>
           </div>
         </div>
-        <div className="flex justify-end gap-2 pt-2">
-          <Button type="button" size="sm" variant="outline" onClick={() => setOpen(false)}>取消</Button>
-          <Button type="button" size="sm" disabled={disabled} onClick={() => void saveLimits()}>
-            保存更改
-          </Button>
-        </div>
       </ModelSettingsDialogFrame>
     </Dialog>
   );
@@ -1545,6 +1622,7 @@ function BuiltinModelLimitsEditor({
 
 function CustomProviderEditor({
   busy,
+  remoteTarget,
   provider,
   apiKeySaved = false,
   apiOptions,
@@ -1559,6 +1637,7 @@ function CustomProviderEditor({
   onSave,
 }: {
   busy: boolean;
+  remoteTarget: boolean;
   provider: ModelProviderInput;
   apiKeySaved?: boolean;
   apiOptions: ModelApiOption[];
@@ -1820,7 +1899,7 @@ function CustomProviderEditor({
               type="button"
               size="icon-sm"
               variant="outline"
-              className="rounded-[var(--radius)]"
+              className="rounded-[var(--radius)] border-0"
               aria-label={fetchingModels ? "同步中" : "同步模型"}
               title={fetchingModels ? "同步中" : "同步模型"}
               disabled={busy || fetchingModels || !form.baseUrl.trim()}
@@ -1832,7 +1911,7 @@ function CustomProviderEditor({
               type="button"
               size="icon-sm"
               variant="outline"
-              className="rounded-[var(--radius)]"
+              className="rounded-[var(--radius)] border-0"
               aria-label="添加模型"
               title="添加模型"
               onClick={() => setModelDialog({ index: null, model: { ...EMPTY_MODEL } })}
@@ -1885,11 +1964,14 @@ function CustomProviderEditor({
           type="button"
           size="sm"
           className="rounded-[var(--radius)]"
-          disabled={fetchingModels}
+          disabled={busy || fetchingModels}
           onClick={async () => {
             const validation = customProviderSchema.safeParse(form);
             if (!validation.success) {
               setFieldErrors(zodFieldErrors(validation.error));
+              toast.error(remoteTarget ? "SSH 主机模型设置未保存" : "本机模型设置未保存", {
+                description: "请检查标红字段后重试。",
+              });
               return;
             }
             setFieldErrors({});
@@ -1953,14 +2035,27 @@ function CustomModelDialog({
     const validation = customModelSchema.safeParse(draft);
     if (!validation.success) {
       setFieldErrors(zodFieldErrors(validation.error));
+      toast.error("自定义模型设置未通过校验", { description: "请检查标红字段后重试。" });
       return;
     }
     onSave(validation.data);
+    toast.success("自定义模型草稿已更新", {
+      description: "点击服务商的“保存更改”后才会写入配置。",
+    });
   }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <ModelSettingsDialogFrame title={editing ? "编辑模型" : "添加模型"}>
+      <ModelSettingsDialogFrame
+        title={editing ? "编辑模型" : "添加模型"}
+        size="narrow"
+        footer={(
+          <div className="flex justify-end gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
+            <Button type="button" size="sm" onClick={save}>{editing ? "更新草稿" : "添加到草稿"}</Button>
+          </div>
+        )}
+      >
         <div className="space-y-5">
           <div className="space-y-2">
             <label htmlFor="custom-model-id" className="text-sm font-medium leading-none">模型 ID</label>
@@ -2035,10 +2130,6 @@ function CustomModelDialog({
               支持图片
             </label>
           </div>
-        </div>
-        <div className="flex justify-end gap-2 pt-2">
-          <Button type="button" size="sm" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
-          <Button type="button" size="sm" onClick={save}>{editing ? "保存更改" : "添加模型"}</Button>
         </div>
       </ModelSettingsDialogFrame>
     </Dialog>

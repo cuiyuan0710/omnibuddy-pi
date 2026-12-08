@@ -17,6 +17,10 @@ import {
 import type {
   AgentEventEnvelope,
   AgentRunRequest,
+  AgentModelOption,
+  AgentModelSelection,
+  AgentModelSettings,
+  ContextUsageInfo,
   AgentRunTerminalStatus,
   BuiltinModelLimitsPatch,
   ConversationMessage,
@@ -437,6 +441,22 @@ export class RemoteHostManager {
   ): Promise<{ runId: string; completion: Promise<AgentRunTerminalStatus> }> {
     const client = this.requireWorker(hostId);
     return client.startTurn(request, hostId, onEvent);
+  }
+
+  async listModels(hostId: string, cwd: string): Promise<AgentModelOption[]> {
+    return this.request(hostId, "model-list", { cwd });
+  }
+
+  async getModelSettings(hostId: string, cwd: string, sessionId: string): Promise<AgentModelSettings | undefined> {
+    return this.request(hostId, "model-get-session", { cwd, sessionId });
+  }
+
+  async setModelSettings(hostId: string, cwd: string, sessionId: string, settings: AgentModelSelection): Promise<void> {
+    await this.request(hostId, "model-set-session", { cwd, sessionId, settings });
+  }
+
+  async getContextUsage(hostId: string, cwd: string, sessionId: string): Promise<ContextUsageInfo | null> {
+    return this.request(hostId, "context-usage", { cwd, sessionId });
   }
 
   async abort(runId: string): Promise<void> {
@@ -992,7 +1012,7 @@ class RemoteWorkerClient {
       }
     });
     try {
-      this.write({ id, command: "prompt", cwd: request.cwd, sessionId: request.sessionId, prompt: request.prompt });
+      this.write({ id, command: "prompt", cwd: request.cwd, sessionId: request.sessionId, prompt: request.prompt, ...(request.model ? { model: request.model } : {}) });
     } catch (error) {
       clearTimeout(acceptanceTimer);
       this.prompts.delete(id);

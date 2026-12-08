@@ -20,6 +20,35 @@ export interface AgentRunRequest {
   /** Working directory on the host that owns the session. */
   cwd: string;
   prompt: string;
+  model?: AgentModelSelection;
+}
+
+export type AgentThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+export interface AgentModelSelection {
+  providerId: string;
+  modelId: string;
+  thinkingLevel: AgentThinkingLevel;
+}
+
+export interface AgentModelOption {
+  providerId: string;
+  providerName: string;
+  modelId: string;
+  name: string;
+  supportedThinkingLevels: AgentThinkingLevel[];
+}
+
+export interface AgentModelSettings {
+  providerId: string;
+  modelId: string;
+  thinkingLevel: AgentThinkingLevel;
+}
+
+export interface ContextUsageInfo {
+  tokens: number | null;
+  contextWindow: number;
+  percent: number | null;
 }
 
 /** Opaque event envelope; payload preserves the provider's full event shape. */
@@ -103,7 +132,7 @@ export interface RemoteHostInput {
 
 export interface RemoteWorkspaceSummary {
   name: string;
-  /** Absolute path inside the remote worker's /workspaces mount. */
+  /** Absolute path inside the remote worker's configured workspace root. */
   path: string;
 }
 

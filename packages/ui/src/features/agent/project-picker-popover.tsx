@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/command";
 import { PopoverContent } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { toast } from "sonner";
 
 interface ProjectPickerDialogProps {
   runtime: UiRuntime;
@@ -24,7 +25,6 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
   const [projects, setProjects] = useState<WorkspaceProject[]>([]);
   const [hostNames, setHostNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
-  const [selectingProjectId, setSelectingProjectId] = useState<string>();
   const [showKeyboardHighlight, setShowKeyboardHighlight] = useState(false);
   const [error, setError] = useState("");
 
@@ -56,15 +56,14 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
   }, [open]);
 
   async function selectProject(project: WorkspaceProject): Promise<void> {
-    setSelectingProjectId(project.id);
     setError("");
     try {
       const closePopover = await onSelectProject(project);
       if (closePopover) onOpenChange(false);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "无法打开所选项目");
-    } finally {
-      setSelectingProjectId(undefined);
+    } catch {
+      toast.error("无法连接远程项目", {
+        description: "远程服务器未连接，请检查 SSH 主机设置后重试。",
+      });
     }
   }
 
@@ -78,7 +77,7 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
       align="start"
       sideOffset={8}
       aria-label="选择项目"
-      className="corner-squircle w-[min(16rem,calc(100vw-2rem))] rounded-[var(--dialog-radius)] border-0 bg-popover p-1 text-popover-foreground shadow-2xl ring-0"
+      className="corner-squircle w-[min(16rem,calc(100vw-2rem))] rounded-[var(--dialog-radius)] border-0 bg-popover p-1.5 text-popover-foreground shadow-2xl ring-0"
     >
       <Command
         className="h-auto max-h-[min(32vh,14rem)] rounded-lg! bg-transparent p-0"
@@ -115,7 +114,6 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
                         render={
                           <CommandItem
                             value={`${project.name} ${project.path} 本机`}
-                            disabled={Boolean(selectingProjectId)}
                             showIndicator={false}
                             highlightSelected={showKeyboardHighlight}
                             className={itemClassName}
@@ -123,9 +121,7 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
                           />
                         }
                       >
-                        {selectingProjectId === project.id
-                          ? <LoaderCircle aria-hidden="true" className="size-4 shrink-0 animate-spin" />
-                          : <Folder aria-hidden="true" className="size-4 shrink-0" />}
+                        <Folder aria-hidden="true" className="size-4 shrink-0" />
                         <span className="min-w-0 flex-1 truncate">{project.name}</span>
                       </TooltipTrigger>
                       <TooltipContent side="right">{project.path}</TooltipContent>
@@ -143,7 +139,6 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
                           render={
                             <CommandItem
                               value={`${project.name} ${project.path} ${hostName ?? "远程主机"}`}
-                              disabled={Boolean(selectingProjectId)}
                               showIndicator={false}
                               highlightSelected={showKeyboardHighlight}
                               className={itemClassName}
@@ -151,9 +146,7 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
                             />
                           }
                         >
-                          {selectingProjectId === project.id
-                            ? <LoaderCircle aria-hidden="true" className="size-4 shrink-0 animate-spin" />
-                            : <Folder aria-hidden="true" className="size-4 shrink-0" />}
+                          <Folder aria-hidden="true" className="size-4 shrink-0" />
                           <span className="min-w-0 flex-1 truncate">{project.name}</span>
                           <span className="max-w-[58%] truncate text-right text-xs text-muted-foreground">{hostName ?? "远程主机"}</span>
                         </TooltipTrigger>

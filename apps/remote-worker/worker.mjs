@@ -8,18 +8,19 @@ import { format } from "node:util";
 // Keep the runtime version available without starting a Pi session.  The
 // desktop client uses this lightweight command to distinguish a preinstalled
 // worker from a container that still needs the OmniBuddy runtime.
-const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.4";
+const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.6";
 if (process.argv.includes("--version")) {
   process.stdout.write(`${JSON.stringify({
     name: "omnibuddy-remote-worker",
     version: workerVersion,
-    protocolVersion: 2,
+    protocolVersion: 3,
     node: process.versions.node,
   })}\n`);
   process.exit(0);
 }
 
 const { createAgentSession, SessionManager } = await import("@earendil-works/pi-coding-agent");
+const { getSupportedThinkingLevels } = await import("@earendil-works/pi-ai");
 const { PiModelSettings, createAgentModelRuntime } = await import("./model-settings.mjs");
 const workspaceRoot = await realpath(process.env.OMNIBUDDY_WORKSPACE_ROOT ?? "/workspaces");
 const agentDir = resolve(process.env.OMNIBUDDY_AGENT_DIR ?? "/var/lib/omnibuddy/agent");
@@ -89,6 +90,42 @@ async function createConfiguredSession(projectCwd, sessionManager, hasExistingSe
     sessionManager,
     modelRuntime: await createAgentModelRuntime(agentDir, { includeDisabled: hasExistingSession }),
   });
+}
+
+async function listModels(cwd) {
+  const projectCwd = await resolveWorkspace(cwd);
+  const runtime = await createAgentModelRuntime(agentDir);
+  const providerNames = new Map(runtime.getProviders().map((provider) => [provider.id, provider.name || provider.id]));
+  return runtime.getAvailableSnapshot().map((model) => ({
+    providerId: model.provider,
+    providerName: providerNames.get(model.provider) ?? model.provider,
+    modelId: model.id,
+    name: model.name,
+    supportedThinkingLevels: getSupportedThinkingLevels(model),
+  }));
+}
+
+async function getModelSettings(cwd, sessionId) {
+  const session = await openSession(cwd, sessionId);
+  return session.model ? {
+    providerId: session.model.provider,
+    modelId: session.model.id,
+    thinkingLevel: session.thinkingLevel,
+  } : undefined;
+}
+
+async function setModelSettings(cwd, sessionId, settings) {
+  const session = await openSession(cwd, sessionId);
+  const runtime = await createAgentModelRuntime(agentDir);
+  const model = runtime.getModel(settings?.providerId, settings?.modelId);
+  if (!model) throw new Error("所选模型不可用，请检查模型配置和登录状态。");
+  await session.setModel(model);
+  session.setThinkingLevel(settings.thinkingLevel);
+}
+
+async function getContextUsage(cwd, sessionId) {
+  const usage = (await openSession(cwd, sessionId)).getContextUsage();
+  return usage ? { tokens: usage.tokens, contextWindow: usage.contextWindow, percent: usage.percent } : null;
 }
 
 function isWithinRoot(path) {
@@ -212,6 +249,7 @@ async function startPrompt(request) {
   let session;
   try {
     session = await openSession(request.cwd, request.sessionId);
+    if (request.model) await setModelSettings(request.cwd, request.sessionId, request.model);
   } catch (error) {
     if (activeBySession.get(request.sessionId) === runId) activeBySession.delete(request.sessionId);
     throw error;
@@ -261,6 +299,10 @@ async function handleRequest(request) {
   }
 
   switch (request.command) {
+    case "model-list": return listModels(request.cwd);
+    case "model-get-session": return getModelSettings(request.cwd, request.sessionId);
+    case "model-set-session": return setModelSettings(request.cwd, request.sessionId, request.settings);
+    case "context-usage": return getContextUsage(request.cwd, request.sessionId);
     case "workspace-root":
       return workspaceRoot;
     case "list-workspaces":

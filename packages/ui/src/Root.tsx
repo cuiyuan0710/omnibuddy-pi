@@ -153,7 +153,9 @@ export function Root({ runtime }: RootProps) {
               />
               <SidebarInset className="min-w-0 overflow-hidden rounded-tl-none border-t border-sidebar-header-border">
                 <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
-                  <div className="mx-auto w-full max-w-4xl">
+                  <div className={activeSection === "agent"
+                    ? "mx-auto flex min-h-full w-full max-w-4xl flex-col"
+                    : "mx-auto w-full max-w-4xl"}>
                     {activeSection === "agent" && (
                       <AgentWorkspacePanel
                         runtime={runtime}
@@ -162,7 +164,7 @@ export function Root({ runtime }: RootProps) {
                         projectId={selectedProject?.hostId ? undefined : selectedProject?.id}
                         selectedConversation={selectedConversation}
                         selectedHostId={selectedRemote?.hostId ?? selectedConversation?.hostId}
-                        selectedCwd={selectedRemote?.cwd ?? (selectedConversation?.hostId ? selectedConversation.cwd : undefined)}
+                        selectedCwd={selectedRemote?.cwd ?? selectedProject?.path ?? selectedConversation?.cwd}
                         onSelectProject={selectProject}
                         onChooseRemoteHost={runtime.remoteHosts ? openSshHostSettings : undefined}
                         onConversationCreated={(conversation) => {
