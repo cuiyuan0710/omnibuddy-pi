@@ -3,16 +3,12 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, posix as posixPath } from "node:path";
 
 import type { RemoteWorkspaceSummary, WorkspaceProject } from "@omnibuddy/contracts";
-import { removePiSessionsForCwd } from "@omnibuddy/agent-pi";
 
 /** Desktop-owned directory bookmarks used to organize local workspaces. */
 export class ProjectDirectories {
   private queued: Promise<unknown> = Promise.resolve();
 
-  public constructor(
-    private readonly filePath: string,
-    private readonly piAgentDir: string,
-  ) {}
+  public constructor(private readonly filePath: string) {}
 
   public list(): Promise<WorkspaceProject[]> {
     return this.run(() => this.read());
@@ -57,11 +53,7 @@ export class ProjectDirectories {
   public remove(projectId: string): Promise<void> {
     return this.run(async () => {
       const projects = await this.read();
-      const project = projects.find((candidate) => candidate.id === projectId);
       await this.write(projects.filter((project) => project.id !== projectId));
-      if (project && !project.hostId) {
-        await removePiSessionsForCwd({ cwd: project.path, agentDir: this.piAgentDir });
-      }
     });
   }
 

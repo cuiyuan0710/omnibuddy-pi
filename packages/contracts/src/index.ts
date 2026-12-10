@@ -26,6 +26,7 @@ export type ThemePreference = "system" | "light" | "dark";
 export interface UiPreferences {
   theme: ThemePreference;
   sidebarExpanded: boolean;
+  pinnedConversations: Record<string, string[]>;
 }
 
 export type UiPreferencesPatch = Partial<UiPreferences>;
@@ -33,7 +34,18 @@ export type UiPreferencesPatch = Partial<UiPreferences>;
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   theme: "system",
   sidebarExpanded: true,
+  pinnedConversations: {},
 };
+
+function normalizePinnedConversations(value: unknown): Record<string, string[]> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([groupId, ids]) => {
+      if (!groupId || !Array.isArray(ids)) return [];
+      return [[groupId, [...new Set(ids.filter((id): id is string => typeof id === "string" && id.length > 0))]]];
+    }),
+  );
+}
 
 /** Normalize persisted values so old, partial, or malformed settings have safe defaults. */
 export function normalizeUiPreferences(value: unknown): UiPreferences {
@@ -50,6 +62,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
       typeof record.sidebarExpanded === "boolean"
         ? record.sidebarExpanded
         : DEFAULT_UI_PREFERENCES.sidebarExpanded,
+    pinnedConversations: normalizePinnedConversations(record.pinnedConversations),
   };
 }
 
@@ -71,6 +84,8 @@ export function parseUiPreferencesPatch(value: unknown): UiPreferencesPatch {
         throw new Error("Invalid sidebar preference.");
       }
       patch.sidebarExpanded = record.sidebarExpanded;
+    } else if (key === "pinnedConversations") {
+      patch.pinnedConversations = normalizePinnedConversations(record.pinnedConversations);
     } else {
       throw new Error(`Unknown UI preference: ${key}`);
     }
@@ -116,6 +131,7 @@ export interface ConversationMessage {
 export interface ConversationControls {
   list(projectId?: string, hostId?: string, cwd?: string): Promise<ConversationSummary[]>;
   create(projectId?: string, hostId?: string, cwd?: string): Promise<ConversationSummary>;
+  remove(sessionId: string, cwd: string, hostId?: string): Promise<void>;
   history(sessionId: string, cwd: string, hostId?: string): Promise<ConversationMessage[]>;
   listModels(cwd?: string, hostId?: string): Promise<AgentModelOption[]>;
   getModelSettings(sessionId: string, cwd: string, hostId?: string): Promise<AgentModelSettings | undefined>;

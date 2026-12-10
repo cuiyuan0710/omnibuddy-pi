@@ -434,6 +434,10 @@ export class RemoteHostManager {
     return this.request(hostId, "create-session", { cwd });
   }
 
+  async removeSession(hostId: string, cwd: string, sessionId: string): Promise<void> {
+    await this.request(hostId, "delete-session", { cwd, sessionId });
+  }
+
   async startTurn(
     hostId: string,
     request: AgentRunRequest,

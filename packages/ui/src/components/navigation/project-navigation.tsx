@@ -1,10 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import { Ellipsis, Folder, FolderOpen, SquarePen, Trash2 } from "lucide-react";
+import { Copy, Ellipsis, Folder, FolderOpen, SquarePen, Trash2 } from "lucide-react";
 import type { ConversationSummary, RemoteWorkspaceSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
 import { toast } from "sonner";
 
 import { AddProjectMenu } from "./add-project-menu";
+import { ConversationNavigationItem, orderPinnedConversations } from "./conversation-navigation-item";
 import { NavigationEmptyRow } from "./navigation-empty-row";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   SidebarGroup,
   SidebarGroupContent,
@@ -17,15 +28,17 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { userFacingError } from "@/lib/user-facing-error";
+import { useShellStore } from "@/stores/shell-store";
 
 interface ProjectNavigationProps {
   runtime: UiRuntime;
-  selectedConversationId?: string;
+  selectedConversation?: ConversationSummary;
   refreshToken: number;
   projectRefreshToken: number;
   onSelectProject: (project: WorkspaceProject | undefined) => void;
@@ -33,13 +46,16 @@ interface ProjectNavigationProps {
   onRemoveProject: (project: WorkspaceProject) => void;
   onOpenSshSettings: () => void;
   onSelectConversation: (conversation: ConversationSummary, project: WorkspaceProject) => void;
+  onConversationDeleted: (conversation: ConversationSummary, project: WorkspaceProject) => void;
   onCreateConversation: (project: WorkspaceProject) => void;
 }
+
+const EMPTY_PINNED_IDS: string[] = [];
 
 /** Project rows toggle their conversation list; choosing a project remains a composer action. */
 export function ProjectNavigation({
   runtime,
-  selectedConversationId,
+  selectedConversation,
   refreshToken,
   projectRefreshToken,
   onSelectProject,
@@ -47,6 +63,7 @@ export function ProjectNavigation({
   onRemoveProject,
   onOpenSshSettings,
   onSelectConversation,
+  onConversationDeleted,
   onCreateConversation,
 }: ProjectNavigationProps) {
   const [projects, setProjects] = useState<WorkspaceProject[]>([]);
@@ -55,6 +72,14 @@ export function ProjectNavigation({
   const [conversationLoadStateByProject, setConversationLoadStateByProject] = useState<Record<string, "loading" | "connecting" | "loaded" | "error" | "unavailable">>({});
   const [remoteHostNames, setRemoteHostNames] = useState<Record<string, string>>({});
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(new Set());
+  const [openProjectMenuId, setOpenProjectMenuId] = useState<string | null>(null);
+  const [projectRemoval, setProjectRemoval] = useState<{
+    project: WorkspaceProject;
+    conversations: ConversationSummary[];
+  } | null>(null);
+  const [removingProject, setRemovingProject] = useState(false);
+  const pinnedConversations = useShellStore((state) => state.pinnedConversations);
+  const setPinnedConversations = useShellStore((state) => state.setPinnedConversations);
   const [error, setError] = useState("");
   const initializedExpansion = useRef(false);
   const remoteProjectConnections = useRef(new Map<string, Promise<boolean>>());
@@ -194,9 +219,74 @@ export function ProjectNavigation({
     onSelectConversation(conversation, project);
   }
 
-  async function removeRemoteProject(project: WorkspaceProject): Promise<void> {
-    if (!runtime.projects || !project.hostId) return;
+  async function prepareProjectRemoval(project: WorkspaceProject): Promise<void> {
+    if (!runtime.projects || !runtime.conversations) return;
     try {
+      if (project.hostId && !(await connectRemoteProject(project))) {
+        toast.error("无法读取远程项目会话", { description: "请连接并就绪远程主机后重试。" });
+        return;
+      }
+      const conversations = project.hostId
+        ? await runtime.conversations.list(undefined, project.hostId, project.path)
+        : await runtime.conversations.list(project.id);
+      setProjectRemoval({ project, conversations });
+    } catch (reason) {
+      toast.error("无法读取项目会话", { description: userFacingError(reason, "请重试。") });
+    }
+  }
+
+  async function removeProjectAndConversations(): Promise<void> {
+    if (!runtime.projects || !runtime.conversations || !projectRemoval) return;
+    const { project, conversations: confirmedConversations } = projectRemoval;
+    setRemovingProject(true);
+    try {
+      const currentConversations = project.hostId
+        ? await runtime.conversations.list(undefined, project.hostId, project.path)
+        : await runtime.conversations.list(project.id);
+      const sameConversations = currentConversations.length === confirmedConversations.length
+        && currentConversations.every((conversation) => confirmedConversations.some((confirmed) =>
+          confirmed.id === conversation.id
+          && confirmed.cwd === conversation.cwd
+          && confirmed.hostId === conversation.hostId));
+      if (!sameConversations) {
+        setProjectRemoval({ project, conversations: currentConversations });
+        toast.info("项目会话列表已变化，请核对数量后再次确认。");
+        return;
+      }
+
+      const deleted: ConversationSummary[] = [];
+      const failures: unknown[] = [];
+      for (const conversation of currentConversations) {
+        try {
+          await runtime.conversations.remove(conversation.id, conversation.cwd, project.hostId);
+          deleted.push(conversation);
+        } catch (reason) {
+          failures.push(reason);
+        }
+      }
+
+      if (deleted.length > 0) {
+        const deletedIds = new Set(deleted.map((conversation) => conversation.id));
+        setConversationsByProject((current) => ({
+          ...current,
+          [project.id]: (current[project.id] ?? []).filter((conversation) => !deletedIds.has(conversation.id)),
+        }));
+        setPinnedConversations(
+          project.id,
+          (pinnedConversations[project.id] ?? []).filter((id) => !deletedIds.has(id)),
+        );
+        for (const conversation of deleted) onConversationDeleted(conversation, project);
+      }
+
+      if (failures.length > 0) {
+        const failureDescription = userFacingError(failures[0], "请重试。");
+        toast.error("部分会话删除失败", {
+          description: `${deleted.length} 个已删除，${failures.length} 个未删除。项目仍保留在列表中。${failureDescription}`,
+        });
+        setProjectRemoval(null);
+        return;
+      }
+
       await runtime.projects.remove(project.id);
       setProjects((current) => current.filter((item) => item.id !== project.id));
       setConversationsByProject((current) => {
@@ -210,8 +300,21 @@ export function ProjectNavigation({
         return next;
       });
       onRemoveProject(project);
-    } catch {
-      setError("无法从项目列表移除远程项目");
+      setProjectRemoval(null);
+      toast.success(`已移除项目并删除 ${deleted.length} 个会话`);
+    } catch (reason) {
+      toast.error("无法移除项目", { description: userFacingError(reason, "请重试。") });
+    } finally {
+      setRemovingProject(false);
+    }
+  }
+
+  async function copyProjectPath(project: WorkspaceProject): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(project.path);
+      toast.success("已复制项目路径");
+    } catch (reason) {
+      toast.error("无法复制项目路径", { description: userFacingError(reason, "请重试。") });
     }
   }
 
@@ -239,7 +342,7 @@ export function ProjectNavigation({
 
   return (
     <SidebarGroup className="group-data-[collapsible=icon]:px-1">
-      <SidebarGroupLabel className="peer/project-label w-full pr-8 text-[13px] font-normal text-sidebar-foreground">项目</SidebarGroupLabel>
+      <SidebarGroupLabel className="peer/project-label w-full pr-8 text-sm font-normal text-sidebar-foreground">项目</SidebarGroupLabel>
       <AddProjectMenu
         runtime={runtime}
         onAddLocalProject={addProject}
@@ -252,7 +355,10 @@ export function ProjectNavigation({
           <SidebarMenu className="gap-0.5">
             {projects.map((project) => {
               const expanded = expandedProjectIds.has(project.id);
+              const projectMenuOpen = openProjectMenuId === project.id;
               const projectConversations = conversationsByProject[project.id] ?? [];
+              const pinnedIds = pinnedConversations[project.id] ?? EMPTY_PINNED_IDS;
+              const orderedProjectConversations = orderPinnedConversations(projectConversations, pinnedIds);
               const conversationLoadState = conversationLoadStateByProject[project.id] ?? "loading";
               return (
                 <SidebarMenuItem key={project.id}>
@@ -264,7 +370,7 @@ export function ProjectNavigation({
                         render={
                           <SidebarMenuButton
                             type="button"
-                            className="min-w-0 justify-start pr-14 group-hover/project-row:bg-sidebar-accent"
+                            className={`min-w-0 justify-start pr-14 group-hover/project-row:bg-sidebar-accent ${projectMenuOpen ? "bg-sidebar-accent text-sidebar-accent-foreground" : ""}`}
                             aria-label={`${expanded ? "收起" : "展开"}${project.name}${project.hostId ? "（远程）" : ""}`}
                             aria-expanded={expanded}
                             onClick={() => handleProjectClick(project)}
@@ -292,28 +398,30 @@ export function ProjectNavigation({
                       </HoverCardContent>
                     </HoverCard>
                     <div className="absolute top-1/2 right-1 flex -translate-y-1/2 items-center gap-0.5">
-                      {project.hostId ? (
-                        <DropdownMenu>
-                          <Tooltip>
-                            <TooltipTrigger render={<DropdownMenuTrigger render={<button type="button" aria-label={`${project.name} 更多操作`} className="flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-sidebar-ring group-hover/project-row:opacity-100 group-has-[:focus-visible]/project-row:opacity-100" />} />}>
-                              <Ellipsis aria-hidden="true" className="size-3" />
-                            </TooltipTrigger>
-                            <TooltipContent side="top">更多操作</TooltipContent>
-                          </Tooltip>
-                          <DropdownMenuContent align="end" animated={false} className="min-w-40">
-                            <DropdownMenuItem onClick={() => void removeRemoteProject(project)}>
-                              <Trash2 aria-hidden="true" />从项目列表移除
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      ) : (
+                      <DropdownMenu
+                        open={projectMenuOpen}
+                        onOpenChange={(open) =>
+                          setOpenProjectMenuId((current) =>
+                            open ? project.id : current === project.id ? null : current,
+                          )
+                        }
+                      >
                         <Tooltip>
-                          <TooltipTrigger render={<button type="button" aria-label={`${project.name} 更多操作`} className="flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-sidebar-ring group-hover/project-row:opacity-100 group-has-[:focus-visible]/project-row:opacity-100" />}>
+                          <TooltipTrigger render={<DropdownMenuTrigger render={<button type="button" aria-label={`${project.name} 更多操作`} className="flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-sidebar-ring group-hover/project-row:opacity-100 group-has-[:focus-visible]/project-row:opacity-100" />} />}>
                             <Ellipsis aria-hidden="true" className="size-3" />
                           </TooltipTrigger>
                           <TooltipContent side="top">更多操作</TooltipContent>
                         </Tooltip>
-                      )}
+                        <DropdownMenuContent align="end" animated={false} className="min-w-40">
+                          <DropdownMenuItem onClick={() => void copyProjectPath(project)}>
+                            <Copy aria-hidden="true" />复制项目路径
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator className="mx-1" />
+                          <DropdownMenuItem variant="destructive" onClick={() => void prepareProjectRemoval(project)}>
+                            <Trash2 aria-hidden="true" />移除项目
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                       <Tooltip>
                         <TooltipTrigger render={<button
                           type="button"
@@ -329,18 +437,26 @@ export function ProjectNavigation({
                   </div>
                   {expanded && projectConversations.length > 0 ? (
                     <SidebarMenu className="mt-0.5 gap-0.5">
-                      {projectConversations.map((conversation) => (
-                        <SidebarMenuItem key={conversation.id}>
-                          <SidebarMenuButton
-                            type="button"
-                            className="pl-8"
-                            isActive={conversation.id === selectedConversationId}
-                            title={conversation.cwd}
-                            onClick={() => void openProjectConversation(project, conversation)}
-                          >
-                            <span>{conversation.title}</span>
-                          </SidebarMenuButton>
-                        </SidebarMenuItem>
+                      {orderedProjectConversations.map((conversation) => (
+                        <ConversationNavigationItem
+                          key={conversation.id}
+                          runtime={runtime}
+                          conversation={conversation}
+                          groupId={project.id}
+                          isPinned={pinnedIds.includes(conversation.id)}
+                          isActive={conversation.id === selectedConversation?.id
+                            && conversation.cwd === selectedConversation.cwd
+                            && conversation.hostId === selectedConversation.hostId}
+                          className="pl-8"
+                          onSelect={() => void openProjectConversation(project, conversation)}
+                          onDeleted={() => {
+                            setConversationsByProject((current) => ({
+                              ...current,
+                              [project.id]: (current[project.id] ?? []).filter((item) => item.id !== conversation.id),
+                            }));
+                            onConversationDeleted(conversation, project);
+                          }}
+                        />
                       ))}
                     </SidebarMenu>
                   ) : null}
@@ -383,6 +499,30 @@ export function ProjectNavigation({
         )}
         {error && projects.length > 0 ? <NavigationEmptyRow>{error}</NavigationEmptyRow> : null}
       </SidebarGroupContent>
+      <AlertDialog
+        open={Boolean(projectRemoval)}
+        onOpenChange={(open) => { if (!open && !removingProject) setProjectRemoval(null); }}
+      >
+        <AlertDialogContent
+          size="sm"
+          overlayClassName="bg-black/10 supports-backdrop-filter:backdrop-blur-none"
+          className="corner-squircle [&_button]:rounded-[var(--radius)] flex max-h-[min(74vh,44rem)] w-[min(440px,calc(100vw_-_2rem))] max-w-none flex-col gap-0 overflow-hidden rounded-[var(--dialog-radius)] bg-popover p-0 text-popover-foreground shadow-2xl ring-0 sm:max-w-none"
+        >
+          <AlertDialogHeader className="grid gap-2 px-5 pt-5 pb-0 text-left place-items-start">
+            <AlertDialogTitle className="text-sm font-semibold">移除项目？</AlertDialogTitle>
+            <AlertDialogDescription>
+              将删除“{projectRemoval?.project.name}”下的 {projectRemoval?.conversations.length ?? 0} 个会话及其历史记录，并从项目列表移除。项目文件夹会保留，此操作无法撤销。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="mx-0 mb-0 flex-row justify-end gap-2 rounded-b-[var(--dialog-radius)] border-0 bg-transparent p-5 pt-4">
+            <AlertDialogCancel size="sm" disabled={removingProject}>取消</AlertDialogCancel>
+            <AlertDialogAction size="sm" variant="destructive" disabled={removingProject} onClick={() => void removeProjectAndConversations()}>
+              <Trash2 aria-hidden="true" />
+              移除项目
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </SidebarGroup>
   );
 }

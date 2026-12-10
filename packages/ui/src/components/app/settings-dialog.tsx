@@ -20,6 +20,7 @@ interface SettingsDialogProps {
   onOpenChange: (open: boolean) => void;
   section: SettingsSection;
   onSectionChange: (section: SettingsSection) => void;
+  onModelsChanged: () => void;
 }
 
 /** 设置窗口按分组组织分类；颜色沿用应用主题语义 token。 */
@@ -29,6 +30,7 @@ export function SettingsDialog({
   onOpenChange,
   section,
   onSectionChange,
+  onModelsChanged,
 }: SettingsDialogProps) {
   const [modelTargetKey, setModelTargetKey] = useState("local");
 
@@ -104,6 +106,7 @@ export function SettingsDialog({
               runtime={runtime}
               targetKey={modelTargetKey}
               onTargetChange={setModelTargetKey}
+              onModelsChanged={onModelsChanged}
             />
           ) : (
             <RemoteHostSettingsPanel

@@ -13,7 +13,7 @@ import type {
   ContextUsageInfo,
 } from "@omnibuddy/contracts";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
-import { getPiSessionDirectory, listPiSessions, normalizeSessionCwd, type PiAgentHostOptions } from "./index.js";
+import { getPiSessionDirectory, listPiSessions, normalizeSessionCwd, removePiSession, type PiAgentHostOptions } from "./index.js";
 import { createAgentModelRuntime } from "../model-settings.mjs";
 
 export type PiAgentOptionsResolver = (sessionId: string, cwd: string) => PiAgentHostOptions | Promise<PiAgentHostOptions>;
@@ -23,13 +23,20 @@ interface CachedPiSession {
   session: AgentSession;
 }
 
+interface PendingPiSession {
+  cwd: string;
+  promise: Promise<AgentSession>;
+}
+
 /** Runs Pi SDK turns in the Node host while keeping sessions on disk between turns. */
 export class PiAgentRunner implements AgentRunner {
   private readonly sessions = new Map<string, CachedPiSession>();
+  private readonly pendingSessions = new Map<string, PendingPiSession>();
   private readonly activeBySession = new Map<string, string>();
   private readonly sessionsByRun = new Map<string, AgentSession>();
   private readonly abortRequested = new Set<string>();
   private readonly staleSessions = new Set<string>();
+  private readonly deletingSessions = new Set<string>();
 
   constructor(private readonly resolveOptions: PiAgentOptionsResolver) {}
 
@@ -71,6 +78,9 @@ export class PiAgentRunner implements AgentRunner {
     request: AgentRunRequest,
     onEvent: (event: AgentEventEnvelope) => void,
   ): Promise<AgentRunHandle> {
+    if (this.deletingSessions.has(request.sessionId)) {
+      throw new Error(`Session ${request.sessionId} is being deleted.`);
+    }
     if (this.activeBySession.has(request.sessionId)) {
       throw new Error(`Session ${request.sessionId} already has an active turn.`);
     }
@@ -123,6 +133,28 @@ export class PiAgentRunner implements AgentRunner {
     await session.abort();
   }
 
+  async removeSession(sessionId: string, cwd: string): Promise<void> {
+    if (this.activeBySession.has(sessionId)) throw new Error("正在运行的对话不能删除。");
+    if (this.deletingSessions.has(sessionId)) throw new Error("对话正在删除。");
+    this.deletingSessions.add(sessionId);
+    try {
+      const pending = this.pendingSessions.get(sessionId);
+      if (pending) await pending.promise.catch(() => undefined);
+      if (this.activeBySession.has(sessionId)) throw new Error("正在运行的对话不能删除。");
+
+      const cached = this.sessions.get(sessionId);
+      if (cached && cached.cwd !== normalizeSessionCwd(cwd)) {
+        throw new Error(`Pi session ${sessionId} is already bound to a different working directory.`);
+      }
+      const options = await this.resolveOptions(sessionId, cwd);
+      cached?.session.dispose();
+      this.sessions.delete(sessionId);
+      await removePiSession(options, sessionId);
+    } finally {
+      this.deletingSessions.delete(sessionId);
+    }
+  }
+
   /** Dispose SDK resources when the owning Desktop or Worker host shuts down. */
   dispose(): void {
     for (const { session } of this.sessions.values()) session.dispose();
@@ -145,14 +177,37 @@ export class PiAgentRunner implements AgentRunner {
   }
 
   private async getSession(sessionId: string, cwd: string): Promise<AgentSession> {
+    if (this.deletingSessions.has(sessionId)) throw new Error("对话正在删除。");
+    const normalizedCwd = normalizeSessionCwd(cwd);
     const cached = this.sessions.get(sessionId);
     if (cached) {
-      if (cached.cwd !== normalizeSessionCwd(cwd)) {
+      if (cached.cwd !== normalizedCwd) {
         throw new Error(`Pi session ${sessionId} is already bound to a different working directory.`);
       }
       return cached.session;
     }
 
+    const pending = this.pendingSessions.get(sessionId);
+    if (pending) {
+      if (pending.cwd !== normalizedCwd) {
+        throw new Error(`Pi session ${sessionId} is already bound to a different working directory.`);
+      }
+      return pending.promise;
+    }
+
+    const promise = this.initializeSession(sessionId, cwd);
+    const initialization = { cwd: normalizedCwd, promise };
+    this.pendingSessions.set(sessionId, initialization);
+    try {
+      return await promise;
+    } finally {
+      if (this.pendingSessions.get(sessionId) === initialization) {
+        this.pendingSessions.delete(sessionId);
+      }
+    }
+  }
+
+  private async initializeSession(sessionId: string, cwd: string): Promise<AgentSession> {
     const options = await this.resolveOptions(sessionId, cwd);
     const normalizedCwd = normalizeSessionCwd(options.cwd);
     if (normalizedCwd !== normalizeSessionCwd(cwd)) {

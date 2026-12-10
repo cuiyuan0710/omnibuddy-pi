@@ -4,6 +4,7 @@ import {
   normalizeUiPreferences,
   type ThemePreference,
   type UiPreferencesControls,
+  type UiPreferencesPatch,
 } from "@omnibuddy/contracts";
 
 export type Theme = "light" | "dark";
@@ -12,14 +13,16 @@ export type { ThemePreference } from "@omnibuddy/contracts";
 interface ShellState {
   theme: ThemePreference;
   sidebarExpanded: boolean;
+  pinnedConversations: Record<string, string[]>;
   setTheme: (theme: ThemePreference) => void;
   setSidebarExpanded: (expanded: boolean) => void;
+  setPinnedConversations: (groupId: string, conversationIds: string[]) => void;
 }
 
 let preferencesControls: UiPreferencesControls | undefined;
 let pendingSave = Promise.resolve();
 
-function persist(patch: { theme?: ThemePreference; sidebarExpanded?: boolean }): void {
+function persist(patch: UiPreferencesPatch): void {
   if (!preferencesControls) return;
   const controls = preferencesControls;
   pendingSave = pendingSave
@@ -53,5 +56,13 @@ export const useShellStore = create<ShellState>((set) => ({
   setSidebarExpanded: (sidebarExpanded) => {
     set({ sidebarExpanded });
     persist({ sidebarExpanded });
+  },
+  setPinnedConversations: (groupId, conversationIds) => {
+    const pinnedConversations = {
+      ...useShellStore.getState().pinnedConversations,
+      [groupId]: conversationIds,
+    };
+    set({ pinnedConversations });
+    persist({ pinnedConversations });
   },
 }));

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, realpath } from "node:fs/promises";
+import { mkdir, readdir, realpath, unlink } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { format } from "node:util";
@@ -8,7 +8,7 @@ import { format } from "node:util";
 // Keep the runtime version available without starting a Pi session.  The
 // desktop client uses this lightweight command to distinguish a preinstalled
 // worker from a container that still needs the OmniBuddy runtime.
-const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.6";
+const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.8";
 if (process.argv.includes("--version")) {
   process.stdout.write(`${JSON.stringify({
     name: "omnibuddy-remote-worker",
@@ -32,9 +32,11 @@ for (const method of ["log", "info", "debug", "warn", "error"]) {
 }
 
 const sessions = new Map();
+const pendingSessions = new Map();
 const activeRuns = new Map();
 const activeBySession = new Map();
 const staleSessions = new Set();
+const deletingSessions = new Set();
 let sequence = 0;
 const modelSettings = new PiModelSettings(agentDir, () => {
   for (const [sessionId, { session }] of sessions) {
@@ -175,17 +177,31 @@ function toSummary(info) {
   };
 }
 
+async function listSessionInfos(projectCwd) {
+  const sessionInfos = await SessionManager.list(projectCwd, sessionDirectory(projectCwd));
+  const sessionsById = new Map();
+  for (const session of sessionInfos) {
+    const existing = sessionsById.get(session.id);
+    if (!existing
+      || session.messageCount > existing.messageCount
+      || (session.messageCount === existing.messageCount
+        && session.modified.getTime() > existing.modified.getTime())) {
+      sessionsById.set(session.id, session);
+    }
+  }
+  return [...sessionsById.values()].sort((left, right) => right.modified.getTime() - left.modified.getTime());
+}
+
 async function listSessions(cwd) {
   const projectCwd = await resolveWorkspace(cwd);
-  const sessionInfos = await SessionManager.list(projectCwd, sessionDirectory(projectCwd));
-  return sessionInfos.map(toSummary);
+  return (await listSessionInfos(projectCwd)).map(toSummary);
 }
 
 async function sessionHistory(cwd, sessionId) {
   if (typeof sessionId !== "string" || !sessionId) throw new Error("A session ID is required.");
   const projectCwd = await resolveWorkspace(cwd);
   const directory = sessionDirectory(projectCwd);
-  const info = (await SessionManager.list(projectCwd, directory)).find((item) => item.id === sessionId);
+  const info = (await listSessionInfos(projectCwd)).find((item) => item.id === sessionId);
   if (!info) return [];
   const manager = SessionManager.open(info.path, directory, projectCwd);
   return manager.getBranch().flatMap((entry) => {
@@ -201,6 +217,27 @@ async function sessionHistory(cwd, sessionId) {
     if (!text) return [];
     return [{ id: entry.id, role, text }];
   });
+}
+
+async function deleteSession(cwd, sessionId) {
+  if (typeof sessionId !== "string" || !sessionId) throw new Error("A session ID is required.");
+  if (activeBySession.has(sessionId)) throw new Error("A running session cannot be deleted.");
+  if (deletingSessions.has(sessionId)) throw new Error("The session is already being deleted.");
+  deletingSessions.add(sessionId);
+  try {
+    const projectCwd = await resolveWorkspace(cwd);
+    const pending = pendingSessions.get(sessionId);
+    if (pending) await pending.promise.catch(() => undefined);
+    const cached = sessions.get(sessionId);
+    if (cached && cached.cwd !== projectCwd) throw new Error("Session does not belong to this project.");
+    if (activeBySession.has(sessionId)) throw new Error("A running session cannot be deleted.");
+    const infos = await SessionManager.list(projectCwd, sessionDirectory(projectCwd));
+    cached?.session.dispose();
+    sessions.delete(sessionId);
+    await Promise.all(infos.filter((info) => info.id === sessionId).map((info) => unlink(info.path)));
+  } finally {
+    deletingSessions.delete(sessionId);
+  }
 }
 
 async function createSession(cwd) {
@@ -223,15 +260,37 @@ async function createSession(cwd) {
 
 async function openSession(cwd, sessionId) {
   if (typeof sessionId !== "string" || !sessionId) throw new Error("A session ID is required.");
-  const projectCwd = await resolveWorkspace(cwd);
-  const cached = sessions.get(sessionId);
-  if (cached) {
-    if (cached.cwd !== projectCwd) throw new Error("Session does not belong to this project.");
-    return cached.session;
+  if (deletingSessions.has(sessionId)) throw new Error("The session is being deleted.");
+
+  const pending = pendingSessions.get(sessionId);
+  if (pending) {
+    const projectCwd = await resolveWorkspace(cwd);
+    const session = await pending.promise;
+    if (sessions.get(sessionId)?.cwd !== projectCwd) throw new Error("Session does not belong to this project.");
+    return session;
   }
 
+  const promise = (async () => {
+    const projectCwd = await resolveWorkspace(cwd);
+    const cached = sessions.get(sessionId);
+    if (cached) {
+      if (cached.cwd !== projectCwd) throw new Error("Session does not belong to this project.");
+      return cached.session;
+    }
+    return initializeSession(projectCwd, sessionId);
+  })();
+  const initialization = { promise };
+  pendingSessions.set(sessionId, initialization);
+  try {
+    return await promise;
+  } finally {
+    if (pendingSessions.get(sessionId) === initialization) pendingSessions.delete(sessionId);
+  }
+}
+
+async function initializeSession(projectCwd, sessionId) {
   const directory = sessionDirectory(projectCwd);
-  const info = (await SessionManager.list(projectCwd, directory)).find((item) => item.id === sessionId);
+  const info = (await listSessionInfos(projectCwd)).find((item) => item.id === sessionId);
   const sessionManager = info
     ? SessionManager.open(info.path, directory, projectCwd)
     : SessionManager.create(projectCwd, directory, { id: sessionId });
@@ -243,6 +302,7 @@ async function openSession(cwd, sessionId) {
 async function startPrompt(request) {
   const prompt = request.prompt;
   if (typeof prompt !== "string" || prompt.trim() === "") throw new Error("Prompt cannot be empty.");
+  if (deletingSessions.has(request.sessionId)) throw new Error("The session is being deleted.");
   if (activeBySession.has(request.sessionId)) throw new Error("This session already has a running turn.");
   const runId = randomUUID();
   activeBySession.set(request.sessionId, runId);
@@ -340,6 +400,8 @@ async function handleRequest(request) {
       return listSessions(request.cwd);
     case "session-history":
       return sessionHistory(request.cwd, request.sessionId);
+    case "delete-session":
+      return deleteSession(request.cwd, request.sessionId);
     case "prompt":
       return startPrompt(request);
     case "abort": {

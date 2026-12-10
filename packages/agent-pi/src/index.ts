@@ -62,13 +62,13 @@ export async function createPiSession(options: PiAgentHostOptions): Promise<Crea
 }
 
 /** Create a persisted blank Pi session without resolving models or credentials. */
-export async function createPiSessionRecord(options: PiAgentHostOptions): Promise<PiSessionRecord> {
+export async function createPiSessionRecord(options: PiAgentHostOptions, sessionId?: string): Promise<PiSessionRecord> {
   const sessionDir = getPiSessionDirectory(options);
   await Promise.all([
     mkdir(options.agentDir, { recursive: true }),
     mkdir(sessionDir, { recursive: true }),
   ]);
-  const manager = SessionManager.create(options.cwd, sessionDir);
+  const manager = SessionManager.create(options.cwd, sessionDir, sessionId ? { id: sessionId } : undefined);
   manager.appendSessionInfo("新对话");
   // Pi delays creating the JSONL file until a user or assistant message exists.
   // Return its reserved ID now; PiAgentRunner will open/create that same ID on the first turn.
@@ -84,8 +84,25 @@ export async function createPiSessionRecord(options: PiAgentHostOptions): Promis
 }
 
 /** List the persisted sessions for a single working directory. */
-export function listPiSessions(options: PiAgentHostOptions): Promise<SessionInfo[]> {
-  return SessionManager.list(options.cwd, getPiSessionDirectory(options));
+export async function listPiSessions(options: PiAgentHostOptions): Promise<SessionInfo[]> {
+  const sessions = await SessionManager.list(options.cwd, getPiSessionDirectory(options));
+  const sessionsById = new Map<string, SessionInfo>();
+  for (const session of sessions) {
+    const existing = sessionsById.get(session.id);
+    if (!existing
+      || session.messageCount > existing.messageCount
+      || (session.messageCount === existing.messageCount
+        && session.modified.getTime() > existing.modified.getTime())) {
+      sessionsById.set(session.id, session);
+    }
+  }
+  return [...sessionsById.values()].sort((left, right) => right.modified.getTime() - left.modified.getTime());
+}
+
+/** Remove one saved Pi session without touching other sessions in the cwd. */
+export async function removePiSession(options: PiAgentHostOptions, sessionId: string): Promise<void> {
+  const sessions = await SessionManager.list(options.cwd, getPiSessionDirectory(options));
+  await Promise.all(sessions.filter((session) => session.id === sessionId).map((session) => unlink(session.path)));
 }
 
 /** Read the visible user and assistant messages from one persisted Pi session. */

@@ -24,6 +24,7 @@ export const PROJECT_RENAME_CHANNEL = "omnibuddy:projects:rename";
 export const PROJECT_REMOVE_CHANNEL = "omnibuddy:projects:remove";
 export const CONVERSATION_LIST_CHANNEL = "omnibuddy:conversations:list";
 export const CONVERSATION_CREATE_CHANNEL = "omnibuddy:conversations:create";
+export const CONVERSATION_REMOVE_CHANNEL = "omnibuddy:conversations:remove";
 export const CONVERSATION_HISTORY_CHANNEL = "omnibuddy:conversations:history";
 export const CONVERSATION_START_CHANNEL = "omnibuddy:conversations:start-turn";
 export const CONVERSATION_ABORT_CHANNEL = "omnibuddy:conversations:abort";

@@ -23,7 +23,33 @@ export interface AgentRunRequest {
   model?: AgentModelSelection;
 }
 
-export type AgentThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export const AGENT_THINKING_LEVEL_LABELS = {
+  off: "关闭",
+  minimal: "最少",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "极高",
+  max: "最大",
+} as const;
+
+export type AgentThinkingLevel = keyof typeof AGENT_THINKING_LEVEL_LABELS;
+
+export const AGENT_THINKING_LEVELS = Object.keys(
+  AGENT_THINKING_LEVEL_LABELS,
+) as readonly AgentThinkingLevel[];
+
+export function isAgentThinkingLevel(
+  value: string,
+): value is AgentThinkingLevel {
+  return AGENT_THINKING_LEVELS.includes(value as AgentThinkingLevel);
+}
+
+export function agentThinkingLevelLabel(level: string): string {
+  return isAgentThinkingLevel(level)
+    ? AGENT_THINKING_LEVEL_LABELS[level]
+    : level;
+}
 
 export interface AgentModelSelection {
   providerId: string;
@@ -145,6 +171,9 @@ export interface ModelProviderModel {
   contextWindow?: number;
   maxTokens?: number;
   imageInput?: boolean;
+  thinkingLevelMap?: Partial<Record<AgentThinkingLevel, string | null>>;
+  /** Runtime-computed availability, used to seed the editable level selection. */
+  supportedThinkingLevels?: AgentThinkingLevel[];
 }
 
 export interface ModelProviderSettingsModel extends ModelProviderModel {

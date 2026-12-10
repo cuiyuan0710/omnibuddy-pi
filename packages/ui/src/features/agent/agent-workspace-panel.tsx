@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import type { AgentModelOption, AgentModelSelection, ContextUsageInfo, ConversationSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
+import type {
+  AgentModelOption,
+  AgentModelSelection,
+  ContextUsageInfo,
+  ConversationSummary,
+  UiRuntime,
+  WorkspaceProject,
+} from "@omnibuddy/contracts";
+import { agentThinkingLevelLabel } from "@omnibuddy/contracts";
 import { Check, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import { Message, MessageContent } from "@/components/ai-elements/message";
@@ -31,8 +39,10 @@ export function AgentWorkspacePanel({
   selectedConversation,
   selectedHostId,
   selectedCwd,
+  modelSettingsRevision,
   onSelectProject,
   onChooseRemoteHost,
+  onConversationRunEnded,
   onConversationCreated,
 }: {
   runtime: UiRuntime;
@@ -42,8 +52,10 @@ export function AgentWorkspacePanel({
   selectedConversation?: ConversationSummary;
   selectedHostId?: string;
   selectedCwd?: string;
+  modelSettingsRevision: number;
   onSelectProject: (project: WorkspaceProject) => Promise<boolean>;
   onChooseRemoteHost?: () => void;
+  onConversationRunEnded: () => void;
   onConversationCreated: (conversation: ConversationSummary) => void;
 }) {
   const [lines, setLines] = useState<ChatLine[]>([]);
@@ -58,8 +70,14 @@ export function AgentWorkspacePanel({
   const activeRunId = useRef<string | undefined>(undefined);
   const activeContextKey = useRef("");
   const skipHistoryForSession = useRef<string | undefined>(undefined);
+  const modelSelectionRef = useRef<AgentModelSelection | undefined>(undefined);
+  const modelSelectionContextRef = useRef("");
+  const pendingNewSessionModelRef = useRef<{ contextKey: string; selection: AgentModelSelection } | undefined>(undefined);
+  const createdConversationModelRef = useRef<{ sessionId: string; selection: AgentModelSelection } | undefined>(undefined);
   const contextKey = `${selectedHostId ?? "local"}|${selectedCwd ?? ""}|${selectedConversation?.id ?? ""}`;
   const workingDirectory = selectedCwd ?? selectedConversation?.cwd;
+  const modelContextKey = `${selectedHostId ?? "local"}|${workingDirectory ?? ""}`;
+  const modelSelectionContextKey = `${modelContextKey}|${selectedConversation?.id ?? "new"}`;
 
   useEffect(() => {
     if (!selectedConversation || !workingDirectory || !runtime.conversations) {
@@ -93,6 +111,10 @@ export function AgentWorkspacePanel({
     if (!runtime.conversations || (selectedHostId && !workingDirectory)) {
       setModelOptions([]);
       setModelSelection(undefined);
+      modelSelectionRef.current = undefined;
+      modelSelectionContextRef.current = "";
+      pendingNewSessionModelRef.current = undefined;
+      createdConversationModelRef.current = undefined;
       return;
     }
     let active = true;
@@ -104,17 +126,50 @@ export function AgentWorkspacePanel({
     ]).then(([options, current]) => {
       if (!active) return;
       setModelOptions(options);
-      const initial = current ?? (options[0] ? {
-        providerId: options[0].providerId,
-        modelId: options[0].modelId,
-        thinkingLevel: options[0].supportedThinkingLevels[0] ?? "off",
-      } : undefined);
+      const pending = pendingNewSessionModelRef.current;
+      const createdConversation = createdConversationModelRef.current;
+      const createdConversationIsCurrent = Boolean(createdConversation && selectedConversation
+        && createdConversation.sessionId === selectedConversation.id);
+      const currentMatchesCreatedSelection = Boolean(createdConversation && createdConversationIsCurrent && current
+        && current?.providerId === createdConversation.selection.providerId
+        && current.modelId === createdConversation.selection.modelId
+        && current.thinkingLevel === createdConversation.selection.thinkingLevel);
+      const preservedCreatedSelection = createdConversation && selectedConversation
+        && createdConversation.sessionId === selectedConversation.id
+        && !currentMatchesCreatedSelection
+        ? createdConversation.selection
+        : undefined;
+      const preserved = preservedCreatedSelection
+        ?? current
+        ?? (pending?.contextKey === modelContextKey ? pending.selection : undefined)
+        ?? (modelSelectionContextRef.current === modelSelectionContextKey ? modelSelectionRef.current : undefined);
+      const preservedOption = preserved
+        ? options.find((option) => option.providerId === preserved.providerId && option.modelId === preserved.modelId)
+        : undefined;
+      const initial = preserved && preservedOption
+        ? {
+            ...preserved,
+            thinkingLevel: preservedOption.supportedThinkingLevels.includes(preserved.thinkingLevel)
+              ? preserved.thinkingLevel
+              : preservedOption.supportedThinkingLevels[0] ?? "off",
+          }
+        : (options[0] ? {
+            providerId: options[0].providerId,
+            modelId: options[0].modelId,
+            thinkingLevel: options[0].supportedThinkingLevels[0] ?? "off",
+          } : undefined);
+      if (initial) {
+        modelSelectionRef.current = initial;
+        modelSelectionContextRef.current = modelSelectionContextKey;
+      }
+      if (pending?.contextKey === modelContextKey) pendingNewSessionModelRef.current = undefined;
+      if (createdConversation && currentMatchesCreatedSelection) createdConversationModelRef.current = undefined;
       setModelSelection(initial);
     }).catch(() => {
       if (active) toast.error("模型列表加载失败", { description: "请检查模型设置或远程主机连接。" });
     });
     return () => { active = false; };
-  }, [runtime.conversations, workingDirectory, selectedConversation?.id, selectedHostId]);
+  }, [runtime.conversations, workingDirectory, selectedConversation?.id, selectedHostId, modelContextKey, modelSelectionContextKey, modelSettingsRevision]);
 
   useEffect(() => {
     if (activeContextKey.current === contextKey) return;
@@ -163,6 +218,7 @@ export function AgentWorkspacePanel({
       if (payload?.type === "agent_end" || payload?.type === "agent_settled" || payload?.type === "omnibuddy_run_end") {
         setStatus("ready");
         activeRunId.current = undefined;
+        if (payload.type === "omnibuddy_run_end") onConversationRunEnded();
         if (payload.type === "omnibuddy_run_end" && payload.status === "failed") toast.error("Pi 本轮运行失败", { description: "请检查模型登录配置和远端日志。" });
         return;
       }
@@ -181,7 +237,7 @@ export function AgentWorkspacePanel({
         return [...current, { id, role: "assistant", text: extracted.text }];
       });
     });
-  }, [runtime.conversations, selectedConversation?.id, selectedHostId]);
+  }, [runtime.conversations, selectedConversation?.id, selectedHostId, onConversationRunEnded]);
 
   async function submit(message: PromptInputMessage): Promise<void> {
     const prompt = message.text.trim();
@@ -194,6 +250,9 @@ export function AgentWorkspacePanel({
       let conversation = selectedConversation;
       if (!conversation) {
         conversation = await runtime.conversations.create(projectId, selectedHostId, selectedHostId ? selectedCwd : undefined);
+        if (modelSelection) {
+          createdConversationModelRef.current = { sessionId: conversation.id, selection: modelSelection };
+        }
         activeSessionId.current = conversation.id;
         activeContextKey.current = `${selectedHostId ?? "local"}|${selectedCwd ?? ""}|${conversation.id}`;
         skipHistoryForSession.current = conversation.id;
@@ -230,12 +289,26 @@ export function AgentWorkspacePanel({
 
   async function updateModelSelection(next: AgentModelSelection): Promise<void> {
     const previous = modelSelection;
+    modelSelectionRef.current = next;
+    modelSelectionContextRef.current = modelSelectionContextKey;
+    const selectedSessionId = selectedConversation?.id;
+    if (selectedSessionId && createdConversationModelRef.current?.sessionId === selectedSessionId) {
+      createdConversationModelRef.current = { sessionId: selectedSessionId, selection: next };
+    }
+    if (!selectedConversation) {
+      pendingNewSessionModelRef.current = { contextKey: modelContextKey, selection: next };
+    }
     setModelSelection(next);
     if (!selectedConversation || !workingDirectory || !runtime.conversations) return;
     try {
       await runtime.conversations.setModelSettings(selectedConversation.id, workingDirectory, next, selectedHostId);
     } catch {
-      if (previous) setModelSelection(previous);
+      if (previous) {
+        modelSelectionRef.current = previous;
+        modelSelectionContextRef.current = modelSelectionContextKey;
+        if (!selectedConversation) pendingNewSessionModelRef.current = { contextKey: modelContextKey, selection: previous };
+        setModelSelection(previous);
+      }
       toast.error("模型设置未保存", { description: "请检查模型的登录状态后重试。" });
     }
   }
@@ -266,7 +339,7 @@ export function AgentWorkspacePanel({
           />
         ) : null}
         <PromptInput className="relative w-full" maxFiles={0} onSubmit={(message: PromptInputMessage) => submit(message)}>
-          <PromptInputTextarea disabled={historyLoading} placeholder={historyLoading ? "正在加载对话..." : selectedHostId || projectName ? "今天帮你做些什么？" : "先选择项目文件夹或远程目录"} />
+          <PromptInputTextarea placeholder={historyLoading ? "正在加载对话..." : "今天帮你做些什么？"} />
           <PromptInputFooter>
             <div className="ml-auto flex min-w-0 items-center gap-2">
               {conversationStarted && lines.length > 0 && contextUsage?.percent != null
@@ -276,7 +349,7 @@ export function AgentWorkspacePanel({
                 <Popover open={modelPickerOpen} onOpenChange={setModelPickerOpen}>
                   <PopoverTrigger
                     render={
-                      <Button type="button" variant="ghost" size="xs" className="max-w-56 gap-1.5 px-2 text-sm text-muted-foreground hover:text-foreground" />
+                      <Button type="button" variant="ghost" size="xs" className="h-8 max-w-56 gap-1.5 self-center px-2 text-sm text-muted-foreground hover:text-foreground" />
                     }
                   >
                     <span className="max-w-40 truncate">{currentModelLabel}</span>
@@ -336,7 +409,7 @@ export function AgentWorkspacePanel({
                 </Popover>
               ) : null}
               <div className="flex min-w-0 items-center gap-1">
-              <PromptInputSubmit aria-label={status === "streaming" ? "停止任务" : "发送消息"} status={status} onStop={() => void stop()} disabled={historyLoading || status === "submitted"} />
+              <PromptInputSubmit aria-label={status === "streaming" ? "停止任务" : "发送消息"} status={status} onStop={() => void stop()} disabled={status === "submitted"} />
               </div>
             </div>
           </PromptInputFooter>
@@ -423,8 +496,8 @@ function ContextUsageIndicator({ usage }: { usage: ContextUsageInfo }) {
   const circumference = 2 * Math.PI * radius;
 
   return (
-    <div className="group relative flex h-7 items-center">
-      <svg width="17" height="17" viewBox="0 0 20 20" className="-rotate-90" role="img" aria-label={`${percent.toFixed(0)}%`}>
+    <div className="group relative flex h-8 self-center items-center">
+      <svg width="20" height="20" viewBox="0 0 20 20" className="-rotate-90" role="img" aria-label={`${percent.toFixed(0)}%`}>
         <circle cx="10" cy="10" r={radius} className="fill-none stroke-border" strokeWidth="2.5" />
         <circle
           cx="10"
@@ -448,7 +521,7 @@ function formatContextTokens(tokens: number): string {
 }
 
 function thinkingLevelLabel(level: string): string {
-  return ({ off: "关闭", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大" } as Record<string, string>)[level] ?? level;
+  return agentThinkingLevelLabel(level);
 }
 
 function extractText(payload: unknown): { mode: "append" | "replace"; text: string } | undefined {

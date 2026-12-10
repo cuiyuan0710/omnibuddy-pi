@@ -110,7 +110,7 @@ void app.whenReady().then(async () => {
     join(directories.home, "remote-hosts.json"),
     join(directories.home, "remote-host-keys"),
   );
-  registerProjectHandlers(directories.projectFilePath, directories.piAgentDir);
+  registerProjectHandlers(directories.projectFilePath);
   const conversations = registerConversationHandlers(directories.dailyCwd, directories.piAgentDir, directories.projectFilePath, remoteHosts);
   registerRemoteHostHandlers(remoteHosts);
   registerModelSettingsHandlers(

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import type { CSSProperties } from "react";
 import { Toaster } from "@/components/ui/sonner";
 
@@ -40,8 +40,12 @@ export function Root({ runtime }: RootProps) {
   const [selectedConversation, setSelectedConversation] = useState<ConversationSummary>();
   const [selectedRemote, setSelectedRemote] = useState<{ hostId: string; cwd: string }>();
   const [projectRefreshToken, setProjectRefreshToken] = useState(0);
+  const [modelSettingsRevision, setModelSettingsRevision] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("appearance");
+  const handleConversationRunEnded = useCallback(() => {
+    setProjectRefreshToken((value) => value + 1);
+  }, []);
   // 宿主不提供窗口能力（浏览器构建）时整条标题栏不渲染。
   const windowControls = runtime.windowControls;
 
@@ -93,6 +97,7 @@ export function Root({ runtime }: RootProps) {
             onOpenChange={handleSettingsOpenChange}
             section={settingsSection}
             onSectionChange={setSettingsSection}
+            onModelsChanged={() => setModelSettingsRevision((value) => value + 1)}
           />
           <SidebarProvider
             open={sidebarExpanded}
@@ -149,6 +154,13 @@ export function Root({ runtime }: RootProps) {
                   setSelectedConversation(conversation);
                   setActiveSection("agent");
                 }}
+                onConversationDeleted={(conversation) => {
+                  if (selectedConversation?.id === conversation.id
+                    && selectedConversation.cwd === conversation.cwd
+                    && selectedConversation.hostId === conversation.hostId) {
+                    setSelectedConversation(undefined);
+                  }
+                }}
                 onCreateProjectConversation={openNewConversation}
               />
               <SidebarInset className="min-w-0 overflow-hidden rounded-tl-none border-t border-sidebar-header-border">
@@ -165,8 +177,10 @@ export function Root({ runtime }: RootProps) {
                         selectedConversation={selectedConversation}
                         selectedHostId={selectedRemote?.hostId ?? selectedConversation?.hostId}
                         selectedCwd={selectedRemote?.cwd ?? selectedProject?.path ?? selectedConversation?.cwd}
+                        modelSettingsRevision={modelSettingsRevision}
                         onSelectProject={selectProject}
                         onChooseRemoteHost={runtime.remoteHosts ? openSshHostSettings : undefined}
+                        onConversationRunEnded={handleConversationRunEnded}
                         onConversationCreated={(conversation) => {
                           setSelectedConversation(conversation);
                           setProjectRefreshToken((value) => value + 1);

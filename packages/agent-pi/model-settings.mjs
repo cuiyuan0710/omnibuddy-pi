@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { builtinProviders, getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { ModelRuntime, readStoredCredential } from "@earendil-works/pi-coding-agent";
 
@@ -57,6 +58,10 @@ export class PiModelSettings {
             ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
             ...(model.maxTokens ? { maxTokens: model.maxTokens } : {}),
             ...(model.input?.includes("image") ? { imageInput: true } : {}),
+            ...(model.thinkingLevelMap
+              ? { thinkingLevelMap: { ...model.thinkingLevelMap } }
+              : {}),
+            supportedThinkingLevels: getSupportedThinkingLevels(model),
             ...(builtinModel ? {
               ...(typeof builtinModel.contextWindow === "number" ? { defaultContextWindow: builtinModel.contextWindow } : {}),
               ...(typeof builtinModel.maxTokens === "number" ? { defaultMaxTokens: builtinModel.maxTokens } : {}),
@@ -125,6 +130,10 @@ export class PiModelSettings {
           ...(known?.contextWindow ? { contextWindow: known.contextWindow } : {}),
           ...(known?.maxTokens ? { maxTokens: known.maxTokens } : {}),
           ...(known?.input?.includes("image") ? { imageInput: true } : {}),
+          ...(known?.thinkingLevelMap
+            ? { thinkingLevelMap: { ...known.thinkingLevelMap } }
+            : {}),
+          ...(known ? { supportedThinkingLevels: getSupportedThinkingLevels(known) } : {}),
         };
       }),
     };
@@ -525,6 +534,9 @@ function providerConfig(provider) {
       ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
       ...(model.maxTokens ? { maxTokens: model.maxTokens } : {}),
       input: model.imageInput ? ["text", "image"] : ["text"],
+      ...(model.thinkingLevelMap
+        ? { thinkingLevelMap: model.thinkingLevelMap }
+        : {}),
     })),
   };
 }
@@ -561,6 +573,9 @@ function validateProviderInput(value) {
       ...(positiveNumber(model.contextWindow) ? { contextWindow: model.contextWindow } : {}),
       ...(positiveNumber(model.maxTokens) ? { maxTokens: model.maxTokens } : {}),
       ...(model.imageInput === true ? { imageInput: true } : {}),
+      ...(model.reasoning === true && isThinkingLevelMap(model.thinkingLevelMap)
+        ? { thinkingLevelMap: model.thinkingLevelMap }
+        : {}),
     };
   });
   return {
@@ -577,6 +592,13 @@ function validateProviderInput(value) {
 
 function positiveNumber(value) {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function isThinkingLevelMap(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return Object.values(value).every(
+    (mapped) => typeof mapped === "string" || mapped === null,
+  );
 }
 
 function validateModelLimit(value, label, provided) {

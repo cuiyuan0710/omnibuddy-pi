@@ -37,6 +37,7 @@ interface AppSidebarProps {
   onOpenSshSettings: () => void;
   onSelectDailyConversation: (conversation: ConversationSummary) => void;
   onSelectProjectConversation: (conversation: ConversationSummary, project: WorkspaceProject) => void;
+  onConversationDeleted: (conversation: ConversationSummary) => void;
   onCreateProjectConversation: (project: WorkspaceProject) => void;
 }
 
@@ -59,6 +60,7 @@ export function AppSidebar({
   onOpenSshSettings,
   onSelectDailyConversation,
   onSelectProjectConversation,
+  onConversationDeleted,
   onCreateProjectConversation,
 }: AppSidebarProps) {
   const { isMobile, setOpenMobile, state, setOpen } = useSidebar();
@@ -144,7 +146,7 @@ export function AppSidebar({
         <SidebarContent className="gap-3">
           <ProjectNavigation
             runtime={runtime}
-            selectedConversationId={selectedConversation?.id}
+            selectedConversation={selectedConversation}
             refreshToken={refreshToken}
             projectRefreshToken={projectRefreshToken}
             onSelectProject={onSelectProject}
@@ -152,13 +154,15 @@ export function AppSidebar({
             onRemoveProject={onRemoveProject}
             onOpenSshSettings={onOpenSshSettings}
             onSelectConversation={onSelectProjectConversation}
+            onConversationDeleted={onConversationDeleted}
             onCreateConversation={onCreateProjectConversation}
           />
           <ConversationNavigation
             runtime={runtime}
             refreshToken={refreshToken}
-            selectedConversationId={selectedConversation?.id}
+            selectedConversation={selectedConversation}
             onSelectConversation={onSelectDailyConversation}
+            onConversationDeleted={onConversationDeleted}
           />
         </SidebarContent>
       </Sidebar>

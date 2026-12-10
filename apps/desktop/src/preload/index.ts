@@ -10,7 +10,7 @@ import {
   WINDOW_RELOAD_CHANNEL, WINDOW_ZOOM_IN_CHANNEL, WINDOW_ZOOM_OUT_CHANNEL,
   WINDOW_RESET_ZOOM_CHANNEL,
   PROJECT_LIST_CHANNEL, PROJECT_CHOOSE_CHANNEL, PROJECT_ADD_REMOTE_CHANNEL, PROJECT_RENAME_CHANNEL, PROJECT_REMOVE_CHANNEL,
-  CONVERSATION_LIST_CHANNEL, CONVERSATION_CREATE_CHANNEL, CONVERSATION_HISTORY_CHANNEL,
+  CONVERSATION_LIST_CHANNEL, CONVERSATION_CREATE_CHANNEL, CONVERSATION_REMOVE_CHANNEL, CONVERSATION_HISTORY_CHANNEL,
   CONVERSATION_START_CHANNEL, CONVERSATION_ABORT_CHANNEL, CONVERSATION_EVENT_CHANNEL,
   CONVERSATION_LIST_MODELS_CHANNEL, CONVERSATION_GET_MODEL_SETTINGS_CHANNEL, CONVERSATION_SET_MODEL_SETTINGS_CHANNEL,
   CONVERSATION_GET_CONTEXT_USAGE_CHANNEL,
@@ -93,6 +93,7 @@ contextBridge.exposeInMainWorld("omniBuddy", {
   conversations: {
     list: (projectId?: string, hostId?: string, cwd?: string) => ipcRenderer.invoke(CONVERSATION_LIST_CHANNEL, projectId, hostId, cwd),
     create: (projectId?: string, hostId?: string, cwd?: string) => ipcRenderer.invoke(CONVERSATION_CREATE_CHANNEL, projectId, hostId, cwd),
+    remove: (sessionId: string, cwd: string, hostId?: string) => ipcRenderer.invoke(CONVERSATION_REMOVE_CHANNEL, sessionId, cwd, hostId),
     history: (sessionId: string, cwd: string, hostId?: string) => ipcRenderer.invoke(CONVERSATION_HISTORY_CHANNEL, sessionId, cwd, hostId),
     listModels: (cwd, hostId) => ipcRenderer.invoke(CONVERSATION_LIST_MODELS_CHANNEL, cwd, hostId),
     getModelSettings: (sessionId, cwd, hostId) => ipcRenderer.invoke(CONVERSATION_GET_MODEL_SETTINGS_CHANNEL, sessionId, cwd, hostId),

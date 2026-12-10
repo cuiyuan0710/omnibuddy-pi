@@ -1,4 +1,5 @@
 import type {
+  AgentThinkingLevel,
   ModelApiOption,
   ModelProviderInput,
   ModelProviderModel,
@@ -10,6 +11,11 @@ import type {
   ModelUpstreamModelsResult,
   RemoteHostSummary,
   UiRuntime,
+} from "@omnibuddy/contracts";
+import {
+  AGENT_THINKING_LEVELS as thinkingLevels,
+  agentThinkingLevelLabel,
+  isAgentThinkingLevel,
 } from "@omnibuddy/contracts";
 import { NumberField } from "@base-ui/react/number-field";
 import {
@@ -36,6 +42,7 @@ import { ButtonGroup } from "@/components/ui/button-group";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   InputGroup,
+  InputGroupAddon,
   InputGroupInput,
 } from "@/components/ui/input-group";
 import {
@@ -85,6 +92,7 @@ interface ModelsPanelProps {
   runtime: UiRuntime;
   targetKey: string;
   onTargetChange: (targetKey: string) => void;
+  onModelsChanged: () => void;
 }
 
 interface PendingRemoval {
@@ -134,6 +142,9 @@ const customModelSchema = z.object({
   contextWindow: z.number().finite("上下文窗口必须是有效数字。").positive("上下文窗口必须大于 0。").optional(),
   maxTokens: z.number().finite("最大输出必须是有效数字。").positive("最大输出必须大于 0。").optional(),
   imageInput: z.boolean().optional(),
+  thinkingLevelMap: z.record(z.string(), z.string().nullable()).optional()
+    .refine((map) => !map || Object.keys(map).every(isAgentThinkingLevel)),
+  supportedThinkingLevels: z.array(z.string().refine(isAgentThinkingLevel)).optional(),
 });
 const customProviderSchema = z.object({
   id: z.string().trim()
@@ -154,6 +165,9 @@ const customProviderSchema = z.object({
     contextWindow: z.number().finite("上下文窗口必须是有效数字。").positive("上下文窗口必须大于 0。").optional(),
     maxTokens: z.number().finite("最大输出必须是有效数字。").positive("最大输出必须大于 0。").optional(),
     imageInput: z.boolean().optional(),
+    thinkingLevelMap: z.record(z.string(), z.string().nullable()).optional()
+      .refine((map) => !map || Object.keys(map).every(isAgentThinkingLevel)),
+    supportedThinkingLevels: z.array(z.string().refine(isAgentThinkingLevel)).optional(),
   })),
 }).superRefine((provider, context) => {
   if (!provider.models.some((model) => model.id)) {
@@ -264,7 +278,7 @@ function isConfiguredProvider(provider: ModelProviderSettings): boolean {
     || Boolean(provider.baseUrl);
 }
 
-export function ModelsPanel({ runtime, targetKey, onTargetChange }: ModelsPanelProps) {
+export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChanged }: ModelsPanelProps) {
   const [hosts, setHosts] = useState<RemoteHostSummary[]>([]);
   const [hostsLoaded, setHostsLoaded] = useState(false);
   const [providersByTarget, setProvidersByTarget] = useState<Record<string, ModelProviderSettings[]>>({});
@@ -446,6 +460,7 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange }: ModelsPanelP
     try {
       await operation(controls);
       operationSucceeded = true;
+      onModelsChanged();
       await refreshTarget(target);
       after?.();
       toast.success(modelSettingsSavedMessage(target));
@@ -481,6 +496,7 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange }: ModelsPanelP
     try {
       await operation();
       operationSucceeded = true;
+      onModelsChanged();
       await refreshTarget(target);
       toast.success(modelSettingsSavedMessage(target));
       return true;
@@ -828,9 +844,13 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange }: ModelsPanelP
           if (!open && !busy) setPendingRemoval(null);
         }}
       >
-        <AlertDialogContent size="sm">
-          <AlertDialogHeader>
-            <AlertDialogTitle>
+        <AlertDialogContent
+          size="sm"
+          overlayClassName="bg-black/10 supports-backdrop-filter:backdrop-blur-none"
+          className="corner-squircle [&_button]:rounded-[var(--radius)] flex max-h-[min(74vh,44rem)] w-[min(440px,calc(100vw_-_2rem))] max-w-none flex-col gap-0 overflow-hidden rounded-[var(--dialog-radius)] bg-popover p-0 text-popover-foreground shadow-2xl ring-0 sm:max-w-none"
+        >
+          <AlertDialogHeader className="grid gap-2 px-5 pt-5 pb-0 text-left place-items-start">
+            <AlertDialogTitle className="text-sm font-semibold">
               {pendingRemoval?.kind === "provider" ? "删除服务商？" : "移除服务商凭证？"}
             </AlertDialogTitle>
             <AlertDialogDescription>
@@ -839,9 +859,10 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange }: ModelsPanelP
                 : `将移除“${pendingRemoval ? providerDisplayName(pendingRemoval.provider) : ""}”在“${pendingRemoval?.targetName}”保存的凭证，不会删除服务商和模型配置。`}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
+          <AlertDialogFooter className="mx-0 mb-0 flex-row justify-end gap-2 rounded-b-[var(--dialog-radius)] border-0 bg-transparent p-5 pt-4">
+            <AlertDialogCancel size="sm" disabled={busy}>取消</AlertDialogCancel>
             <AlertDialogAction
+              size="sm"
               variant="destructive"
               disabled={busy}
               onClick={() => void confirmPendingRemoval()}
@@ -1023,9 +1044,6 @@ function ModelCatalog({
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-2">
                     <p className={`min-w-0 flex-1 truncate text-sm font-medium ${model.enabled === false ? "text-muted-foreground" : "text-foreground"}`}>{model.name || model.id}</p>
-                    {model.contextWindowOverridden || model.maxTokensOverridden ? (
-                      <span className="shrink-0 text-[10px] text-muted-foreground">已调整</span>
-                    ) : null}
                   </div>
                   <p className="truncate text-xs text-muted-foreground">{model.id}</p>
                 </div>
@@ -1199,7 +1217,7 @@ function BuiltinProviderEditor({
           <label htmlFor={`provider-base-url-${provider.id}`} className="text-sm font-medium leading-none">
             Base URL
           </label>
-          <InputGroup className="bg-input/50 hover:bg-input/50 dark:bg-input/50 dark:hover:bg-input/50">
+          <InputGroup>
             <InputGroupInput
               id={`provider-base-url-${provider.id}`}
               type="url"
@@ -1249,8 +1267,8 @@ function BuiltinProviderEditor({
               </div>
             </div>
           ) : (
-            <div className="flex h-8 items-center gap-2 rounded-lg border border-input bg-input/50 px-3 hover:bg-input/50 dark:bg-input/50 dark:hover:bg-input/50">
-              <input
+            <InputGroup>
+              <InputGroupInput
                 type={showApiKey ? "text" : "password"}
                 autoComplete="new-password"
                 maxLength={4096}
@@ -1262,39 +1280,41 @@ function BuiltinProviderEditor({
                   setFieldErrors((current) => ({ ...current, apiKey: "" }));
                 }}
                 placeholder={provider.apiKeySaved ? "输入新 API Key 以替换" : "输入 API Key"}
-                className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                className="text-sm"
               />
-              <div className="ml-auto flex shrink-0 items-center gap-1">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  className="min-w-10 transition-none active:not-aria-[haspopup]:translate-y-0!"
-                  aria-label={showApiKey ? "隐藏 API Key" : "显示 API Key"}
-                  onClick={() => setShowApiKey((visible) => !visible)}
-                >
-                  {showApiKey ? "隐藏" : "显示"}
-                </Button>
-                {provider.apiKeySaved ? (
-                  <>
-                    <span aria-hidden="true" className="h-4 w-px bg-border" />
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      className="min-w-10 transition-none active:not-aria-[haspopup]:translate-y-0!"
-                      onClick={() => {
-                        setApiKey("");
-                        setShowApiKey(false);
-                        setChangingApiKey(false);
-                      }}
-                    >
-                      取消
-                    </Button>
-                  </>
-                ) : null}
-              </div>
-            </div>
+              <InputGroupAddon align="inline-end">
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    className="min-w-10 transition-none active:not-aria-[haspopup]:translate-y-0!"
+                    aria-label={showApiKey ? "隐藏 API Key" : "显示 API Key"}
+                    onClick={() => setShowApiKey((visible) => !visible)}
+                  >
+                    {showApiKey ? "隐藏" : "显示"}
+                  </Button>
+                  {provider.apiKeySaved ? (
+                    <>
+                      <span aria-hidden="true" className="h-4 w-px bg-border" />
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        className="min-w-10 transition-none active:not-aria-[haspopup]:translate-y-0!"
+                        onClick={() => {
+                          setApiKey("");
+                          setShowApiKey(false);
+                          setChangingApiKey(false);
+                        }}
+                      >
+                        取消
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+              </InputGroupAddon>
+            </InputGroup>
           )}
           {fieldErrors.apiKey ? (
             <p id={`provider-api-key-error-${provider.id}`} role="alert" className="text-xs text-destructive">
@@ -1349,11 +1369,13 @@ function ModelSettingsDialogFrame({
   children,
   footer,
   size = "regular",
+  heightConstrained = false,
 }: {
   title: string;
   children: ReactNode;
   footer?: ReactNode;
   size?: "narrow" | "regular";
+  heightConstrained?: boolean;
 }) {
   const widthClassName = size === "narrow"
     ? "w-[min(440px,calc(100vw_-_2rem))]"
@@ -1365,17 +1387,17 @@ function ModelSettingsDialogFrame({
       forceOverlay
       overlayClassName="bg-black/10 supports-backdrop-filter:backdrop-blur-none"
       contentMotion="lifecycle"
-      className={`corner-squircle [&_button]:rounded-[var(--radius)] flex max-h-[min(74vh,44rem)] ${widthClassName} max-w-none flex-col gap-0 overflow-hidden rounded-[var(--dialog-radius)] bg-popover p-0 text-popover-foreground shadow-2xl ring-0 sm:max-w-none`}
+      className={`corner-squircle [&_button]:rounded-[var(--radius)] flex max-h-[min(74vh,44rem)] ${heightConstrained ? "h-[min(74vh,44rem)]" : ""} ${widthClassName} max-w-none flex-col gap-0 overflow-hidden rounded-[var(--dialog-radius)] bg-popover p-0 text-popover-foreground shadow-2xl ring-0 sm:max-w-none`}
     >
-      <DialogHeader className="flex h-11 shrink-0 flex-row items-center justify-between px-4 pr-14">
+      <DialogHeader className="flex h-12 shrink-0 flex-row items-center justify-between px-5 pr-14">
         <DialogTitle className="text-sm font-semibold">{title}</DialogTitle>
       </DialogHeader>
       <ScrollArea className="min-h-0 min-w-0 flex-1">
-        <div className="mx-auto w-full max-w-2xl space-y-5 px-4 py-4 sm:px-6">
+        <div className="mx-auto w-full max-w-2xl space-y-5 px-5 py-4">
           {children}
         </div>
       </ScrollArea>
-      {footer ? <div className="shrink-0 px-4 py-3 sm:px-6">{footer}</div> : null}
+      {footer ? <div className="shrink-0 px-5 py-4">{footer}</div> : null}
     </DialogContent>
   );
 }
@@ -1525,11 +1547,29 @@ function BuiltinModelLimitsEditor({
         title="编辑模型参数"
         size="narrow"
         footer={(
-          <div className="flex justify-end gap-2">
-            <Button type="button" size="sm" variant="outline" onClick={() => setOpen(false)}>取消</Button>
-            <Button type="button" size="sm" disabled={disabled} onClick={() => void saveLimits()}>
-              保存更改
-            </Button>
+          <div className="flex items-center justify-between gap-2">
+            {(model.contextWindowOverridden || model.maxTokensOverridden) ? (
+              <Button type="button" size="sm" variant="outline" onClick={() => {
+                if (model.contextWindowOverridden) {
+                  setContextWindow(String(model.defaultContextWindow ?? ""));
+                  setResetContextWindow(true);
+                }
+                if (model.maxTokensOverridden) {
+                  setMaxTokens(String(model.defaultMaxTokens ?? ""));
+                  setResetMaxTokens(true);
+                }
+                setFieldErrors({});
+              }}>
+                <RotateCcw aria-hidden="true" />
+                恢复官方值
+              </Button>
+            ) : <span />}
+            <div className="flex gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => setOpen(false)}>取消</Button>
+              <Button type="button" size="sm" disabled={disabled} onClick={() => void saveLimits()}>
+                保存更改
+              </Button>
+            </div>
           </div>
         )}
       >
@@ -1538,81 +1578,39 @@ function BuiltinModelLimitsEditor({
             <label htmlFor={`model-context-window-${model.id}`} className="text-sm font-medium">
               上下文窗口（Token）
             </label>
-            <div className="flex items-center gap-2">
-              <TokenLimitNumberInput
-                id={`model-context-window-${model.id}`}
-                label="上下文窗口"
-                value={contextWindow}
-                invalid={Boolean(fieldErrors.contextWindow)}
-                errorId={`model-context-window-error-${model.id}`}
-                className="min-w-0 flex-1"
-                onValueChange={(value) => {
-                  setContextWindow(value);
-                  setResetContextWindow(false);
-                  setFieldErrors((current) => ({ ...current, contextWindow: "" }));
-                }}
-              />
-              {model.contextWindowOverridden ? (
-                <Button type="button" size="sm" variant="ghost" onClick={() => {
-                  if (resetContextWindow) {
-                    setContextWindow(String(model.contextWindow ?? ""));
-                    setResetContextWindow(false);
-                  } else {
-                    setContextWindow(String(model.defaultContextWindow ?? ""));
-                    setResetContextWindow(true);
-                  }
-                }}>
-                  <RotateCcw aria-hidden="true" />
-                  {resetContextWindow ? "保留当前值" : "恢复官方值"}
-                </Button>
-              ) : null}
-            </div>
+            <TokenLimitNumberInput
+              id={`model-context-window-${model.id}`}
+              label="上下文窗口"
+              value={contextWindow}
+              invalid={Boolean(fieldErrors.contextWindow)}
+              errorId={`model-context-window-error-${model.id}`}
+              className="w-full"
+              onValueChange={(value) => {
+                setContextWindow(value);
+                setResetContextWindow(false);
+                setFieldErrors((current) => ({ ...current, contextWindow: "" }));
+              }}
+            />
             {fieldErrors.contextWindow ? <p id={`model-context-window-error-${model.id}`} role="alert" className="text-xs text-destructive">{fieldErrors.contextWindow}</p> : null}
-            <p className="text-xs text-muted-foreground">
-              {model.contextWindowOverridden
-                ? `当前使用自定义值，官方值为 ${formatTokenLimit(model.defaultContextWindow)}。`
-                : "当前使用官方值。"}
-            </p>
           </div>
           <div className="space-y-2">
             <label htmlFor={`model-max-tokens-${model.id}`} className="text-sm font-medium">
               最大输出（Token）
             </label>
-            <div className="flex items-center gap-2">
-              <TokenLimitNumberInput
-                id={`model-max-tokens-${model.id}`}
-                label="最大输出"
-                value={maxTokens}
-                invalid={Boolean(fieldErrors.maxTokens)}
-                errorId={`model-max-tokens-error-${model.id}`}
-                className="min-w-0 flex-1"
-                onValueChange={(value) => {
-                  setMaxTokens(value);
-                  setResetMaxTokens(false);
-                  setFieldErrors((current) => ({ ...current, maxTokens: "" }));
-                }}
-              />
-              {model.maxTokensOverridden ? (
-                <Button type="button" size="sm" variant="ghost" onClick={() => {
-                  if (resetMaxTokens) {
-                    setMaxTokens(String(model.maxTokens ?? ""));
-                    setResetMaxTokens(false);
-                  } else {
-                    setMaxTokens(String(model.defaultMaxTokens ?? ""));
-                    setResetMaxTokens(true);
-                  }
-                }}>
-                  <RotateCcw aria-hidden="true" />
-                  {resetMaxTokens ? "保留当前值" : "恢复官方值"}
-                </Button>
-              ) : null}
-            </div>
+            <TokenLimitNumberInput
+              id={`model-max-tokens-${model.id}`}
+              label="最大输出"
+              value={maxTokens}
+              invalid={Boolean(fieldErrors.maxTokens)}
+              errorId={`model-max-tokens-error-${model.id}`}
+              className="w-full"
+              onValueChange={(value) => {
+                setMaxTokens(value);
+                setResetMaxTokens(false);
+                setFieldErrors((current) => ({ ...current, maxTokens: "" }));
+              }}
+            />
             {fieldErrors.maxTokens ? <p id={`model-max-tokens-error-${model.id}`} role="alert" className="text-xs text-destructive">{fieldErrors.maxTokens}</p> : null}
-            <p className="text-xs text-muted-foreground">
-              {model.maxTokensOverridden
-                ? `当前使用自定义值，官方值为 ${formatTokenLimit(model.defaultMaxTokens)}。`
-                : "当前使用官方值。"}
-            </p>
           </div>
         </div>
       </ModelSettingsDialogFrame>
@@ -1757,7 +1755,7 @@ function CustomProviderEditor({
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="space-y-2">
             <span className="text-sm font-medium leading-none">服务商 ID</span>
-            <InputGroup className="bg-input/50 hover:bg-input/50 dark:bg-input/50 dark:hover:bg-input/50">
+            <InputGroup>
               <InputGroupInput
                 disabled={editing}
                 value={form.id}
@@ -1779,7 +1777,7 @@ function CustomProviderEditor({
               update({ api });
               clearFieldError("api");
             }}>
-              <SelectTrigger aria-label="API 格式" className="w-full bg-input/50 hover:bg-input/50 dark:bg-input/50 dark:hover:bg-input/50">
+              <SelectTrigger aria-label="API 格式" className="w-full">
                 <SelectValue placeholder="选择 API 格式" />
               </SelectTrigger>
               <SelectContent alignItemWithTrigger={false}>
@@ -1793,7 +1791,7 @@ function CustomProviderEditor({
         </div>
         <label className="block space-y-2">
           <span className="text-sm font-medium leading-none">Base URL</span>
-          <InputGroup className="bg-input/50 hover:bg-input/50 dark:bg-input/50 dark:hover:bg-input/50">
+          <InputGroup>
             <InputGroupInput
               value={form.baseUrl}
               aria-invalid={Boolean(fieldErrors.baseUrl)}
@@ -1838,8 +1836,8 @@ function CustomProviderEditor({
             </div>
           </div>
         ) : (
-          <div className="flex h-8 items-center gap-2 rounded-lg border border-input bg-input/50 px-3 hover:bg-input/50 dark:bg-input/50 dark:hover:bg-input/50">
-            <input
+          <InputGroup>
+            <InputGroupInput
               type={showApiKey ? "text" : "password"}
               autoComplete="new-password"
               maxLength={4096}
@@ -1852,39 +1850,41 @@ function CustomProviderEditor({
                 clearFieldError("apiKey");
               }}
               placeholder={apiKeySaved ? "输入新 API Key 以替换" : "输入 API Key"}
-              className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+              className="text-sm"
             />
-            <div className="ml-auto flex shrink-0 items-center gap-1">
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                className="min-w-10 transition-none active:not-aria-[haspopup]:translate-y-0!"
-                aria-label={showApiKey ? "隐藏 API Key" : "显示 API Key"}
-                onClick={() => setShowApiKey((visible) => !visible)}
-              >
-                {showApiKey ? "隐藏" : "显示"}
-              </Button>
-              {apiKeySaved ? (
-                <>
-                  <span aria-hidden="true" className="h-4 w-px bg-border" />
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    className="min-w-10 transition-none active:not-aria-[haspopup]:translate-y-0!"
-                    onClick={() => {
-                      update({ apiKey: undefined });
-                      setShowApiKey(false);
-                      setChangingApiKey(false);
-                    }}
-                  >
-                    取消
-                  </Button>
-                </>
-              ) : null}
-            </div>
-          </div>
+            <InputGroupAddon align="inline-end">
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="min-w-10 transition-none active:not-aria-[haspopup]:translate-y-0!"
+                  aria-label={showApiKey ? "隐藏 API Key" : "显示 API Key"}
+                  onClick={() => setShowApiKey((visible) => !visible)}
+                >
+                  {showApiKey ? "隐藏" : "显示"}
+                </Button>
+                {apiKeySaved ? (
+                  <>
+                    <span aria-hidden="true" className="h-4 w-px bg-border" />
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      className="min-w-10 transition-none active:not-aria-[haspopup]:translate-y-0!"
+                      onClick={() => {
+                        update({ apiKey: undefined });
+                        setShowApiKey(false);
+                        setChangingApiKey(false);
+                      }}
+                    >
+                      取消
+                    </Button>
+                  </>
+                ) : null}
+              </div>
+            </InputGroupAddon>
+          </InputGroup>
         )}
         {fieldErrors.apiKey ? <p role="alert" className="text-xs text-destructive">{fieldErrors.apiKey}</p> : null}
       </div>
@@ -2023,11 +2023,15 @@ function CustomModelDialog({
   onSave: (model: ModelProviderModel) => void;
 }) {
   const [draft, setDraft] = useState<ModelProviderModel>(model);
+  const [thinkingLevelValues, setThinkingLevelValues] = useState<
+    Record<AgentThinkingLevel, ThinkingLevelDraftValue>
+  >(() => thinkingLevelDraft(model));
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   useLayoutEffect(() => {
     if (!open) return;
     setDraft({ ...model });
+    setThinkingLevelValues(thinkingLevelDraft(model));
     setFieldErrors({});
   }, [model, open]);
 
@@ -2038,7 +2042,14 @@ function CustomModelDialog({
       toast.error("自定义模型设置未通过校验", { description: "请检查标红字段后重试。" });
       return;
     }
-    onSave(validation.data);
+    const modelToSave = { ...validation.data };
+    delete modelToSave.supportedThinkingLevels;
+    onSave({
+      ...modelToSave,
+      thinkingLevelMap: draft.reasoning
+        ? thinkingLevelMapForValues(thinkingLevelValues)
+        : undefined,
+    });
     toast.success("自定义模型草稿已更新", {
       description: "点击服务商的“保存更改”后才会写入配置。",
     });
@@ -2049,6 +2060,7 @@ function CustomModelDialog({
       <ModelSettingsDialogFrame
         title={editing ? "编辑模型" : "添加模型"}
         size="narrow"
+        heightConstrained
         footer={(
           <div className="flex justify-end gap-2">
             <Button type="button" size="sm" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
@@ -2067,7 +2079,19 @@ function CustomModelDialog({
                 aria-invalid={Boolean(fieldErrors.id)}
                 onChange={(event) => {
                   const selectedModel = upstreamModels?.find((candidate) => candidate.id === event.target.value);
-                  setDraft((current) => ({ ...current, ...(selectedModel ?? { id: event.target.value }) }));
+                  setDraft((current) => selectedModel
+                    ? { ...current, ...selectedModel }
+                    : {
+                        ...current,
+                        id: event.target.value,
+                        thinkingLevelMap: undefined,
+                        supportedThinkingLevels: undefined,
+                      });
+                  setThinkingLevelValues(thinkingLevelDraft(selectedModel ?? {
+                    id: event.target.value,
+                    name: "",
+                    reasoning: true,
+                  }));
                   setFieldErrors((current) => ({ ...current, id: "" }));
                 }}
                 placeholder="例如：gpt-4.1"
@@ -2086,50 +2110,115 @@ function CustomModelDialog({
               />
             </InputGroup>
           </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-2">
-              <label htmlFor="custom-model-context-window" className="text-sm font-medium leading-none">上下文窗口</label>
-              <TokenLimitNumberInput
-                id="custom-model-context-window"
-                label="上下文窗口"
-                value={draft.contextWindow === undefined ? "" : String(draft.contextWindow)}
-                invalid={Boolean(fieldErrors.contextWindow)}
-                errorId="custom-model-context-window-error"
-                placeholder="可选"
-                onValueChange={(value) => {
-                  setDraft((current) => ({ ...current, contextWindow: value ? Number(value) : undefined }));
-                  setFieldErrors((current) => ({ ...current, contextWindow: "" }));
-                }}
-              />
-              {fieldErrors.contextWindow ? <p id="custom-model-context-window-error" role="alert" className="text-xs text-destructive">{fieldErrors.contextWindow}</p> : null}
+          <div className="space-y-3">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <label htmlFor="custom-model-context-window" className="text-sm font-medium leading-none">上下文窗口</label>
+                <TokenLimitNumberInput
+                  id="custom-model-context-window"
+                  label="上下文窗口"
+                  value={draft.contextWindow === undefined ? "" : String(draft.contextWindow)}
+                  invalid={Boolean(fieldErrors.contextWindow)}
+                  errorId="custom-model-context-window-error"
+                  placeholder="可选"
+                  onValueChange={(value) => {
+                    setDraft((current) => ({ ...current, contextWindow: value ? Number(value) : undefined }));
+                    setFieldErrors((current) => ({ ...current, contextWindow: "" }));
+                  }}
+                />
+                {fieldErrors.contextWindow ? <p id="custom-model-context-window-error" role="alert" className="text-xs text-destructive">{fieldErrors.contextWindow}</p> : null}
+              </div>
+              <div className="space-y-2">
+                <label htmlFor="custom-model-max-tokens" className="text-sm font-medium leading-none">最大输出</label>
+                <TokenLimitNumberInput
+                  id="custom-model-max-tokens"
+                  label="最大输出"
+                  value={draft.maxTokens === undefined ? "" : String(draft.maxTokens)}
+                  invalid={Boolean(fieldErrors.maxTokens)}
+                  errorId="custom-model-max-tokens-error"
+                  placeholder="可选"
+                  onValueChange={(value) => {
+                    setDraft((current) => ({ ...current, maxTokens: value ? Number(value) : undefined }));
+                    setFieldErrors((current) => ({ ...current, maxTokens: "" }));
+                  }}
+                />
+                {fieldErrors.maxTokens ? <p id="custom-model-max-tokens-error" role="alert" className="text-xs text-destructive">{fieldErrors.maxTokens}</p> : null}
+              </div>
             </div>
-            <div className="space-y-2">
-              <label htmlFor="custom-model-max-tokens" className="text-sm font-medium leading-none">最大输出</label>
-              <TokenLimitNumberInput
-                id="custom-model-max-tokens"
-                label="最大输出"
-                value={draft.maxTokens === undefined ? "" : String(draft.maxTokens)}
-                invalid={Boolean(fieldErrors.maxTokens)}
-                errorId="custom-model-max-tokens-error"
-                placeholder="可选"
-                onValueChange={(value) => {
-                  setDraft((current) => ({ ...current, maxTokens: value ? Number(value) : undefined }));
-                  setFieldErrors((current) => ({ ...current, maxTokens: "" }));
-                }}
-              />
-              {fieldErrors.maxTokens ? <p id="custom-model-max-tokens-error" role="alert" className="text-xs text-destructive">{fieldErrors.maxTokens}</p> : null}
-            </div>
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium">输入类型</legend>
+              <div className="flex flex-wrap gap-4 text-sm text-muted-foreground">
+                <label className="flex items-center gap-1.5">
+                  <Checkbox
+                    checked={draft.reasoning ?? false}
+                    onCheckedChange={(checked) => {
+                      const reasoning = checked === true;
+                      setDraft((current) => ({ ...current, reasoning }));
+                      if (reasoning && !draft.thinkingLevelMap) {
+                        setThinkingLevelValues(thinkingLevelDraft({
+                          ...draft,
+                          supportedThinkingLevels: model.supportedThinkingLevels,
+                        }));
+                      }
+                    }}
+                  />
+                  支持推理
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <Checkbox checked={draft.imageInput ?? false} onCheckedChange={(checked) => setDraft((current) => ({ ...current, imageInput: checked === true }))} />
+                  支持图片
+                </label>
+              </div>
+            </fieldset>
           </div>
-          <div className="flex flex-wrap gap-4 text-sm text-muted-foreground">
-            <label className="flex items-center gap-1.5">
-              <Checkbox checked={draft.reasoning ?? false} onCheckedChange={(checked) => setDraft((current) => ({ ...current, reasoning: checked === true }))} />
-              支持推理
-            </label>
-            <label className="flex items-center gap-1.5">
-              <Checkbox checked={draft.imageInput ?? false} onCheckedChange={(checked) => setDraft((current) => ({ ...current, imageInput: checked === true }))} />
-              支持图片
-            </label>
-          </div>
+          {draft.reasoning ? (
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium">思考档位</legend>
+              <div className="space-y-2">
+                {thinkingLevels.map((level) => (
+                  <div key={level} className="grid grid-cols-[4rem_minmax(0,1fr)_5rem] items-center gap-3">
+                    <label htmlFor={`thinking-level-${level}`} className="text-sm text-muted-foreground">
+                      {agentThinkingLevelLabel(level)}
+                    </label>
+                    <InputGroup>
+                      <InputGroupInput
+                        id={`thinking-level-${level}`}
+                        value={thinkingLevelValues[level].value}
+                        disabled={!thinkingLevelValues[level].enabled}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          setThinkingLevelValues((current) => ({
+                            ...current,
+                            [level]: { ...current[level], value },
+                          }));
+                        }}
+                        placeholder="输入上游映射值"
+                        aria-label={`${agentThinkingLevelLabel(level)}上游映射值`}
+                      />
+                    </InputGroup>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={thinkingLevelValues[level].enabled ? "secondary" : "outline"}
+                      aria-pressed={thinkingLevelValues[level].enabled}
+                      aria-label={`${thinkingLevelValues[level].enabled ? "禁用" : "启用"}${agentThinkingLevelLabel(level)}思考强度`}
+                      onClick={() => {
+                        setThinkingLevelValues((current) => ({
+                          ...current,
+                          [level]: {
+                            ...current[level],
+                            enabled: !current[level].enabled,
+                          },
+                        }));
+                      }}
+                    >
+                      {thinkingLevelValues[level].enabled ? "禁用" : "启用"}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </fieldset>
+          ) : null}
         </div>
       </ModelSettingsDialogFrame>
     </Dialog>
@@ -2154,6 +2243,48 @@ function toInput(provider: ModelProviderSettings): ModelProviderInput {
     api: provider.api ?? "openai-completions",
     models: provider.models.map((model) => ({ ...model })),
   };
+}
+
+interface ThinkingLevelDraftValue {
+  enabled: boolean;
+  value: string;
+}
+
+function defaultThinkingLevelValue(level: AgentThinkingLevel): string {
+  return level === "off" ? "none" : level;
+}
+
+function thinkingLevelDraft(
+  model: ModelProviderModel,
+): Record<AgentThinkingLevel, ThinkingLevelDraftValue> {
+  return Object.fromEntries(
+    thinkingLevels.map((level) => {
+      const hasMapping = model.thinkingLevelMap && Object.hasOwn(model.thinkingLevelMap, level);
+      const mapping = hasMapping ? model.thinkingLevelMap?.[level] : undefined;
+      const enabled = hasMapping
+        ? mapping !== null
+        : model.supportedThinkingLevels
+          ? model.supportedThinkingLevels.includes(level)
+          : level !== "xhigh" && level !== "max";
+      return [level, {
+        enabled,
+        value: typeof mapping === "string" ? mapping : defaultThinkingLevelValue(level),
+      }];
+    }),
+  ) as Record<AgentThinkingLevel, ThinkingLevelDraftValue>;
+}
+
+function thinkingLevelMapForValues(
+  values: Record<AgentThinkingLevel, ThinkingLevelDraftValue>,
+): NonNullable<ModelProviderModel["thinkingLevelMap"]> {
+  const map: NonNullable<ModelProviderModel["thinkingLevelMap"]> = {};
+  for (const level of thinkingLevels) {
+    const { enabled, value } = values[level];
+    map[level] = enabled
+      ? value.trim() || defaultThinkingLevelValue(level)
+      : null;
+  }
+  return map;
 }
 
 function hostUnavailableMessage(host: RemoteHostSummary): string {

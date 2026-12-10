@@ -55,6 +55,7 @@ export class UiPreferencesStore implements UiPreferencesControls {
       return {
         theme: file.theme,
         sidebarExpanded: file.sidebarExpanded,
+        pinnedConversations: file.pinnedConversations,
       };
     });
   }
