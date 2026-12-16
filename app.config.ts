@@ -13,7 +13,7 @@ export const appConfig = {
   },
   version: "0.1.6",
   /** Version of the separately deployed Linux SSH runtime. */
-  remoteRuntimeVersion: "0.2.15",
+  remoteRuntimeVersion: "0.2.17",
   appId: "com.omnibuddy.desktop",
   homepage: "https://github.com/cuiyuan0710/omnibuddy",
   maintainer: {

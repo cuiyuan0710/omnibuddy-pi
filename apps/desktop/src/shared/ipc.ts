@@ -61,6 +61,7 @@ export const RESOURCE_SETTINGS_READ_TOOLS_CHANNEL = "omnibuddy:resource-settings
 export const RESOURCE_SETTINGS_SET_AGENT_PREAMBLE_CHANNEL = "omnibuddy:resource-settings:set-agent-preamble";
 export const RESOURCE_SETTINGS_SET_NARRATION_MODE_CHANNEL = "omnibuddy:resource-settings:set-narration-mode";
 export const RESOURCE_SETTINGS_SET_CODEMODE_ENABLED_CHANNEL = "omnibuddy:resource-settings:set-codemode-enabled";
+export const RESOURCE_SETTINGS_SET_PLUGIN_ENABLED_CHANNEL = "omnibuddy:resource-settings:set-plugin-enabled";
 export const RESOURCE_SETTINGS_LIST_SKILLS_CHANNEL = "omnibuddy:resource-settings:list-skills";
 export const RESOURCE_SETTINGS_SET_SKILL_ENABLED_CHANNEL = "omnibuddy:resource-settings:set-skill-enabled";
 export const RESOURCE_SETTINGS_READ_MCP_CONFIG_CHANNEL = "omnibuddy:resource-settings:read-mcp-config";

@@ -1,12 +1,13 @@
-import { memo, useEffect, useState, type ReactNode } from "react";
-import type { ConversationRun, ConversationTool } from "@omnibuddy/contracts";
+import { memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import type { AgentToolSettings, ConversationRun, ConversationTool } from "@omnibuddy/contracts";
 import { format, isSameDay, isSameYear, isValid, startOfTomorrow } from "date-fns";
 import { Check, ChevronRight, Copy, Plug, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { Message, MessageAction, MessageActions, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { responseBlocks } from "./response-blocks";
+import { markdownPlugins, MarkdownPluginsContext } from "@/plugins";
+import { responseComponents } from "./response-blocks";
 import { transcriptRows } from "./transcript";
 
 const headingStyle = "py-0.5 text-sm text-muted-foreground";
@@ -104,11 +105,13 @@ function ToolGroup({ tools }: { tools: ConversationTool[] }) {
 }
 
 function Rows({ rows }: { rows: ReturnType<typeof transcriptRows>["process"] }) {
+  const plugins = useContext(MarkdownPluginsContext);
   return rows.map((row) => {
     if (row.type === "tools") return <ToolGroup key={row.key} tools={row.tools} />;
     const content = (
       <MessageResponse
-        components={row.type === "text" ? responseBlocks : undefined}
+        components={row.type === "text" ? responseComponents : undefined}
+        plugins={row.type === "text" ? plugins.response : plugins.standard}
         className="h-auto min-w-0 leading-7 [overflow-wrap:anywhere]"
         mode={row.streaming ? "streaming" : "static"}
         isAnimating={row.streaming}
@@ -193,8 +196,7 @@ const TranscriptRun = memo(function TranscriptRun({ run, today }: { run: Convers
     <Rows rows={process} />
   </>;
   const hasProgress = process.length > 0 || !!run.skill;
-  const tail = process.at(-1);
-  const waiting = run.status === "running" && !tail?.streaming && !(tail?.type === "tools" && tail.tools.some(isActive));
+  const waiting = run.status === "running" && !hasProgress;
   return (
     <>
       {run.prompt && <Message from="user" data-turn-start="">
@@ -219,13 +221,18 @@ const TranscriptRun = memo(function TranscriptRun({ run, today }: { run: Convers
   );
 });
 
-export function Transcript({ runs }: { runs: ConversationRun[] }) {
+export function Transcript({ runs, plugins }: { runs: ConversationRun[]; plugins?: AgentToolSettings["plugins"] }) {
   const [today, setToday] = useState(() => new Date());
+  const markdown = useMemo(() => markdownPlugins(plugins), [plugins]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setToday(new Date()), startOfTomorrow().getTime() - Date.now());
     return () => window.clearTimeout(timer);
   }, [today]);
 
-  return runs.map((run) => <TranscriptRun key={run.id} run={run} today={today} />);
+  return (
+    <MarkdownPluginsContext value={markdown}>
+      {runs.map((run) => <TranscriptRun key={run.id} run={run} today={today} />)}
+    </MarkdownPluginsContext>
+  );
 }

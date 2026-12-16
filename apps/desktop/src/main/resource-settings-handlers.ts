@@ -15,6 +15,7 @@ import {
   setCodemodeEnabled,
   setGlobalSkillEnabled,
   setNarrationMode,
+  setPluginEnabled,
 } from "@omnibuddy/agent-pi";
 import { ProjectDirectories } from "./project-directories.js";
 import {
@@ -23,6 +24,7 @@ import {
   RESOURCE_SETTINGS_SET_AGENT_PREAMBLE_CHANNEL,
   RESOURCE_SETTINGS_SET_CODEMODE_ENABLED_CHANNEL,
   RESOURCE_SETTINGS_SET_NARRATION_MODE_CHANNEL,
+  RESOURCE_SETTINGS_SET_PLUGIN_ENABLED_CHANNEL,
   RESOURCE_SETTINGS_SET_SKILL_ENABLED_CHANNEL,
   RESOURCE_SETTINGS_READ_MCP_CONFIG_CHANNEL,
   RESOURCE_SETTINGS_RELOAD_CHANNEL,
@@ -81,6 +83,10 @@ export function registerResourceSettingsHandlers(
         setCodemodeEnabled(resourcesDir, enabled);
         await invalidateLocalResources();
       }),
+      setPluginEnabled: remote?.setPluginEnabled ?? (async (pluginId, enabled) => {
+        setPluginEnabled(resourcesDir, pluginId, enabled);
+        await invalidateLocalResources();
+      }),
       listSkills: async (projectId): Promise<AgentSkillsList> => {
         const cwd = await projectCwdFor(projectId, target);
         return remote
@@ -119,6 +125,10 @@ export function registerResourceSettingsHandlers(
   ipcMain.handle(RESOURCE_SETTINGS_SET_CODEMODE_ENABLED_CHANNEL, (event, target: unknown, enabled: unknown) => {
     if (typeof enabled !== "boolean") throw new Error("Code Mode 启用设置无效。");
     return withControls(event, target).setCodemodeEnabled(enabled);
+  });
+  ipcMain.handle(RESOURCE_SETTINGS_SET_PLUGIN_ENABLED_CHANNEL, (event, target: unknown, pluginId: unknown, enabled: unknown) => {
+    if (typeof enabled !== "boolean") throw new Error("插件启用设置无效。");
+    return withControls(event, target).setPluginEnabled(requiredString(pluginId, "插件标识"), enabled);
   });
   ipcMain.handle(RESOURCE_SETTINGS_LIST_SKILLS_CHANNEL, (event, target: unknown, projectId: unknown) => {
     const validatedProjectId = projectId === undefined ? undefined : requiredString(projectId, "项目 ID");

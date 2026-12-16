@@ -27,13 +27,14 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { diagramPlugins } from "@/plugins";
 import { SegmentedSettingRow } from "./segmented-setting-row";
 import { SettingsItemActions, SettingsRemovalDialog } from "./settings-removal";
 import { useSettingsCache, type SettingsCache } from "./use-settings-cache";
 
 interface ResourceSettingsPanelProps {
   runtime: UiRuntime;
-  resourceType: "tools" | "skills" | "mcp";
+  resourceType: keyof typeof RESOURCE_LABELS;
   toolCache: SettingsCache<AgentToolSettings>;
   hosts: RemoteHostSummary[];
   hostsLoading: boolean;
@@ -45,6 +46,7 @@ type McpEditor = { targetKey: string; serverName?: string };
 
 const RESOURCE_LABELS = {
   tools: { name: "智能体", suffix: "" },
+  plugins: { name: "图表与图示", suffix: "" },
   skills: { name: "技能", suffix: "Skills" },
   mcp: { name: "连接器", suffix: "MCP" },
 };
@@ -789,6 +791,29 @@ function AgentPreambleSetting({ settings, busy, onSave }: {
   );
 }
 
+function AgentSwitch({ name, title = name, description, ...switchProps }: {
+  name: string;
+  title?: string;
+  description: string;
+  checked: boolean;
+  disabled?: boolean;
+  onCheckedChange: (enabled: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <div className="min-w-0">
+        <h3 className="text-sm font-medium">{title}</h3>
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p>
+      </div>
+      <Switch
+        aria-label={name}
+        className="transition-none [&_[data-slot=switch-thumb]]:transition-none"
+        {...switchProps}
+      />
+    </div>
+  );
+}
+
 function CodeModeSetting({ enabled, busy, targetTitle, onChange }: {
   enabled: boolean;
   busy: boolean;
@@ -798,21 +823,14 @@ function CodeModeSetting({ enabled, busy, targetTitle, onChange }: {
   const [confirming, setConfirming] = useState(false);
   return (
     <>
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h3 className="text-sm font-medium">Code Mode（脚本执行）</h3>
-          <p className="mt-1 text-xs leading-5 text-muted-foreground">
-            让 Agent 在沙箱中用 JavaScript 调用多个工具，筛选并汇总结果。
-          </p>
-        </div>
-        <Switch
-          aria-label="Code Mode"
-          className="transition-none [&_[data-slot=switch-thumb]]:transition-none"
-          checked={enabled}
-          disabled={busy}
-          onCheckedChange={(next) => next ? onChange(true) : setConfirming(true)}
-        />
-      </div>
+      <AgentSwitch
+        name="Code Mode"
+        title="Code Mode（脚本执行）"
+        description="让 Agent 在沙箱中用 JavaScript 调用多个工具，筛选并汇总结果。"
+        checked={enabled}
+        disabled={busy}
+        onCheckedChange={(next) => next ? onChange(true) : setConfirming(true)}
+      />
       <SettingsRemovalDialog
         open={confirming}
         busy={busy}
@@ -860,7 +878,7 @@ export function ResourceSettingsPanel({ active, project, ...props }: ResourceSet
   const refresh = useCallback(async (force = false) => {
     if (!targetAvailable || !activeControls) return;
     try {
-      if (resourceType === "tools") {
+      if (resourceType === "tools" || resourceType === "plugins") {
         await enqueueForTarget(() => loadTools(targetKey, () => activeControls.readToolSettings(), force));
       } else if (resourceType === "skills") {
         await loadSkills(skillKey, () => activeControls.listSkills(skillProjectId), force);
@@ -868,7 +886,12 @@ export function ResourceSettingsPanel({ active, project, ...props }: ResourceSet
         await enqueueForTarget(() => loadMcp(targetKey, () => activeControls.readMcpConfig(), force));
       }
     } catch (error) {
-      const message = { tools: "智能体设置读取失败", skills: "技能目录读取失败", mcp: "连接器配置读取失败" };
+      const message = {
+        tools: "智能体设置读取失败",
+        plugins: "图表与图示设置读取失败",
+        skills: "技能目录读取失败",
+        mcp: "连接器配置读取失败",
+      };
       toast.error(message[resourceType], { description: errorMessage(error) });
     }
   }, [activeControls, enqueueForTarget, loadMcp, loadSkills, loadTools, resourceType, skillKey, skillProjectId, targetAvailable, targetKey]);
@@ -923,6 +946,7 @@ const ResourceSettingsView = memo(function ResourceSettingsView({
   const [updatingSkills, setUpdatingSkills] = useState<Set<string>>(() => new Set());
   const [savingTools, setSavingTools] = useState(false);
   const [pendingNarration, setPendingNarration] = useState<Record<string, { mode: AgentNarrationMode } | undefined>>({});
+  const [pendingPlugins, setPendingPlugins] = useState<Record<string, { enabled: boolean } | undefined>>({});
   const [pendingMcpToggles, setPendingMcpToggles] = useState<Record<string, { enabled: boolean; count: number }>>({});
   const [removingMcpName, setRemovingMcpName] = useState<string | null>(null);
   const [removingMcp, setRemovingMcp] = useState(false);
@@ -931,7 +955,12 @@ const ResourceSettingsView = memo(function ResourceSettingsView({
   const toolSettings = toolCache.entries[targetKey]?.value;
   const selectedMode = pendingNarration[targetKey]?.mode ?? toolSettings?.narrationMode;
   const narration = NARRATION_OPTIONS.find((option) => option.value === selectedMode);
-  const entry = { tools: toolCache.entries[targetKey], skills: skillCache.entries[skillKey], mcp: mcpCache.entries[targetKey] }[resourceType];
+  const entry = {
+    tools: toolCache.entries[targetKey],
+    plugins: toolCache.entries[targetKey],
+    skills: skillCache.entries[skillKey],
+    mcp: mcpCache.entries[targetKey],
+  }[resourceType];
   const refreshKey = resourceType === "skills" ? skillKey : targetKey;
   const refreshAction = refreshActions[refreshKey];
   const scanningSkills = resourceType === "skills" && refreshAction === "refresh";
@@ -1011,6 +1040,22 @@ const ResourceSettingsView = memo(function ResourceSettingsView({
       toast.error("Code Mode 设置未保存", { description: errorMessage(error) });
     } finally {
       setSavingTools(false);
+    }
+  }
+
+  async function updatePluginEnabled(pluginId: string, name: string, enabled: boolean) {
+    if (!activeControls || !toolSettings) return;
+    const key = `${targetKey}:${pluginId}`;
+    const change = { enabled };
+    setPendingPlugins((current) => ({ ...current, [key]: change }));
+    try {
+      await enqueueForTarget(() => activeControls.setPluginEnabled(pluginId, enabled));
+      const current = toolCache.get(targetKey) ?? toolSettings;
+      toolCache.put(targetKey, { ...current, plugins: { ...current.plugins, [pluginId]: enabled } });
+    } catch (error) {
+      toast.error(`${name} 设置未保存`, { description: errorMessage(error) });
+    } finally {
+      setPendingPlugins((current) => current[key] === change ? { ...current, [key]: undefined } : current);
     }
   }
 
@@ -1151,9 +1196,9 @@ const ResourceSettingsView = memo(function ResourceSettingsView({
       </ScrollArea>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {resourceType === "mcp" ? (
-          <div className="flex shrink-0 items-center justify-between px-4 py-3 sm:px-5">
-            <h2 className="text-sm font-semibold">{targetTitle} · <ResourceLabel type={resourceType} /></h2>
+        <div className="flex shrink-0 items-center justify-between px-4 py-3 sm:px-5">
+          <h2 className="text-sm font-semibold leading-7">{targetTitle} · <ResourceLabel type={resourceType} /></h2>
+          {resourceType === "mcp" && (
             <div className="flex shrink-0 items-center gap-2">
               <Button
                 type="button"
@@ -1177,23 +1222,21 @@ const ResourceSettingsView = memo(function ResourceSettingsView({
                 添加服务器
               </Button>
             </div>
-          </div>
-        ) : (
-          <div className="flex shrink-0 items-center justify-between px-4 py-3 sm:px-5">
-            <h2 className="text-sm font-semibold">{targetTitle} · <ResourceLabel type={resourceType} /></h2>
+          )}
+          {resourceType === "skills" && (
             <Button
               type="button"
               variant="ghost"
               size="icon-sm"
-              aria-label={resourceType === "skills" ? "重新扫描技能" : "刷新智能体设置"}
+              aria-label="重新扫描技能"
               aria-busy={refreshAction === "refresh"}
-              disabled={!targetAvailable || loading || Boolean(refreshAction) || updatingSkills.size > 0 || savingTools}
+              disabled={!targetAvailable || loading || Boolean(refreshAction) || updatingSkills.size > 0}
               onClick={() => void refreshResources("refresh")}
             >
               <AnimatedRefreshIcon key={refreshKey} refreshing={refreshAction === "refresh"} />
             </Button>
-          </div>
-        )}
+          )}
+        </div>
 
         {!targetAvailable && !hostsLoading && !mcpEditor ? (
           <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
@@ -1244,6 +1287,22 @@ const ResourceSettingsView = memo(function ResourceSettingsView({
                 />
               ) : (
                 <p className="text-xs text-muted-foreground">更新远程运行时后即可设置 Agent 身份。</p>
+              )}
+            </div>
+          </ScrollArea>
+        ) : resourceType === "plugins" ? (
+          <ScrollArea key={targetKey} className="min-h-0 flex-1">
+            <div className="space-y-6 px-4 pb-4 sm:px-5 sm:pb-5">
+              {toolSettings?.plugins ? diagramPlugins.map(({ language, name, description }) => (
+                <AgentSwitch
+                  key={language}
+                  name={name}
+                  description={description}
+                  checked={pendingPlugins[`${targetKey}:${language}`]?.enabled ?? toolSettings.plugins?.[language] ?? true}
+                  onCheckedChange={(enabled) => void updatePluginEnabled(language, name, enabled)}
+                />
+              )) : (
+                <p className="text-xs text-muted-foreground">更新远程运行时后即可设置图表插件。</p>
               )}
             </div>
           </ScrollArea>

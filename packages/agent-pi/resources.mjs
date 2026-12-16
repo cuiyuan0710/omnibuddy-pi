@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,13 @@ import {
 import { createNarrationExtension, isAgentNarrationMode } from "./src/narration.ts";
 
 const PROJECT_RESOURCE_DIRECTORY = ".omnibuddy";
-const BUILTIN_SKILLS_DIRECTORY = join(dirname(fileURLToPath(import.meta.url)), "builtin-skills");
+const RESOURCE_DIRECTORY = dirname(fileURLToPath(import.meta.url));
+const BUILTIN_SKILLS_DIRECTORY = join(RESOURCE_DIRECTORY, "builtin-skills");
+const PLUGIN_DIRECTORY = join(RESOURCE_DIRECTORY, "plugins");
+const PLUGIN_IDS = readdirSync(PLUGIN_DIRECTORY, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name)
+  .sort();
 const DEFAULT_AGENT_PREAMBLE = "你是 OmniBuddy，一名智能工作助手，用户通过图形化聊天页面与你交互。你可以帮助用户处理日常事务、整理信息、分析数据和开发软件。";
 
 export function builtinSkillsDirectory() {
@@ -51,6 +57,7 @@ function readToolSettingsFile(resourcesDir) {
   try {
     const settings = JSON.parse(readFileSync(path, "utf8"));
     if (!isRecord(settings) || (settings.preamble !== undefined && typeof settings.preamble !== "string")
+      || (settings.plugins !== undefined && !isRecord(settings.plugins))
       || (settings.codemode !== undefined && !isRecord(settings.codemode))
       || (settings.codemode?.enabled !== undefined && typeof settings.codemode.enabled !== "boolean")) {
       throw new Error("工具设置格式无效。");
@@ -66,6 +73,7 @@ export function readToolSettings(resourcesDir) {
   const settings = readToolSettingsFile(resourcesDir);
   return {
     codemode: { enabled: settings.codemode?.enabled ?? true },
+    plugins: Object.fromEntries(PLUGIN_IDS.map((id) => [id, settings.plugins?.[id] !== false])),
     narrationMode: isAgentNarrationMode(settings.narrationMode) ? settings.narrationMode : "auto",
     preamble: settings.preamble?.trim() || DEFAULT_AGENT_PREAMBLE,
     defaultPreamble: DEFAULT_AGENT_PREAMBLE,
@@ -95,6 +103,13 @@ export function setCodemodeEnabled(resourcesDir, enabled) {
   if (typeof enabled !== "boolean") throw new Error("Code Mode 启用状态必须是布尔值。");
   const settings = readToolSettingsFile(resourcesDir);
   settings.codemode = { ...settings.codemode, enabled };
+  writeToolSettings(resourcesDir, settings);
+}
+
+export function setPluginEnabled(resourcesDir, pluginId, enabled) {
+  if (!PLUGIN_IDS.includes(pluginId) || typeof enabled !== "boolean") throw new Error("插件启用设置无效。");
+  const settings = readToolSettingsFile(resourcesDir);
+  settings.plugins = { ...settings.plugins, [pluginId]: enabled };
   writeToolSettings(resourcesDir, settings);
 }
 
@@ -191,9 +206,18 @@ export function saveGlobalMcpConfig(resourcesDir, text) {
   atomicWrite(path, text.endsWith("\n") ? text : `${text}\n`);
 }
 
+// Only bundled plugins can contribute instructions, never the active workspace.
+function loadPluginPrompts(plugins) {
+  return PLUGIN_IDS.filter((id) => plugins[id])
+    .map((name) => join(PLUGIN_DIRECTORY, name, "prompt.md"))
+    .filter(existsSync)
+    .map((file) => readFileSync(file, "utf8").trim())
+    .filter(Boolean);
+}
+
 export async function createOmniResourceLoader({ cwd, agentDir, resourcesDir, builtinSkillsDir, openUrl }) {
   const settingsManager = SettingsManager.create(cwd, agentDir);
-  const { codemode: { enabled: codemodeEnabled }, preamble } = readToolSettings(resourcesDir);
+  const { codemode: { enabled: codemodeEnabled }, plugins, preamble } = readToolSettings(resourcesDir);
   const roots = skillRoots(resourcesDir, cwd, builtinSkillsDir);
   const globalSettings = readSkillSettings(globalSkillSettingsPath(resourcesDir));
   const skillPaths = roots.map(({ path }) => path).filter((path) => existsSync(path));
@@ -247,6 +271,7 @@ export async function createOmniResourceLoader({ cwd, agentDir, resourcesDir, bu
     cwd,
     agentDir,
     settingsManager,
+    appendSystemPromptOverride: (base) => [...base, ...loadPluginPrompts(plugins)],
     noSkills: true,
     additionalSkillPaths: skillPaths,
     skillsOverride: (result) => ({

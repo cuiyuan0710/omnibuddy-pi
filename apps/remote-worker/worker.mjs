@@ -8,7 +8,7 @@ import { format } from "node:util";
 // Keep the runtime version available without starting a Pi session.  The
 // desktop client uses this lightweight command to distinguish a preinstalled
 // worker from a container that still needs the OmniBuddy runtime.
-const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.15";
+const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.17";
 if (process.argv.includes("--version")) {
   process.stdout.write(`${JSON.stringify({
     name: "omnibuddy-remote-worker",
@@ -404,6 +404,10 @@ async function handleRequest(request) {
       return { updated: true };
     case "resource-set-codemode-enabled":
       resourceSettings.setCodemodeEnabled(agentDir, request.enabled);
+      await invalidateResourceSessions();
+      return { updated: true };
+    case "resource-set-plugin-enabled":
+      resourceSettings.setPluginEnabled(agentDir, request.pluginId, request.enabled);
       await invalidateResourceSessions();
       return { updated: true };
     case "resource-list-skills": {

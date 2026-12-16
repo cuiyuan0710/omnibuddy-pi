@@ -29,6 +29,7 @@ export {
   setCodemodeEnabled,
   setGlobalSkillEnabled,
   setNarrationMode,
+  setPluginEnabled,
 } from "../resources.mjs";
 
 /** Pi SDK host configuration kept out of UI and transport packages. */

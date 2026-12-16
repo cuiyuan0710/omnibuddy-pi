@@ -14,8 +14,8 @@ import { useStickToBottom } from "use-stick-to-bottom";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
+import { MarkdownPluginsContext } from "@/plugins";
 import { blockAction, blockActions, blockHeader } from "./response-block-styles";
-import { ResponseMermaid } from "./response-mermaid";
 
 function BlockScrollArea({ children, maxHeight, framed = true }: {
   children: ReactNode;
@@ -92,14 +92,14 @@ function ResponseTable({ node: _node, className, ...props }: ComponentProps<"tab
 
 function ResponsePre({ children }: ComponentProps<"pre"> & ExtraProps) {
   const context = useContext(StreamdownContext);
+  const { response } = useContext(MarkdownPluginsContext);
   if (!isValidElement<ComponentProps<"code"> & { "data-block"?: string }>(children)) return children;
 
   // Preserve Streamdown's fenced-code marker, syntax plugin and fence metadata.
   const block = cloneElement(children, { "data-block": "true" });
   const language = children.props.className?.match(/language-([^\s]+)/)?.[1] ?? "txt";
   const code = children.props.children;
-  if (typeof code !== "string") return block;
-  if (language === "mermaid") return <ResponseMermaid code={code} />;
+  if (typeof code !== "string" || response.renderers.some((item) => item.language === language)) return block;
 
   return (
     <div className="response-code corner-squircle my-4 min-w-0 overflow-hidden rounded-lg border bg-background" dir="ltr">
@@ -139,4 +139,4 @@ function ResponsePre({ children }: ComponentProps<"pre"> & ExtraProps) {
   );
 }
 
-export const responseBlocks = { table: ResponseTable, pre: ResponsePre } satisfies Components;
+export const responseComponents = { table: ResponseTable, pre: ResponsePre } satisfies Components;

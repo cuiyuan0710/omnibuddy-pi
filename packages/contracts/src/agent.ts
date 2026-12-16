@@ -297,6 +297,8 @@ export type AgentNarrationMode = "auto" | "concise" | "detailed";
 
 export interface AgentToolSettings {
   codemode: { enabled: boolean };
+  /** Bundled plugins keyed by Markdown fence language. Absent on older remote workers. */
+  plugins?: Record<string, boolean>;
   /** Absent on older remote workers that do not support narration settings. */
   narrationMode?: AgentNarrationMode;
   preamble: string;
@@ -307,6 +309,7 @@ export interface AgentToolSettings {
 export interface AgentResourceSettingsControls {
   readToolSettings(): Promise<AgentToolSettings>;
   setCodemodeEnabled(enabled: boolean): Promise<void>;
+  setPluginEnabled(pluginId: string, enabled: boolean): Promise<void>;
   setNarrationMode(mode: AgentNarrationMode): Promise<void>;
   setAgentPreamble(preamble: string): Promise<void>;
   /** Lists host Skills and, when supplied, the registered project's Skills. */

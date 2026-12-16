@@ -439,6 +439,7 @@ export class RemoteHostManager {
       setAgentPreamble: async (preamble) => { await request("set-agent-preamble", { preamble }); },
       setNarrationMode: async (mode) => { await request("set-narration-mode", { mode }); },
       setCodemodeEnabled: async (enabled) => { await request("set-codemode-enabled", { enabled }); },
+      setPluginEnabled: async (pluginId, enabled) => { await request("set-plugin-enabled", { pluginId, enabled }); },
       listSkills: (cwd) => request<AgentSkillsList>("list-skills", cwd ? { cwd } : {}),
       setSkillEnabled: async (skillId, enabled, cwd) => {
         await request("set-skill-enabled", { skillId, enabled, ...(cwd ? { cwd } : {}) });

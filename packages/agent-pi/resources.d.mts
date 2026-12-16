@@ -23,6 +23,7 @@ export function readToolSettings(resourcesDir: string): AgentToolSettings;
 export function setAgentPreamble(resourcesDir: string, preamble: string): void;
 export function setNarrationMode(resourcesDir: string, mode: AgentNarrationMode): void;
 export function setCodemodeEnabled(resourcesDir: string, enabled: boolean): void;
+export function setPluginEnabled(resourcesDir: string, pluginId: string, enabled: boolean): void;
 export function saveGlobalMcpConfig(resourcesDir: string, text: string): void;
 export function createOmniResourceLoader(options: {
   cwd: string;

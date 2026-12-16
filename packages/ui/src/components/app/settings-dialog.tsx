@@ -1,4 +1,4 @@
-import { Blocks, Bot, Box, Plug, Server, Settings, Settings2 } from "lucide-react";
+import { Blocks, Bot, Box, ChartNoAxesCombined, Plug, Server, Settings, Settings2 } from "lucide-react";
 import type { AgentToolSettings, RemoteHostSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -13,14 +13,21 @@ import { AppearancePanel } from "@/components/app/settings/appearance-panel";
 import { GeneralPanel } from "@/components/app/settings/general-panel";
 import { ModelsPanel } from "@/components/app/settings/models-panel";
 import { ResourceLabel, ResourceSettingsPanel } from "@/components/app/settings/resources-panel";
-import { useSettingsCache } from "@/components/app/settings/use-settings-cache";
+import { useSettingsCache, type SettingsCache } from "@/components/app/settings/use-settings-cache";
 import { RemoteHostSettingsPanel } from "@/features/agent/remote-host-dialog";
 
-type SettingsSection = "general" | "appearance" | "models" | "tools" | "skills" | "mcp" | "ssh-hosts";
+const RESOURCE_PAGES = [
+  { type: "tools", icon: Bot },
+  { type: "plugins", icon: ChartNoAxesCombined },
+  { type: "skills", icon: Blocks },
+  { type: "mcp", icon: Plug },
+] as const;
+type SettingsSection = "general" | "appearance" | "models" | (typeof RESOURCE_PAGES)[number]["type"] | "ssh-hosts";
 const EMPTY_HOSTS: RemoteHostSummary[] = [];
 
 interface SettingsDialogProps {
   runtime: UiRuntime;
+  toolCache: SettingsCache<AgentToolSettings>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialSection: "general" | "ssh-hosts";
@@ -59,13 +66,12 @@ function SettingsPage({ active, children }: { active: boolean; children: ReactNo
 }
 
 function SettingsPages({
-  runtime, open, initialSection, onModelsChanged, skillProject,
+  runtime, toolCache, open, initialSection, onModelsChanged, skillProject,
 }: Omit<SettingsDialogProps, "onOpenChange">) {
   const [section, onSectionChange] = useState<SettingsSection>(initialSection);
   const [modelTargetKey, setModelTargetKey] = useState("local");
   const [resourceTargetKey, setResourceTargetKey] = useState(() => skillProject?.hostId ? `remote:${skillProject.hostId}` : "local");
   const { entries, load } = useSettingsCache<RemoteHostSummary[]>();
-  const toolCache = useSettingsCache<AgentToolSettings>();
   const hosts = entries.hosts?.value ?? EMPTY_HOSTS;
   const hostsChanged = useRef(false);
 
@@ -139,33 +145,18 @@ function SettingsPages({
             >
               AI 能力
             </h2>
-            <button
-              type="button"
-              aria-current={section === "tools" ? "page" : undefined}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${section === "tools" ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"}`}
-              onClick={() => onSectionChange("tools")}
-            >
-              <Bot aria-hidden="true" className="size-4 shrink-0" />
-              <ResourceLabel type="tools" />
-            </button>
-            <button
-              type="button"
-              aria-current={section === "skills" ? "page" : undefined}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${section === "skills" ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"}`}
-              onClick={() => onSectionChange("skills")}
-            >
-              <Blocks aria-hidden="true" className="size-4 shrink-0" />
-              <ResourceLabel type="skills" />
-            </button>
-            <button
-              type="button"
-              aria-current={section === "mcp" ? "page" : undefined}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${section === "mcp" ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"}`}
-              onClick={() => onSectionChange("mcp")}
-            >
-              <Plug aria-hidden="true" className="size-4 shrink-0" />
-              <ResourceLabel type="mcp" />
-            </button>
+            {RESOURCE_PAGES.map(({ type, icon: Icon }) => (
+              <button
+                key={type}
+                type="button"
+                aria-current={section === type ? "page" : undefined}
+                className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${section === type ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"}`}
+                onClick={() => onSectionChange(type)}
+              >
+                <Icon aria-hidden="true" className="size-4 shrink-0" />
+                <ResourceLabel type={type} />
+              </button>
+            ))}
           </div>
         ) : null}
 
@@ -204,7 +195,7 @@ function SettingsPages({
           />
         </SettingsPage>
       )}
-      {runtime.resourceSettings && (["tools", "skills", "mcp"] as const).map((type) => (
+      {runtime.resourceSettings && RESOURCE_PAGES.map(({ type }) => (
         <SettingsPage key={type} active={section === type}>
           <ResourceSettingsPanel
             runtime={runtime}

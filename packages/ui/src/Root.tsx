@@ -7,6 +7,7 @@ import { UpdatePrompt } from "@/features/about/update-prompt";
 import { AppSidebar, type WorkspaceSection } from "@/components/app/app-sidebar";
 import { AppTitleBar } from "@/components/app/app-title-bar";
 import { SettingsDialog } from "@/components/app/settings-dialog";
+import { useSettingsCache } from "@/components/app/settings/use-settings-cache";
 import { AgentWorkspacePanel } from "@/features/agent/agent-workspace-panel";
 import { CapabilityCenterPanel } from "@/features/capabilities/capability-center-panel";
 import { UiShowcasePanel } from "@/features/showcase/ui-showcase-panel";
@@ -16,8 +17,7 @@ import {
 } from "./components/ui/sidebar";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { ResolvedThemeContext, useTheme } from "@/hooks/use-theme";
-import type { UiRuntime } from "@omnibuddy/contracts";
-import type { ConversationSummary, WorkspaceProject } from "@omnibuddy/contracts";
+import type { AgentToolSettings, ConversationSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
 import { useShellStore } from "@/stores/shell-store";
 
 interface RootProps {
@@ -42,6 +42,7 @@ export function Root({ runtime }: RootProps) {
   const [projectRefreshToken, setProjectRefreshToken] = useState(0);
   const [modelSettingsRevision, setModelSettingsRevision] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const toolCache = useSettingsCache<AgentToolSettings>();
   const [settingsEntry, setSettingsEntry] = useState<"general" | "ssh-hosts">("general");
   const handleConversationRunEnded = useCallback(() => {
     setProjectRefreshToken((value) => value + 1);
@@ -91,6 +92,7 @@ export function Root({ runtime }: RootProps) {
           <UpdatePrompt updater={runtime.updater} appName={runtime.appName} />
           <SettingsDialog
             runtime={runtime}
+            toolCache={toolCache}
             open={settingsOpen}
             onOpenChange={setSettingsOpen}
             initialSection={settingsEntry}
@@ -166,6 +168,7 @@ export function Root({ runtime }: RootProps) {
                 {activeSection === "agent" ? (
                   <AgentWorkspacePanel
                     runtime={runtime}
+                    toolCache={toolCache}
                     appName={runtime.appName}
                     projectName={selectedProject?.name}
                     projectId={selectedProject?.hostId ? undefined : selectedProject?.id}

@@ -3,6 +3,7 @@ import type {
   AgentModelOption,
   AgentModelSelection,
   AgentThinkingLevel,
+  AgentToolSettings,
   ContextUsageInfo,
   ConversationRun,
   ConversationSummary,
@@ -15,6 +16,7 @@ import { Check, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import type { StickToBottomContext } from "use-stick-to-bottom";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
+import type { SettingsCache } from "@/components/app/settings/use-settings-cache";
 import { ConversationMinimap } from "./conversation-minimap";
 import { ConversationToolbar } from "./conversation-toolbar";
 import { HistoryContent } from "./history-content";
@@ -35,7 +37,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { useShellStore } from "@/stores/shell-store";
 
 const RECENT_VIEW_LIMIT = 3;
-type ConversationView = { key: string; sessionId?: string; runs: ConversationRun[] };
+type ConversationView = { key: string; targetKey: string; sessionId?: string; runs: ConversationRun[] };
 
 function conversationKey(hostId?: string, cwd?: string, sessionId?: string) {
   return JSON.stringify([hostId, cwd, sessionId]);
@@ -52,6 +54,7 @@ function draftThinkingLevel(levels: AgentThinkingLevel[], preferred: ThinkingLev
 /** Agent composer and ordered transcript shared by local and remote sessions. */
 export function AgentWorkspacePanel({
   runtime,
+  toolCache,
   appName,
   projectName,
   projectId,
@@ -65,6 +68,7 @@ export function AgentWorkspacePanel({
   onConversationCreated,
 }: {
   runtime: UiRuntime;
+  toolCache: SettingsCache<AgentToolSettings>;
   appName: string;
   projectName?: string;
   projectId?: string;
@@ -80,8 +84,15 @@ export function AgentWorkspacePanel({
   const assistantFontSize = useShellStore((state) => state.assistantFontSize);
   const defaultThinkingLevel = useShellStore((state) => state.defaultThinkingLevel);
   const contextKey = conversationKey(selectedHostId, selectedConversation?.cwd ?? selectedCwd, selectedConversation?.id);
+  const targetKey = selectedHostId ? `remote:${selectedHostId}` : "local";
+  const { load: loadTools } = toolCache;
+  useEffect(() => {
+    const controls = runtime.resourceSettings?.forTarget(selectedHostId ? { kind: "remote", hostId: selectedHostId } : { kind: "local" });
+    if (!controls) return;
+    void loadTools(targetKey, () => controls.readToolSettings()).catch(() => toast.error("智能体设置读取失败"));
+  }, [loadTools, runtime.resourceSettings, selectedHostId, targetKey]);
   const [views, setViews] = useState<ConversationView[]>(() => [
-    { key: contextKey, sessionId: selectedConversation?.id, runs: [] },
+    { key: contextKey, targetKey, sessionId: selectedConversation?.id, runs: [] },
   ]);
   const { runs } = views[0];
   const activeConversation = useRef<StickToBottomContext>(null);
@@ -211,14 +222,14 @@ export function AgentWorkspacePanel({
     setViews((previous) => {
       if (previous[0].key === contextKey) return previous;
       const current = previous.find((view) => view.key === contextKey) ?? {
-        key: contextKey, sessionId, runs: created ? previous[0].runs : [],
+        key: contextKey, targetKey, sessionId, runs: created ? previous[0].runs : [],
       };
       const recent = previous.filter((view) =>
         view.sessionId && view.key !== contextKey && view.runs.length > 0 && view.runs.at(-1)?.status !== "running",
       );
       return [current, ...recent.slice(0, RECENT_VIEW_LIMIT - 1)];
     });
-  }, [contextKey, selectedConversation?.id]);
+  }, [contextKey, selectedConversation?.id, targetKey]);
 
   useEffect(() => {
     const conversation = selectedConversation;
@@ -469,7 +480,7 @@ export function AgentWorkspacePanel({
                   scrollClassName="px-4"
                   className="mx-auto w-full max-w-4xl gap-6 px-0 pt-5 pb-8"
                 >
-                  <Transcript runs={view.runs} />
+                  <Transcript runs={view.runs} plugins={toolCache.entries[view.targetKey]?.value?.plugins} />
                 </ConversationContent>
                 <ConversationScrollButton aria-label="回到最新消息" />
               </HistoryContent>
