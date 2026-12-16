@@ -57,7 +57,7 @@ function controlsFor(
 export function registerModelSettingsHandlers(
   agentDir: string,
   remoteHosts: RemoteHostManager,
-  invalidateLocalSessions: () => void,
+  invalidateLocalSessions: () => void | Promise<void>,
 ): void {
   const local = new PiModelSettings(agentDir, invalidateLocalSessions);
   const withControls = (

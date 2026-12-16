@@ -54,6 +54,8 @@ export class UiPreferencesStore implements UiPreferencesControls {
       const file = await this.read();
       return {
         theme: file.theme,
+        assistantFontSize: file.assistantFontSize,
+        defaultThinkingLevel: file.defaultThinkingLevel,
         sidebarExpanded: file.sidebarExpanded,
         pinnedConversations: file.pinnedConversations,
       };

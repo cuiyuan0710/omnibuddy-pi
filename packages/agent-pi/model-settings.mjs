@@ -3,7 +3,7 @@ import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { builtinProviders, getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
-import { ModelRuntime, readStoredCredential } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 const builtinProviderIds = new Set(builtinProviders().map((provider) => provider.id));
 const versionedProviderApis = new Set(["openai-completions", "openai-responses"]);
@@ -19,10 +19,13 @@ export class PiModelSettings {
   }
 
   async listProviders() {
-    const runtime = await this.createRuntime();
-    const config = await readJson(this.modelsPath);
+    const [runtime, config, modelPrefs] = await Promise.all([
+      this.createRuntime(),
+      readJson(this.modelsPath),
+      readJson(this.modelPrefsPath),
+    ]);
+    const credentialTypes = new Map((await runtime.listCredentials()).map(({ providerId, type }) => [providerId, type]));
     const configuredProviders = config.providers ?? {};
-    const modelPrefs = await readJson(this.modelPrefsPath);
     const disabledModelsByProvider = objectOrEmpty(modelPrefs.hiddenModels);
     return runtime.getProviders().map((provider) => {
       const models = runtime.getModels(provider.id);
@@ -33,14 +36,14 @@ export class PiModelSettings {
           : [],
       );
       const configuredModelOverrides = objectOrEmpty(configured?.modelOverrides);
-      const credential = readStoredCredential(provider.id, this.authPath);
       return {
         id: provider.id,
         name: provider.name || provider.id,
         custom: Boolean(configured?.models && isCustomProvider(runtime, provider.id)),
         configured: runtime.getProviderAuthStatus(provider.id).configured,
-        credentialSaved: Boolean(credential),
-        apiKeySaved: credential?.type === "api_key",
+        credentialSaved: credentialTypes.has(provider.id),
+        apiKeySaved: credentialTypes.get(provider.id) === "api_key",
+        modelApis: [...new Set(models.map((model) => model.api))],
         ...(typeof configured?.baseUrl === "string" ? { baseUrl: configured.baseUrl } : {}),
         ...(typeof configured?.api === "string"
           ? { api: configured.api }

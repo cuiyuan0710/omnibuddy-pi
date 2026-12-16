@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, realpath, unlink } from "node:fs/promises";
+import { mkdir, readdir, realpath, stat, unlink } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { format } from "node:util";
@@ -8,12 +8,12 @@ import { format } from "node:util";
 // Keep the runtime version available without starting a Pi session.  The
 // desktop client uses this lightweight command to distinguish a preinstalled
 // worker from a container that still needs the OmniBuddy runtime.
-const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.8";
+const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.15";
 if (process.argv.includes("--version")) {
   process.stdout.write(`${JSON.stringify({
     name: "omnibuddy-remote-worker",
     version: workerVersion,
-    protocolVersion: 3,
+    protocolVersion: 4,
     node: process.versions.node,
   })}\n`);
   process.exit(0);
@@ -24,7 +24,10 @@ const { getSupportedThinkingLevels } = await import("@earendil-works/pi-ai");
 const { PiModelSettings, createAgentModelRuntime } = await import("./model-settings.mjs");
 const workspaceRoot = await realpath(process.env.OMNIBUDDY_WORKSPACE_ROOT ?? "/workspaces");
 const agentDir = resolve(process.env.OMNIBUDDY_AGENT_DIR ?? "/var/lib/omnibuddy/agent");
+process.env.PI_CODING_AGENT_DIR = agentDir;
 await mkdir(agentDir, { recursive: true });
+const { readPiRuns, runPiPrompt } = await import("./transcript.ts");
+const resourceSettings = await import("./resources.mjs");
 
 // stdout is the machine-readable SSH protocol; keep library diagnostics on stderr.
 for (const method of ["log", "info", "debug", "warn", "error"]) {
@@ -38,15 +41,29 @@ const activeBySession = new Map();
 const staleSessions = new Set();
 const deletingSessions = new Set();
 let sequence = 0;
-const modelSettings = new PiModelSettings(agentDir, () => {
+const disposePiSession = async (session) => {
+  try {
+    await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+  } catch {
+    // A failed extension shutdown must not prevent SDK disposal.
+  } finally {
+    session.dispose();
+  }
+};
+
+const invalidateResourceSessions = async () => {
+  await Promise.allSettled([...pendingSessions.values()].map(({ promise }) => promise));
+  const sessionsToDispose = [];
   for (const [sessionId, { session }] of sessions) {
     if (activeBySession.has(sessionId)) staleSessions.add(sessionId);
     else {
-      session.dispose();
       sessions.delete(sessionId);
+      sessionsToDispose.push(session);
     }
   }
-});
+  await Promise.all(sessionsToDispose.map(disposePiSession));
+};
+const modelSettings = new PiModelSettings(agentDir, invalidateResourceSessions);
 
 function writeLine(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -86,10 +103,16 @@ async function createWorkspace(name) {
 }
 
 async function createConfiguredSession(projectCwd, sessionManager, hasExistingSession) {
+  const resources = await resourceSettings.createOmniResourceLoader({
+    cwd: projectCwd,
+    agentDir,
+    resourcesDir: agentDir,
+  });
   return createAgentSession({
     cwd: projectCwd,
     agentDir,
     sessionManager,
+    ...resources,
     modelRuntime: await createAgentModelRuntime(agentDir, { includeDisabled: hasExistingSession }),
   });
 }
@@ -161,6 +184,19 @@ async function resolveWorkspace(cwd) {
   return actual;
 }
 
+async function resolveExistingWorkspace(cwd) {
+  if (typeof cwd !== "string" || cwd.trim() === "") {
+    throw new Error("A workspace directory is required.");
+  }
+  const candidate = isAbsolute(cwd) ? resolve(cwd) : resolve(workspaceRoot, cwd);
+  if (!isWithinRoot(candidate)) throw new Error("Workspace must be inside /workspaces.");
+  const actual = await realpath(candidate);
+  if (!isWithinRoot(actual) || actual === workspaceRoot || !(await stat(actual)).isDirectory()) {
+    throw new Error("Choose an existing project folder inside /workspaces.");
+  }
+  return actual;
+}
+
 function sessionDirectory(cwd) {
   const normalized = resolve(cwd).replace(/\\/g, "/").normalize("NFC");
   const hash = createHash("sha256").update(normalized, "utf8").digest("hex");
@@ -197,13 +233,14 @@ async function listSessions(cwd) {
   return (await listSessionInfos(projectCwd)).map(toSummary);
 }
 
-async function sessionHistory(cwd, sessionId) {
+async function sessionHistory(cwd, sessionId, format) {
   if (typeof sessionId !== "string" || !sessionId) throw new Error("A session ID is required.");
   const projectCwd = await resolveWorkspace(cwd);
   const directory = sessionDirectory(projectCwd);
   const info = (await listSessionInfos(projectCwd)).find((item) => item.id === sessionId);
   if (!info) return [];
   const manager = SessionManager.open(info.path, directory, projectCwd);
+  if (format === "runs") return readPiRuns(manager.getBranch());
   return manager.getBranch().flatMap((entry) => {
     if (entry.type !== "message") return [];
     const role = entry.message.role;
@@ -232,8 +269,8 @@ async function deleteSession(cwd, sessionId) {
     if (cached && cached.cwd !== projectCwd) throw new Error("Session does not belong to this project.");
     if (activeBySession.has(sessionId)) throw new Error("A running session cannot be deleted.");
     const infos = await SessionManager.list(projectCwd, sessionDirectory(projectCwd));
-    cached?.session.dispose();
     sessions.delete(sessionId);
+    if (cached) await disposePiSession(cached.session);
     await Promise.all(infos.filter((info) => info.id === sessionId).map((info) => unlink(info.path)));
   } finally {
     deletingSessions.delete(sessionId);
@@ -314,11 +351,10 @@ async function startPrompt(request) {
     if (activeBySession.get(request.sessionId) === runId) activeBySession.delete(request.sessionId);
     throw error;
   }
-  const run = { id: request.id, runId, sessionId: request.sessionId, aborted: false, settledAborted: false };
+  const run = { id: request.id, runId, sessionId: request.sessionId, aborted: false };
   activeRuns.set(runId, run);
-
-  const unsubscribe = session.subscribe((event) => {
-    if (event.type === "agent_settled" && event.aborted) run.settledAborted = true;
+  writeLine({ type: "response", id: request.id, ok: true, result: { accepted: true, runId } });
+  void runPiPrompt(session, prompt, runId, () => run.aborted, (event) => {
     writeLine({
       type: "event",
       id: request.id,
@@ -327,21 +363,19 @@ async function startPrompt(request) {
       sequence: ++sequence,
       payload: event,
     });
-  });
-
-  writeLine({ type: "response", id: request.id, ok: true, result: { accepted: true, runId } });
-  void session.prompt(prompt).then(
-    () => finishPrompt(run, true, run.aborted || run.settledAborted ? "cancelled" : "completed"),
+  }).then(
+    (status) => finishPrompt(run, true, status),
     (error) => finishPrompt(run, false, "failed", error),
-  ).finally(unsubscribe);
+  );
 }
 
-function finishPrompt(run, ok, status, error) {
+async function finishPrompt(run, ok, status, error) {
   activeRuns.delete(run.runId);
   if (activeBySession.get(run.sessionId) === run.runId) activeBySession.delete(run.sessionId);
   if (staleSessions.delete(run.sessionId)) {
-    sessions.get(run.sessionId)?.session.dispose();
+    const staleSession = sessions.get(run.sessionId)?.session;
     sessions.delete(run.sessionId);
+    if (staleSession) await disposePiSession(staleSession);
   }
   writeLine({
     type: "response",
@@ -359,6 +393,46 @@ async function handleRequest(request) {
   }
 
   switch (request.command) {
+    case "resource-read-tools":
+      return resourceSettings.readToolSettings(agentDir);
+    case "resource-set-narration-mode":
+      resourceSettings.setNarrationMode(agentDir, request.mode);
+      return { updated: true };
+    case "resource-set-agent-preamble":
+      resourceSettings.setAgentPreamble(agentDir, request.preamble);
+      await invalidateResourceSessions();
+      return { updated: true };
+    case "resource-set-codemode-enabled":
+      resourceSettings.setCodemodeEnabled(agentDir, request.enabled);
+      await invalidateResourceSessions();
+      return { updated: true };
+    case "resource-list-skills": {
+      const cwd = request.cwd === undefined ? undefined : await resolveExistingWorkspace(request.cwd);
+      return resourceSettings.listGlobalSkills(agentDir, { cwd });
+    }
+    case "resource-set-skill-enabled":
+      if (typeof request.skillId !== "string" || !request.skillId.trim() || request.skillId.length > 4096 || typeof request.enabled !== "boolean") {
+        throw new Error("Skill enabled setting is invalid.");
+      }
+      {
+        const cwd = request.cwd === undefined ? undefined : await resolveExistingWorkspace(request.cwd);
+        resourceSettings.setGlobalSkillEnabled(agentDir, request.skillId, request.enabled, { cwd });
+      }
+      await invalidateResourceSessions();
+      return { updated: true };
+    case "resource-read-mcp-config": {
+      return resourceSettings.readGlobalMcpConfig(agentDir);
+    }
+    case "resource-save-mcp-config":
+      if (typeof request.text !== "string" || Buffer.byteLength(request.text, "utf8") > 1024 * 1024) {
+        throw new Error("MCP config must be text no larger than 1 MB.");
+      }
+      resourceSettings.saveGlobalMcpConfig(agentDir, request.text);
+      await invalidateResourceSessions();
+      return { saved: true };
+    case "resource-reload":
+      await invalidateResourceSessions();
+      return { reloaded: true };
     case "model-list": return listModels(request.cwd);
     case "model-get-session": return getModelSettings(request.cwd, request.sessionId);
     case "model-set-session": return setModelSettings(request.cwd, request.sessionId, request.settings);
@@ -399,7 +473,7 @@ async function handleRequest(request) {
     case "list-sessions":
       return listSessions(request.cwd);
     case "session-history":
-      return sessionHistory(request.cwd, request.sessionId);
+      return sessionHistory(request.cwd, request.sessionId, request.format);
     case "delete-session":
       return deleteSession(request.cwd, request.sessionId);
     case "prompt":
@@ -438,4 +512,6 @@ for await (const line of input) {
   }
 }
 
-for (const { session } of sessions.values()) session.dispose();
+const sessionsToDispose = [...sessions.values()].map(({ session }) => session);
+sessions.clear();
+await Promise.all(sessionsToDispose.map(disposePiSession));

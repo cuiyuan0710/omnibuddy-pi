@@ -7,7 +7,7 @@
     "dev": "bun run build && electron .",
     "build": "bun run clean:build && bun run build:main && bun run build:preload && bun run build:renderer",
     "clean:build": "bun run scripts/clean-build.ts",
-    "build:main": "bun build ./src/main/index.ts --target=node --format=esm --external electron --external ssh2 --outfile ./dist/main/index.mjs",
+    "build:main": "bun run scripts/build-main.ts",
     "build:preload": "bun build ./src/preload/index.ts --target=node --format=cjs --external electron --outfile ./dist/preload/index.cjs",
     "build:renderer": "vite build",
     "stage:package": "bun run scripts/stage-package.ts",
@@ -18,17 +18,16 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
+    "ssh2": "^1.17.0"
+  },
+  "devDependencies": {
     "@omnibuddy/agent-pi": "workspace:*",
     "@omnibuddy/agent-runtime": "workspace:*",
     "@omnibuddy/contracts": "workspace:*",
     "@omnibuddy/remote": "workspace:*",
     "@omnibuddy/ui": "workspace:*",
-    "electron-updater": "^6.8.3",
-    "react": "^19.2.4",
-    "react-dom": "^19.2.4",
-    "ssh2": "^1.17.0"
-  },
-  "devDependencies": {
     "@tailwindcss/vite": "^4.2.2",
     "@types/node": "^22.18.0",
     "@types/react": "^19.2.14",
@@ -37,6 +36,9 @@
     "@vitejs/plugin-react": "^6.0.1",
     "electron": "^41.0.3",
     "electron-builder": "^26.8.1",
+    "electron-updater": "^6.8.3",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4",
     "tailwindcss": "^4.2.2",
     "typescript": "^6.0.2",
     "vite": "^8.0.2"

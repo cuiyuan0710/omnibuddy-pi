@@ -25,6 +25,7 @@ export type { WorkspaceSection } from "@/components/navigation/navigation-model"
 interface AppSidebarProps {
   runtime: UiRuntime;
   activeSection: WorkspaceSection;
+  settingsOpen: boolean;
   onSectionChange: (section: WorkspaceSection) => void;
   onOpenSettings: () => void;
   onNewConversation: () => void;
@@ -48,6 +49,7 @@ interface AppSidebarProps {
 export function AppSidebar({
   runtime,
   activeSection,
+  settingsOpen,
   onSectionChange,
   onOpenSettings,
   onNewConversation,
@@ -118,7 +120,7 @@ export function AppSidebar({
             />
           )}
           <SidebarMenu className="items-center">
-            <RailNavItem label="设置" icon={Settings} onClick={onOpenSettings} />
+            <RailNavItem label="设置" icon={Settings} isActive={settingsOpen} onClick={onOpenSettings} />
           </SidebarMenu>
         </SidebarFooter>
       </Sidebar>

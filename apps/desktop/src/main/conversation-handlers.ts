@@ -3,8 +3,8 @@ import { mkdir } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { BrowserWindow, ipcMain } from "electron";
 import type { IpcMainInvokeEvent } from "electron";
-import type { AgentRunRequest, ConversationSummary } from "@omnibuddy/contracts";
-import { createPiSessionRecord, listAllPiSessions, listPiSessionMessages, listPiSessions, PiAgentRunner, type PiSessionRecord } from "@omnibuddy/agent-pi";
+import type { AgentEventEnvelope, AgentRunRequest, ConversationEvent, ConversationSummary } from "@omnibuddy/contracts";
+import { createPiSessionRecord, listAllPiSessions, listPiSessionMessages, listPiSessions, PiAgentRunner, PiRunTranscript, type PiSessionRecord } from "@omnibuddy/agent-pi";
 import {
   CONVERSATION_ABORT_CHANNEL,
   CONVERSATION_CREATE_CHANNEL,
@@ -44,7 +44,7 @@ function requiredString(value: unknown, name: string): string {
   return value;
 }
 
-function sendConversationEvent(event: IpcMainInvokeEvent, value: unknown): void {
+function sendConversationEvent(event: IpcMainInvokeEvent, value: ConversationEvent): void {
   if (event.sender.isDestroyed()) return;
   try {
     event.sender.send(CONVERSATION_EVENT_CHANNEL, value);
@@ -71,12 +71,19 @@ function toConversationSummary(
 export function registerConversationHandlers(
   dailyCwd: string,
   piAgentDir: string,
+  resourceAgentDir: string,
+  builtinSkillsDir: string,
   projectFilePath: string,
   remoteHosts: RemoteHostManager,
-): { dispose(): void; invalidateModelSettings(): void } {
+): { dispose(): Promise<void>; invalidateModelSettings(): Promise<void>; invalidateResources(): Promise<void> } {
   const projects = new ProjectDirectories(projectFilePath);
-  const localRunner = new PiAgentRunner((_, cwd) => ({ cwd, agentDir: piAgentDir }));
-  const activeRuns = new Map<string, { hostId?: string; runner?: PiAgentRunner }>();
+  const localRunner = new PiAgentRunner((_, cwd) => ({
+    cwd,
+    agentDir: piAgentDir,
+    resourcesDir: resourceAgentDir,
+    builtinSkillsDir,
+  }));
+  const activeRuns = new Map<string, { hostId?: string; sessionId: string; transcript: PiRunTranscript }>();
 
   async function resolveCwd(projectId?: string): Promise<string> {
     if (!projectId) return dailyCwd;
@@ -178,11 +185,17 @@ export function registerConversationHandlers(
     assertOwningWindow(event);
     const id = requiredString(sessionId, "会话 ID");
     const workingDirectory = requiredString(cwd, "工作目录");
-    if (hostId !== undefined) {
-      const remoteHostId = requiredString(hostId, "主机 ID");
-      return remoteHosts.getSessionHistory(remoteHostId, workingDirectory, id);
+    const active = [...activeRuns.values()].find((item) => item.hostId === hostId && item.sessionId === id);
+    const runs = hostId !== undefined
+      ? await remoteHosts.getSessionHistory(requiredString(hostId, "主机 ID"), workingDirectory, id)
+      : await listPiSessionMessages({ cwd: workingDirectory, agentDir: piAgentDir }, id);
+    if (active) {
+      const live = active.transcript.run;
+      const last = runs.at(-1);
+      if (last && (last.id === live.id || last.startedAt === live.startedAt || (!last.startedAt && last.prompt === live.prompt))) runs.pop();
+      runs.push(live);
     }
-    return listPiSessionMessages({ cwd: workingDirectory, agentDir: piAgentDir }, id);
+    return runs;
   });
 
   ipcMain.handle(CONVERSATION_START_CHANNEL, async (event, value: unknown): Promise<{ runId: string }> => {
@@ -197,20 +210,32 @@ export function registerConversationHandlers(
     };
     const hostId = input.hostId === undefined ? undefined : requiredString(input.hostId, "主机 ID");
     const model = input.model === undefined ? undefined : parseModelSelection(input.model);
-    const handle = hostId
-      ? await remoteHosts.startTurn(hostId, { ...request, ...(model ? { model } : {}) }, (agentEvent) => sendConversationEvent(event, agentEvent))
-      : await localRunner.startTurn({ ...request, ...(model ? { model } : {}) }, (agentEvent) => sendConversationEvent(event, agentEvent));
-    activeRuns.set(handle.runId, hostId ? { hostId } : { runner: localRunner });
+    const origin = { sessionId: request.sessionId, hostId };
+    let transcript: PiRunTranscript | undefined;
+    function start(runId: string) {
+      const projection = new PiRunTranscript(runId, request.prompt);
+      sendConversationEvent(event, { ...origin, runId, type: "run", run: projection.run });
+      return projection;
+    }
+    // Some providers start streaming before startTurn resolves.
+    const onEvent = ({ runId, payload }: AgentEventEnvelope) => {
+      transcript ??= start(runId);
+      const type = transcript.accept(payload);
+      const { run } = transcript;
+      if (type === "step") {
+        const index = run.steps.length - 1;
+        sendConversationEvent(event, { ...origin, runId, type, index, step: run.steps[index] });
+      } else if (type === "run") sendConversationEvent(event, { ...origin, runId, type, run });
+      else if (type === "context_changed") sendConversationEvent(event, { ...origin, runId, type });
+    };
+    const turn = { ...request, model };
+    const handle = hostId ? await remoteHosts.startTurn(hostId, turn, onEvent) : await localRunner.startTurn(turn, onEvent);
+    const projection = transcript ??= start(handle.runId);
+    activeRuns.set(handle.runId, { ...origin, transcript: projection });
     void handle.completion
+      .catch(() => "failed" as const)
       .then((status) => sendConversationEvent(event, {
-        sessionId: request.sessionId,
-        ...(hostId ? { hostId } : {}),
-        payload: { type: "omnibuddy_run_end", status },
-      }))
-      .catch((error: unknown) => sendConversationEvent(event, {
-        sessionId: request.sessionId,
-        ...(hostId ? { hostId } : {}),
-        payload: { type: "omnibuddy_run_end", status: "failed", error: error instanceof Error ? error.message : String(error) },
+        ...origin, runId: handle.runId, type: "run", run: projection.finish(status),
       }))
       .finally(() => activeRuns.delete(handle.runId));
     return { runId: handle.runId };
@@ -222,12 +247,13 @@ export function registerConversationHandlers(
     const active = activeRuns.get(runId);
     if (!active) throw new Error("任务已结束或不存在。");
     if (active.hostId) await remoteHosts.abort(runId);
-    else await (active.runner ?? localRunner).abort(runId);
+    else await localRunner.abort(runId);
   });
 
   return {
     dispose: () => localRunner.dispose(),
     invalidateModelSettings: () => localRunner.invalidateModelSettings(),
+    invalidateResources: () => localRunner.invalidateResources(),
   };
 }
 

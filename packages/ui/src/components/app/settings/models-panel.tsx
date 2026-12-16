@@ -27,16 +27,16 @@ import {
   Monitor,
   Pencil,
   Plus,
-  RefreshCw,
   RotateCcw,
   Server,
   Trash2,
   Wifi,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
+import { AnimatedRefreshIcon } from "@/components/ui/animated-refresh-icon";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -45,16 +45,6 @@ import {
   InputGroupAddon,
   InputGroupInput,
 } from "@/components/ui/input-group";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -87,9 +77,12 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { userFacingError } from "@/lib/user-facing-error";
+import { SettingsItemActions, SettingsRemovalDialog } from "./settings-removal";
+import { useSettingsCache, type SettingsCache } from "./use-settings-cache";
 
 interface ModelsPanelProps {
   runtime: UiRuntime;
+  hosts: RemoteHostSummary[];
   targetKey: string;
   onTargetChange: (targetKey: string) => void;
   onModelsChanged: () => void;
@@ -278,27 +271,63 @@ function isConfiguredProvider(provider: ModelProviderSettings): boolean {
     || Boolean(provider.baseUrl);
 }
 
-export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChanged }: ModelsPanelProps) {
-  const [hosts, setHosts] = useState<RemoteHostSummary[]>([]);
-  const [hostsLoaded, setHostsLoaded] = useState(false);
-  const [providersByTarget, setProvidersByTarget] = useState<Record<string, ModelProviderSettings[]>>({});
-  const [apiOptionsByTarget, setApiOptionsByTarget] = useState<Record<string, ModelApiOption[]>>({});
-  const [loadingTargets, setLoadingTargets] = useState<Record<string, boolean>>({});
-  const [groupErrors, setGroupErrors] = useState<Record<string, string>>({});
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+type Catalog = { providers: ModelProviderSettings[]; apis: ModelApiOption[] };
+
+async function readCatalog(runtime: UiRuntime, key: string): Promise<Catalog> {
+  const controls = controlsFor(runtime, key);
+  if (!controls) throw new Error("模型设置暂不可用。");
+  const providers = await controls.listProviders();
+  // Older workers expose the full set of formats only via a separate request.
+  const apis = providers.some((provider) => !provider.modelApis)
+    ? await controls.listApis()
+    : [...new Set(providers.flatMap((provider) => provider.modelApis ?? []))].sort().map((id) => ({ id, label: id }));
+  return { providers, apis };
+}
+
+export function ModelsPanel({ active, ...props }: ModelsPanelProps & { active: boolean }) {
+  const { runtime, hosts } = props;
+  const { entries, load } = useSettingsCache<Catalog>();
+  const refreshTarget = useCallback((key: string, force = true) =>
+    load(key, () => readCatalog(runtime, key), force), [runtime, load]);
+  const loadTarget = useCallback((key: string) =>
+    refreshTarget(key, false).catch((reason: unknown) => {
+      toast.error("无法读取模型服务商列表", { description: errorMessage(reason) });
+    }), [refreshTarget]);
+
+  useEffect(() => {
+    if (!active) return;
+    for (const key of ["local", ...hosts.filter(isHostReady).map((host) => hostTargetKey(host.id))]) {
+      void loadTarget(key);
+    }
+  }, [active, hosts, loadTarget]);
+
+  return <ModelsView {...props} catalogs={entries} loadTarget={loadTarget} refreshTarget={refreshTarget} />;
+}
+
+const ModelsView = memo(function ModelsView({
+  runtime, hosts, targetKey, onTargetChange, onModelsChanged, catalogs, loadTarget, refreshTarget,
+}: ModelsPanelProps & {
+  catalogs: SettingsCache<Catalog>["entries"];
+  loadTarget: (key: string) => Promise<void>;
+  refreshTarget: (key: string) => Promise<void>;
+}) {
+  const [chosenId, setSelectedId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [selectionDismissed, setSelectionDismissed] = useState(false);
   const [draft, setDraft] = useState<ModelProviderInput>(emptyProvider);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
-  const refreshGenerationRef = useRef<Record<string, number>>({});
   const [testingKeys, setTestingKeys] = useState<Record<string, boolean>>({});
   const [pendingRemoval, setPendingRemoval] = useState<PendingRemoval | null>(null);
   const [editorRevision, setEditorRevision] = useState(0);
 
-  const providers = providersByTarget[targetKey] ?? [];
-  const apiOptions = apiOptionsByTarget[targetKey] ?? [];
+  const providers = catalogs[targetKey]?.value?.providers ?? [];
+  const apiOptions = catalogs[targetKey]?.value?.apis ?? [];
+  const selectedId = adding || selectionDismissed || providers.some((provider) => provider.id === chosenId)
+    ? chosenId
+    : providers.find(isConfiguredProvider)?.id ?? null;
   const selectedProvider = providers.find((provider) => provider.id === selectedId);
+  const editorKey = `${targetKey}:${selectedId}:${editorRevision}:${Boolean(selectedProvider?.apiKeySaved)}`;
   const selectedHost = hosts.find((host) => hostTargetKey(host.id) === targetKey);
   const targetAvailable = targetKey === "local" || Boolean(selectedHost && isHostReady(selectedHost));
   const providerSearchItems = [...providers.map((provider) => provider.id), CUSTOM_PROVIDER_VALUE];
@@ -307,120 +336,12 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChange
     : providers.find((provider) => provider.id === value)?.name ?? value;
 
   useEffect(() => {
-    let current = true;
-    if (!runtime.remoteHosts) {
-      setHosts([]);
-      setHostsLoaded(true);
-      return () => {
-        current = false;
-      };
-    }
-
-    setHostsLoaded(false);
-    void runtime.remoteHosts.list().then((result) => {
-      if (current) setHosts(result);
-    }).catch((reason: unknown) => {
-      if (current) {
-        setHosts([]);
-        toast.error("远程主机列表加载失败", { description: errorMessage(reason) });
-      }
-    }).finally(() => {
-      if (current) setHostsLoaded(true);
-    });
-    return () => {
-      current = false;
-    };
-  }, [runtime.remoteHosts]);
-
-  useEffect(() => {
-    if (!hostsLoaded) return;
-    if (targetKey.startsWith("remote:") && !hosts.some(
-      (host) => hostTargetKey(host.id) === targetKey && isHostReady(host),
-    )) {
+    if (!targetAvailable) {
       onTargetChange("local");
       setSelectedId(null);
       setAdding(false);
     }
-  }, [hosts, hostsLoaded, onTargetChange, targetKey]);
-
-  useEffect(() => {
-    if (!runtime.modelSettings || !hostsLoaded) return;
-    let current = true;
-    const targetKeys = [
-      "local",
-      ...hosts.filter(isHostReady).map((host) => hostTargetKey(host.id)),
-    ];
-
-    setLoadingTargets((previous) => ({
-      ...previous,
-      ...Object.fromEntries(targetKeys.map((key) => [key, true])),
-    }));
-
-    void Promise.all(targetKeys.map(async (key) => {
-      try {
-        const controls = controlsFor(runtime, key);
-        if (!controls) return { key, providers: [] as ModelProviderSettings[], apis: [] as ModelApiOption[], error: "" };
-        const [result, apis] = await Promise.all([controls.listProviders(), controls.listApis()]);
-        return { key, providers: result, apis, error: "" };
-      } catch (reason) {
-        return {
-          key,
-          providers: [] as ModelProviderSettings[],
-          apis: [] as ModelApiOption[],
-          error: errorMessage(reason),
-        };
-      }
-    })).then((results) => {
-      if (!current) return;
-      setProvidersByTarget((previous) => ({
-        ...previous,
-        ...Object.fromEntries(results.map(({ key, providers: result }) => [key, result])),
-      }));
-      setApiOptionsByTarget((previous) => ({
-        ...previous,
-        ...Object.fromEntries(results.map(({ key, apis }) => [key, apis])),
-      }));
-      setGroupErrors((previous) => ({
-        ...previous,
-        ...Object.fromEntries(results.map(({ key, error: groupError }) => [key, groupError])),
-      }));
-      for (const result of results) {
-        if (result.error) {
-          toast.error("无法读取模型服务商列表", { description: errorMessage(result.error) });
-        }
-      }
-    }).finally(() => {
-      if (current) {
-        setLoadingTargets((previous) => ({
-          ...previous,
-          ...Object.fromEntries(targetKeys.map((key) => [key, false])),
-        }));
-      }
-    });
-
-    return () => {
-      current = false;
-    };
-  }, [hosts, hostsLoaded, runtime.modelSettings]);
-
-  useEffect(() => {
-    if (adding || selectedId || selectionDismissed || loadingTargets[targetKey]) return;
-    const firstConfigured = providers.find(isConfiguredProvider);
-    if (firstConfigured) setSelectedId(firstConfigured.id);
-  }, [adding, loadingTargets, providers, selectedId, selectionDismissed, targetKey]);
-
-  async function refreshTarget(target: string): Promise<ModelProviderSettings[]> {
-    const controls = controlsFor(runtime, target);
-    if (!controls) throw new Error("模型设置暂不可用。");
-    const generation = (refreshGenerationRef.current[target] ?? 0) + 1;
-    refreshGenerationRef.current[target] = generation;
-    const nextProviders = await controls.listProviders();
-    if (refreshGenerationRef.current[target] === generation) {
-      setProvidersByTarget((previous) => ({ ...previous, [target]: nextProviders }));
-      setGroupErrors((previous) => ({ ...previous, [target]: "" }));
-    }
-    return nextProviders;
-  }
+  }, [onTargetChange, targetAvailable]);
 
   function openAdd(target: string): void {
     if (!controlsFor(runtime, target)) return;
@@ -617,8 +538,6 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChange
     setAdding(!isConfiguredProvider(provider));
   }
 
-  const remoteHosts = hosts;
-
   return (
     <section aria-label="模型设置" className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
       <ScrollArea aria-label="模型服务商列表" className="h-full min-h-0 w-52 shrink-0">
@@ -627,12 +546,13 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChange
             title="本机"
             targetKey="local"
             icon={<Monitor aria-hidden="true" className="size-3.5" />}
-            providers={providersByTarget.local ?? []}
-            loading={Boolean(loadingTargets.local)}
-            error={groupErrors.local}
+            providers={catalogs.local?.value?.providers ?? []}
+            loading={!catalogs.local}
+            error={!catalogs.local?.value && catalogs.local?.failed}
+            onRetry={loadTarget}
             selectedTargetKey={targetKey}
             selectedId={selectedId}
-            disabled={busy || Boolean(loadingTargets.local)}
+            disabled={busy || !catalogs.local?.value}
             testingKeys={testingKeys}
             onAdd={openAdd}
             onSelect={openProvider}
@@ -645,9 +565,9 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChange
             })}
           />
 
-          {remoteHosts.length > 0 ? (
+          {hosts.length > 0 ? (
             <div className="mt-3">
-              {remoteHosts.map((host) => {
+              {hosts.map((host) => {
                 const key = hostTargetKey(host.id);
                 const ready = isHostReady(host);
                 return (
@@ -656,13 +576,14 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChange
                     title={host.label}
                     targetKey={key}
                     icon={<Server aria-hidden="true" className="size-3.5" />}
-                    providers={providersByTarget[key] ?? []}
-                    loading={Boolean(loadingTargets[key])}
-                    error={groupErrors[key]}
+                    providers={ready ? catalogs[key]?.value?.providers ?? [] : []}
+                    loading={ready && !catalogs[key]}
+                    error={ready && !catalogs[key]?.value && catalogs[key]?.failed}
+                    onRetry={loadTarget}
                     unavailableMessage={ready ? undefined : hostUnavailableMessage(host)}
                     selectedTargetKey={targetKey}
                     selectedId={selectedId}
-                    disabled={busy || !ready || Boolean(loadingTargets[key])}
+                    disabled={busy || !ready || !catalogs[key]?.value}
                     testingKeys={testingKeys}
                     onAdd={openAdd}
                     onSelect={openProvider}
@@ -682,12 +603,12 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChange
       </ScrollArea>
 
       <ScrollArea className="h-full min-h-0 min-w-0 flex-1">
-        <div className="p-4 pl-2 sm:p-5 sm:pl-2">
-        {(adding || selectedId) && loadingTargets[targetKey] ? (
+        <div className="p-4 sm:p-5">
+        {!catalogs[targetKey] ? (
           <div className="flex h-full min-h-48 items-center justify-center text-sm text-muted-foreground">
             正在加载服务商
           </div>
-        ) : adding || selectedProvider ? (
+        ) : !catalogs[targetKey].value ? null : adding || selectedProvider ? (
           <div className="space-y-4">
             <div className="space-y-2">
               <label htmlFor={`model-provider-select-${targetKey}`} className="text-sm font-medium leading-none">
@@ -706,7 +627,7 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChange
                   id={`model-provider-select-${targetKey}`}
                   aria-label="搜索或选择服务商"
                   placeholder="搜索服务商"
-                  disabled={Boolean(loadingTargets[targetKey]) || busy || !targetAvailable || !adding}
+                  disabled={busy || !targetAvailable || !adding}
                   className="w-full"
                 />
                 <ComboboxContent align="start" className="w-[var(--anchor-width)]">
@@ -729,11 +650,12 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChange
 
             {adding && selectedId === CUSTOM_PROVIDER_VALUE ? (
               <CustomProviderEditor
+                key={editorKey}
                 busy={busy}
                 remoteTarget={isRemoteTarget(targetKey)}
                 provider={draft}
                 apiOptions={apiOptions}
-              onFetchModels={(input) => fetchModelsForTarget(runtime, targetKey, input)}
+                onFetchModels={(input) => fetchModelsForTarget(runtime, targetKey, input)}
                 onSetModelEnabled={(providerId, modelId, enabled) => runModelForTarget(
                   targetKey,
                   async () => {
@@ -743,7 +665,6 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChange
                   },
                 )}
                 onTestModel={undefined}
-                resetKey={`${targetKey}:custom:${editorRevision}`}
                 onCancel={() => {
                   setAdding(false);
                   setSelectedId(null);
@@ -760,6 +681,7 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChange
               />
             ) : selectedProvider?.custom ? (
               <CustomProviderEditor
+                key={editorKey}
                 busy={busy}
                 remoteTarget={isRemoteTarget(targetKey)}
                 provider={toInput(selectedProvider)}
@@ -777,7 +699,6 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChange
                 onTestModel={(model) => void testModel(targetKey, selectedProvider, model)}
                 isModelTesting={(modelId) => Boolean(testingKeys[`${targetKey}:${selectedProvider.id}:model:${modelId}`])}
                 editing
-                resetKey={`${targetKey}:${selectedProvider.id}:${editorRevision}`}
                 onRemoveCredential={() => setPendingRemoval({
                   kind: "credential",
                   targetKey,
@@ -796,8 +717,8 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChange
               />
             ) : selectedProvider ? (
               <BuiltinProviderEditor
+                key={`${editorKey}:${selectedProvider.baseUrl ?? ""}`}
                 provider={selectedProvider}
-                resetKey={`${targetKey}:${selectedProvider.id}:${editorRevision}`}
                 controls={controlsFor(runtime, targetKey)}
                 busy={busy}
                 remoteTarget={isRemoteTarget(targetKey)}
@@ -822,10 +743,6 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChange
               </div>
             )}
           </div>
-        ) : loadingTargets[targetKey] ? (
-          <div className="flex h-full min-h-48 items-center justify-center text-sm text-muted-foreground">
-            正在加载服务商…
-          </div>
         ) : providers.some(isConfiguredProvider) ? (
           <div className="flex h-full min-h-48 items-center justify-center text-sm text-muted-foreground">
             选择左侧服务商查看或编辑配置。
@@ -838,44 +755,22 @@ export function ModelsPanel({ runtime, targetKey, onTargetChange, onModelsChange
         </div>
       </ScrollArea>
 
-      <AlertDialog
+      <SettingsRemovalDialog
         open={Boolean(pendingRemoval)}
-        onOpenChange={(open) => {
-          if (!open && !busy) setPendingRemoval(null);
-        }}
-      >
-        <AlertDialogContent
-          size="sm"
-          overlayClassName="bg-black/10 supports-backdrop-filter:backdrop-blur-none"
-          className="corner-squircle [&_button]:rounded-[var(--radius)] flex max-h-[min(74vh,44rem)] w-[min(440px,calc(100vw_-_2rem))] max-w-none flex-col gap-0 overflow-hidden rounded-[var(--dialog-radius)] bg-popover p-0 text-popover-foreground shadow-2xl ring-0 sm:max-w-none"
-        >
-          <AlertDialogHeader className="grid gap-2 px-5 pt-5 pb-0 text-left place-items-start">
-            <AlertDialogTitle className="text-sm font-semibold">
-              {pendingRemoval?.kind === "provider" ? "删除服务商？" : "移除服务商凭证？"}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {pendingRemoval?.kind === "provider"
-                ? `将删除“${providerDisplayName(pendingRemoval.provider)}”及其模型配置和已保存凭证。此操作不可撤销。`
-                : `将移除“${pendingRemoval ? providerDisplayName(pendingRemoval.provider) : ""}”在“${pendingRemoval?.targetName}”保存的凭证，不会删除服务商和模型配置。`}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter className="mx-0 mb-0 flex-row justify-end gap-2 rounded-b-[var(--dialog-radius)] border-0 bg-transparent p-5 pt-4">
-            <AlertDialogCancel size="sm" disabled={busy}>取消</AlertDialogCancel>
-            <AlertDialogAction
-              size="sm"
-              variant="destructive"
-              disabled={busy}
-              onClick={() => void confirmPendingRemoval()}
-            >
-              {pendingRemoval?.kind === "provider" ? <Trash2 aria-hidden="true" /> : <KeyRound aria-hidden="true" />}
-              {pendingRemoval?.kind === "provider" ? "删除服务商" : "移除凭证"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        busy={busy}
+        title={pendingRemoval?.kind === "provider" ? "删除服务商？" : "移除服务商凭证？"}
+        description={!pendingRemoval ? "" : pendingRemoval.kind === "provider"
+          ? `将删除“${providerDisplayName(pendingRemoval.provider)}”及其模型配置和已保存凭证。此操作不可撤销。`
+          : `将移除“${providerDisplayName(pendingRemoval.provider)}”在“${pendingRemoval.targetName}”保存的凭证，不会删除服务商和模型配置。`}
+        action={pendingRemoval?.kind === "provider"
+          ? <><Trash2 aria-hidden="true" />删除服务商</>
+          : <><KeyRound aria-hidden="true" />移除凭证</>}
+        onCancel={() => setPendingRemoval(null)}
+        onConfirm={() => void confirmPendingRemoval()}
+      />
     </section>
   );
-}
+});
 
 function ProviderGroup({
   title,
@@ -884,6 +779,7 @@ function ProviderGroup({
   providers,
   loading,
   error,
+  onRetry,
   unavailableMessage,
   selectedTargetKey,
   selectedId,
@@ -899,7 +795,8 @@ function ProviderGroup({
   icon: ReactNode;
   providers: ModelProviderSettings[];
   loading: boolean;
-  error?: string;
+  error?: boolean;
+  onRetry: (target: string) => Promise<void>;
   unavailableMessage?: string;
   selectedTargetKey: string;
   selectedId: string | null;
@@ -910,6 +807,7 @@ function ProviderGroup({
   onTestNetwork: (target: string, provider: ModelProviderSettings) => void;
   onDelete: (target: string, provider: ModelProviderSettings) => void;
 }) {
+  const [retrying, setRetrying] = useState(false);
   const visibleProviders = providers.filter(isConfiguredProvider);
   return (
     <section aria-label={title} className="mb-2">
@@ -936,7 +834,22 @@ function ProviderGroup({
           <span className="sr-only">正在加载服务商列表</span>
           <Skeleton aria-hidden="true" className="h-8 w-full rounded-lg" />
         </div>
-      ) : error ? null : visibleProviders.length > 0 ? (
+      ) : error ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          aria-busy={retrying}
+          disabled={retrying}
+          onClick={() => {
+            setRetrying(true);
+            void onRetry(targetKey).finally(() => setRetrying(false));
+          }}
+        >
+          <AnimatedRefreshIcon refreshing={retrying} />
+          重新加载
+        </Button>
+      ) : visibleProviders.length > 0 ? (
         <ul className="space-y-0.5">
           {visibleProviders.map((provider) => {
             const selected = selectedTargetKey === targetKey && selectedId === provider.id;
@@ -1145,7 +1058,6 @@ function ModelActionsMenu({ name, disabled, onEdit, onTest, showTest, testDisabl
 
 function BuiltinProviderEditor({
   provider,
-  resetKey,
   controls,
   busy,
   remoteTarget,
@@ -1156,7 +1068,6 @@ function BuiltinProviderEditor({
   isModelTesting,
 }: {
   provider: ModelProviderSettings;
-  resetKey: string;
   controls: ModelSettingsControls | undefined;
   busy: boolean;
   remoteTarget: boolean;
@@ -1168,17 +1079,10 @@ function BuiltinProviderEditor({
 }) {
   const [baseUrl, setBaseUrl] = useState(provider.baseUrl ?? "");
   const [apiKey, setApiKey] = useState("");
+  const [editingModel, setEditingModel] = useState<ModelProviderSettingsModel | null>(null);
   const [changingApiKey, setChangingApiKey] = useState(!provider.apiKeySaved);
   const [showApiKey, setShowApiKey] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-
-  useLayoutEffect(() => {
-    setBaseUrl(provider.baseUrl ?? "");
-    setApiKey("");
-    setChangingApiKey(!provider.apiKeySaved);
-    setShowApiKey(false);
-    setFieldErrors({});
-  }, [provider.apiKeySaved, provider.baseUrl, provider.id, resetKey]);
 
   async function saveSettings(): Promise<void> {
     if (!controls) {
@@ -1244,27 +1148,12 @@ function BuiltinProviderEditor({
             <div className="flex h-8 items-center gap-2 rounded-lg border border-input px-3 text-sm">
               <CircleCheck aria-hidden="true" className="size-4 shrink-0 text-emerald-600" />
               <span>已配置</span>
-              <div className="ml-auto flex items-center gap-1">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  className="transition-none active:not-aria-[haspopup]:translate-y-0!"
-                  onClick={() => setChangingApiKey(true)}
-                >
-                  更换
-                </Button>
-                <span aria-hidden="true" className="h-4 w-px bg-border" />
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  className="text-destructive transition-none hover:text-destructive active:not-aria-[haspopup]:translate-y-0!"
-                  onClick={onRemove}
-                >
-                  移除
-                </Button>
-              </div>
+              <SettingsItemActions
+                editLabel="更换"
+                removeLabel="移除"
+                onEdit={() => setChangingApiKey(true)}
+                onRemove={onRemove}
+              />
             </div>
           ) : (
             <InputGroup>
@@ -1334,20 +1223,26 @@ function BuiltinProviderEditor({
             void onRunModel(() => controls.setModelEnabled(provider.id, modelId, enabled));
           } : undefined}
           renderAction={(model) => (
-            <BuiltinModelLimitsEditor
-              model={model}
+            <ModelActionsMenu
+              name={model.name || model.id}
               disabled={!controls || busy}
-              remoteTarget={remoteTarget}
               testing={isModelTesting(model.id)}
               onTest={() => onTestModel(model)}
-              onSave={(limits) => controls
-                ? onRunModel(
-                  () => controls.setBuiltinModelLimits(provider.id, model.id, limits),
-                )
-                : Promise.resolve(false)}
+              onEdit={model.defaultContextWindow !== undefined || model.defaultMaxTokens !== undefined
+                ? () => setEditingModel(model)
+                : undefined}
             />
           )}
         />
+        {editingModel && controls && (
+          <BuiltinModelLimitsEditor
+            model={editingModel}
+            disabled={busy}
+            remoteTarget={remoteTarget}
+            onClose={() => setEditingModel(null)}
+            onSave={(limits) => onRunModel(() => controls.setBuiltinModelLimits(provider.id, editingModel.id, limits))}
+          />
+        )}
       </div>
       <div className="flex items-center justify-end gap-2 pt-3">
         <Button
@@ -1472,33 +1367,21 @@ function BuiltinModelLimitsEditor({
   model,
   disabled,
   remoteTarget,
-  testing,
-  onTest,
+  onClose,
   onSave,
 }: {
   model: ModelProviderSettingsModel;
   disabled: boolean;
   remoteTarget: boolean;
-  testing: boolean;
-  onTest: () => void;
+  onClose: () => void;
   onSave: (limits: { contextWindow?: number | null; maxTokens?: number | null }) => Promise<boolean>;
 }) {
-  const [open, setOpen] = useState(false);
   const [contextWindow, setContextWindow] = useState(String(model.contextWindow ?? ""));
   const [maxTokens, setMaxTokens] = useState(String(model.maxTokens ?? ""));
   const [resetContextWindow, setResetContextWindow] = useState(false);
   const [resetMaxTokens, setResetMaxTokens] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const savingRef = useRef(false);
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    setContextWindow(String(model.contextWindow ?? ""));
-    setMaxTokens(String(model.maxTokens ?? ""));
-    setResetContextWindow(false);
-    setResetMaxTokens(false);
-    setFieldErrors({});
-  }, [model.contextWindow, model.maxTokens, open]);
 
   async function saveLimits(): Promise<void> {
     if (savingRef.current) return;
@@ -1522,27 +1405,20 @@ function BuiltinModelLimitsEditor({
     else if (validation.data.maxTokens !== undefined) limits.maxTokens = validation.data.maxTokens;
     if (Object.keys(limits).length === 0) {
       toast.info("模型设置没有变化", { description: "没有需要保存的更改。" });
-      setOpen(false);
+      onClose();
       return;
     }
 
     savingRef.current = true;
     try {
-      if (await onSave(limits)) setOpen(false);
+      if (await onSave(limits)) onClose();
     } finally {
       savingRef.current = false;
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <ModelActionsMenu
-        name={model.name || model.id}
-        disabled={disabled}
-        testing={testing}
-        onTest={onTest}
-        onEdit={model.defaultContextWindow !== undefined || model.defaultMaxTokens !== undefined ? () => setOpen(true) : undefined}
-      />
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <ModelSettingsDialogFrame
         title="编辑模型参数"
         size="narrow"
@@ -1565,7 +1441,7 @@ function BuiltinModelLimitsEditor({
               </Button>
             ) : <span />}
             <div className="flex gap-2">
-              <Button type="button" size="sm" variant="outline" onClick={() => setOpen(false)}>取消</Button>
+              <Button type="button" size="sm" variant="outline" onClick={onClose}>取消</Button>
               <Button type="button" size="sm" disabled={disabled} onClick={() => void saveLimits()}>
                 保存更改
               </Button>
@@ -1629,7 +1505,6 @@ function CustomProviderEditor({
   onTestModel,
   isModelTesting,
   editing = false,
-  resetKey,
   onRemoveCredential,
   onCancel,
   onSave,
@@ -1644,11 +1519,11 @@ function CustomProviderEditor({
   onTestModel?: (model: ModelProviderModel) => void;
   isModelTesting?: (modelId: string) => boolean;
   editing?: boolean;
-  resetKey: string;
   onRemoveCredential?: () => void;
   onCancel: () => void;
   onSave: (provider: ModelProviderInput) => Promise<boolean>;
 }) {
+  const editorId = useId();
   const [form, setForm] = useState(provider);
   const [changingApiKey, setChangingApiKey] = useState(!apiKeySaved);
   const [showApiKey, setShowApiKey] = useState(false);
@@ -1662,21 +1537,9 @@ function CustomProviderEditor({
   const fetchGeneration = useRef(0);
   const savedModelIds = new Set(provider.models.map((model) => model.id));
 
-  useLayoutEffect(() => {
+  useEffect(() => () => {
     fetchGeneration.current += 1;
-    setForm(provider);
-    setShowApiKey(false);
-    setFieldErrors({});
-    setUpstreamModels(null);
-    setFetchingModels(false);
-    setModelDialog(null);
-  }, [provider.id, resetKey]);
-
-  useLayoutEffect(() => {
-    setChangingApiKey(!apiKeySaved);
-    setShowApiKey(false);
-    setForm((current) => ({ ...current, apiKey: undefined }));
-  }, [apiKeySaved]);
+  }, []);
 
   const update = (values: Partial<ModelProviderInput>) => setForm((current) => ({ ...current, ...values }));
   const clearFieldError = (field: string) => {
@@ -1724,7 +1587,7 @@ function CustomProviderEditor({
       if (generation === fetchGeneration.current) setFetchingModels(false);
     }
   };
-  const upstreamModelsListId = `provider-model-options-${resetKey}`;
+  const upstreamModelsListId = `provider-model-options-${editorId}`;
   const saveModel = (model: ModelProviderModel) => {
     if (!modelDialog) return;
     setForm((current) => ({
@@ -1812,28 +1675,12 @@ function CustomProviderEditor({
           <div className="flex h-8 items-center gap-2 rounded-lg border border-input px-3 text-sm">
             <CircleCheck aria-hidden="true" className="size-4 shrink-0 text-emerald-600" />
             <span>已配置</span>
-            <div className="ml-auto flex items-center gap-1">
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                className="transition-none active:not-aria-[haspopup]:translate-y-0!"
-                onClick={() => setChangingApiKey(true)}
-              >
-                更换
-              </Button>
-              <span aria-hidden="true" className="h-4 w-px bg-border" />
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                className="text-destructive transition-none hover:text-destructive active:not-aria-[haspopup]:translate-y-0!"
-                disabled={!onRemoveCredential}
-                onClick={() => onRemoveCredential?.()}
-              >
-                移除
-              </Button>
-            </div>
+            <SettingsItemActions
+              editLabel="更换"
+              removeLabel="移除"
+              onEdit={() => setChangingApiKey(true)}
+              onRemove={onRemoveCredential}
+            />
           </div>
         ) : (
           <InputGroup>
@@ -1843,7 +1690,7 @@ function CustomProviderEditor({
               maxLength={4096}
               value={form.apiKey ?? ""}
               aria-invalid={Boolean(fieldErrors.apiKey)}
-              aria-describedby={fieldErrors.apiKey ? `custom-provider-api-key-error-${resetKey}` : undefined}
+              aria-describedby={fieldErrors.apiKey ? `custom-provider-api-key-error-${editorId}` : undefined}
               onChange={(event) => {
                 invalidateUpstreamModels();
                 update({ apiKey: event.target.value });
@@ -1886,7 +1733,11 @@ function CustomProviderEditor({
             </InputGroupAddon>
           </InputGroup>
         )}
-        {fieldErrors.apiKey ? <p role="alert" className="text-xs text-destructive">{fieldErrors.apiKey}</p> : null}
+        {fieldErrors.apiKey ? (
+          <p id={`custom-provider-api-key-error-${editorId}`} role="alert" className="text-xs text-destructive">
+            {fieldErrors.apiKey}
+          </p>
+        ) : null}
       </div>
       <div className="pt-4">
         <div className="flex items-center justify-between gap-3">
@@ -1902,10 +1753,11 @@ function CustomProviderEditor({
               className="rounded-[var(--radius)] border-0"
               aria-label={fetchingModels ? "同步中" : "同步模型"}
               title={fetchingModels ? "同步中" : "同步模型"}
+              aria-busy={fetchingModels}
               disabled={busy || fetchingModels || !form.baseUrl.trim()}
               onClick={() => void fetchUpstreamModels()}
             >
-              <RefreshCw aria-hidden="true" />
+              <AnimatedRefreshIcon refreshing={fetchingModels} />
             </Button>
             <Button
               type="button"
@@ -1990,36 +1842,33 @@ function CustomProviderEditor({
           {editing ? "保存更改" : "添加服务商"}
         </Button>
       </div>
-      <CustomModelDialog
-        open={Boolean(modelDialog)}
-        editing={modelDialog ? modelDialog.index !== null : false}
-        model={modelDialog?.model ?? EMPTY_MODEL}
-        upstreamModels={upstreamModels}
-        upstreamModelsListId={upstreamModelsListId}
-        onOpenChange={(open) => {
-          if (!open) setModelDialog(null);
-        }}
-        onSave={saveModel}
-      />
+      {modelDialog && (
+        <CustomModelDialog
+          editing={modelDialog.index !== null}
+          model={modelDialog.model}
+          upstreamModels={upstreamModels}
+          upstreamModelsListId={upstreamModelsListId}
+          onClose={() => setModelDialog(null)}
+          onSave={saveModel}
+        />
+      )}
     </div>
   );
 }
 
 function CustomModelDialog({
-  open,
   editing,
   model,
   upstreamModels,
   upstreamModelsListId,
-  onOpenChange,
+  onClose,
   onSave,
 }: {
-  open: boolean;
   editing: boolean;
   model: ModelProviderModel;
   upstreamModels: ModelProviderModel[] | null;
   upstreamModelsListId: string;
-  onOpenChange: (open: boolean) => void;
+  onClose: () => void;
   onSave: (model: ModelProviderModel) => void;
 }) {
   const [draft, setDraft] = useState<ModelProviderModel>(model);
@@ -2027,13 +1876,6 @@ function CustomModelDialog({
     Record<AgentThinkingLevel, ThinkingLevelDraftValue>
   >(() => thinkingLevelDraft(model));
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    setDraft({ ...model });
-    setThinkingLevelValues(thinkingLevelDraft(model));
-    setFieldErrors({});
-  }, [model, open]);
 
   function save(): void {
     const validation = customModelSchema.safeParse(draft);
@@ -2056,14 +1898,14 @@ function CustomModelDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <ModelSettingsDialogFrame
         title={editing ? "编辑模型" : "添加模型"}
         size="narrow"
         heightConstrained
         footer={(
           <div className="flex justify-end gap-2">
-            <Button type="button" size="sm" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
+            <Button type="button" size="sm" variant="outline" onClick={onClose}>取消</Button>
             <Button type="button" size="sm" onClick={save}>{editing ? "更新草稿" : "添加到草稿"}</Button>
           </div>
         )}

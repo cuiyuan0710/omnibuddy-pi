@@ -80,6 +80,7 @@ export interface ContextUsageInfo {
 /** Opaque event envelope; payload preserves the provider's full event shape. */
 export interface AgentEventEnvelope {
   sessionId: string;
+  runId: string;
   /** Present for a run on a remote SSH host. */
   hostId?: string;
   sequence?: number;
@@ -203,6 +204,8 @@ export interface ModelProviderSettings {
   credentialSaved: boolean;
   baseUrl?: string;
   api?: string;
+  /** API formats in this provider's catalog, absent on older SSH workers. */
+  modelApis?: string[];
   models: ModelProviderSettingsModel[];
 }
 
@@ -264,6 +267,60 @@ export interface ModelSettingsControls {
 /** Selects the host for each model-settings operation. */
 export interface ModelSettingsCapability {
   forTarget(target: ModelSettingsTarget): ModelSettingsControls;
+}
+
+export type AgentSkillSource = "builtin" | "user" | "project";
+
+export interface AgentSkillSummary {
+  id: string;
+  name: string;
+  description: string;
+  filePath: string;
+  source: AgentSkillSource;
+  enabled: boolean;
+}
+
+export interface AgentSkillsList {
+  root: string;
+  roots: string[];
+  skills: AgentSkillSummary[];
+  diagnostics: string[];
+}
+
+export interface AgentMcpConfigView {
+  globalPath: string;
+  text: string;
+  error?: string;
+}
+
+export type AgentNarrationMode = "auto" | "concise" | "detailed";
+
+export interface AgentToolSettings {
+  codemode: { enabled: boolean };
+  /** Absent on older remote workers that do not support narration settings. */
+  narrationMode?: AgentNarrationMode;
+  preamble: string;
+  defaultPreamble: string;
+}
+
+/** Reads runtime, user, and current-project resources on the Agent host. */
+export interface AgentResourceSettingsControls {
+  readToolSettings(): Promise<AgentToolSettings>;
+  setCodemodeEnabled(enabled: boolean): Promise<void>;
+  setNarrationMode(mode: AgentNarrationMode): Promise<void>;
+  setAgentPreamble(preamble: string): Promise<void>;
+  /** Lists host Skills and, when supplied, the registered project's Skills. */
+  listSkills(projectId?: string): Promise<AgentSkillsList>;
+  /** Persists an enabled state for one switchable Skill. */
+  setSkillEnabled(skillId: string, enabled: boolean, projectId?: string): Promise<void>;
+  readMcpConfig(): Promise<AgentMcpConfigView>;
+  saveMcpConfig(text: string): Promise<void>;
+  reloadResources(): Promise<void>;
+}
+
+/** Selects the host for each resource-settings operation. */
+export interface AgentResourceSettingsCapability {
+  forTarget(target: ModelSettingsTarget): AgentResourceSettingsControls;
 }
 
 /** Direct SSH access to a prestarted remote worker; private keys never cross IPC. */

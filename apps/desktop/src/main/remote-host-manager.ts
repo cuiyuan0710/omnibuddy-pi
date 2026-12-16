@@ -23,12 +23,16 @@ import type {
   ContextUsageInfo,
   AgentRunTerminalStatus,
   BuiltinModelLimitsPatch,
-  ConversationMessage,
+  ConversationRun,
   ModelApiOption,
   ModelProviderInput,
   ModelProviderSettings,
   ModelSettingsControls,
   ModelUpstreamModelsInput,
+  AgentMcpConfigView,
+  AgentResourceSettingsControls,
+  AgentSkillsList,
+  AgentToolSettings,
   RemoteHostInput,
   RemoteHostSummary,
   RemoteRuntimeStatus,
@@ -47,6 +51,11 @@ const REMOTE_RUNTIME_BUNDLE_NAME = `omnibuddy-remote-runtime-linux-${process.arc
 const WORKER_REQUEST_TIMEOUT_MS = 30_000;
 const PROMPT_ACCEPTANCE_TIMEOUT_MS = 60_000;
 const REMOTE_RUNTIME_INSTALL_TIMEOUT_MS = 10 * 60_000;
+
+interface RemoteResourceSettingsControls extends Omit<AgentResourceSettingsControls, "listSkills" | "setSkillEnabled"> {
+  listSkills(projectCwd?: string): Promise<AgentSkillsList>;
+  setSkillEnabled(skillId: string, enabled: boolean, projectCwd?: string): Promise<void>;
+}
 
 interface StoredHost {
   id: string;
@@ -422,12 +431,42 @@ export class RemoteHostManager {
     };
   }
 
+  resourceSettings(hostId: string): RemoteResourceSettingsControls {
+    const request = <T>(command: string, values: Record<string, unknown> = {}) =>
+      this.request<T>(hostId, `resource-${command}`, values);
+    return {
+      readToolSettings: () => request<AgentToolSettings>("read-tools"),
+      setAgentPreamble: async (preamble) => { await request("set-agent-preamble", { preamble }); },
+      setNarrationMode: async (mode) => { await request("set-narration-mode", { mode }); },
+      setCodemodeEnabled: async (enabled) => { await request("set-codemode-enabled", { enabled }); },
+      listSkills: (cwd) => request<AgentSkillsList>("list-skills", cwd ? { cwd } : {}),
+      setSkillEnabled: async (skillId, enabled, cwd) => {
+        await request("set-skill-enabled", { skillId, enabled, ...(cwd ? { cwd } : {}) });
+      },
+      readMcpConfig: () => request<AgentMcpConfigView>("read-mcp-config"),
+      saveMcpConfig: async (text) => { await request("save-mcp-config", { text }); },
+      reloadResources: async () => { await request("reload"); },
+    };
+  }
+
   async listSessions(hostId: string, cwd: string): Promise<unknown[]> {
     return this.request<unknown[]>(hostId, "list-sessions", { cwd });
   }
 
-  async getSessionHistory(hostId: string, cwd: string, sessionId: string): Promise<ConversationMessage[]> {
-    return this.request<ConversationMessage[]>(hostId, "session-history", { cwd, sessionId });
+  async getSessionHistory(hostId: string, cwd: string, sessionId: string): Promise<ConversationRun[]> {
+    // Older workers ignore format and return only the visible text of each message.
+    type LegacyLine = { id: string; role: "user" | "assistant"; text: string };
+    const history = await this.request<(ConversationRun | LegacyLine)[]>(hostId, "session-history", { cwd, sessionId, format: "runs" });
+    const runs: ConversationRun[] = [];
+    for (const item of history) {
+      if ("steps" in item) runs.push(item);
+      else if (item.role === "user") runs.push({ id: item.id, prompt: item.text, startedAt: 0, status: "completed", steps: [] });
+      else {
+        if (!runs.length) runs.push({ id: item.id, prompt: "", startedAt: 0, status: "completed", steps: [] });
+        runs[runs.length - 1].steps.push({ streaming: false, parts: [{ type: "text", text: item.text }] });
+      }
+    }
+    return runs;
   }
 
   async createSession(hostId: string, cwd: string): Promise<unknown> {
@@ -1012,7 +1051,7 @@ class RemoteWorkerClient {
     this.prompts.set(id, { accepted: false, acceptanceTimer, accept, reject, complete });
     this.promptEventHandlers.set(id, (message) => {
       if (message.type === "event" && message.payload !== undefined) {
-        onEvent({ sessionId: message.sessionId ?? request.sessionId, hostId, sequence: message.sequence, payload: message.payload });
+        onEvent({ sessionId: message.sessionId ?? request.sessionId, runId: message.runId ?? id, hostId, sequence: message.sequence, payload: message.payload });
       }
     });
     try {

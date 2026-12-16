@@ -7,10 +7,29 @@ import {
   type CreateAgentSessionResult,
   type SessionInfo,
 } from "@earendil-works/pi-coding-agent";
-import type { ConversationMessage } from "@omnibuddy/contracts";
+import type { ConversationRun } from "@omnibuddy/contracts";
+import { readPiRuns } from "./transcript.js";
+import { createOmniResourceLoader } from "../resources.mjs";
 
 export { PiAgentRunner, type PiAgentOptionsResolver } from "./runner.js";
+export { PiRunTranscript } from "./transcript.js";
+export { isAgentNarrationMode } from "./narration.js";
 export { PiModelSettings } from "../model-settings.mjs";
+export {
+  builtinSkillsDirectory,
+  globalSkillDirectories,
+  globalMcpConfigPath,
+  globalSkillsDirectory,
+  listGlobalSkills,
+  piUserSkillsDirectory,
+  readGlobalMcpConfig,
+  readToolSettings,
+  saveGlobalMcpConfig,
+  setAgentPreamble,
+  setCodemodeEnabled,
+  setGlobalSkillEnabled,
+  setNarrationMode,
+} from "../resources.mjs";
 
 /** Pi SDK host configuration kept out of UI and transport packages. */
 export interface PiAgentHostOptions {
@@ -18,6 +37,10 @@ export interface PiAgentHostOptions {
   cwd: string;
   /** Pi agent root, stored inside the selected application home. */
   agentDir: string;
+  /** Host tool settings, Skills, and MCP root. Defaults to agentDir for existing SDK callers. */
+  resourcesDir?: string;
+  /** Read-only application-bundled Skills directory. */
+  builtinSkillsDir?: string;
 }
 
 /** Lightweight metadata returned before Pi creates a transcript file. */
@@ -54,10 +77,18 @@ export async function createPiSession(options: PiAgentHostOptions): Promise<Crea
     mkdir(options.agentDir, { recursive: true }),
     mkdir(sessionDir, { recursive: true }),
   ]);
+  process.env.PI_CODING_AGENT_DIR = options.resourcesDir ?? options.agentDir;
+  const resources = await createOmniResourceLoader({
+    cwd: options.cwd,
+    agentDir: options.agentDir,
+    resourcesDir: options.resourcesDir ?? options.agentDir,
+    builtinSkillsDir: options.builtinSkillsDir,
+  });
   return createAgentSession({
     cwd: options.cwd,
     agentDir: options.agentDir,
     sessionManager: SessionManager.create(options.cwd, sessionDir),
+    ...resources,
   });
 }
 
@@ -105,37 +136,17 @@ export async function removePiSession(options: PiAgentHostOptions, sessionId: st
   await Promise.all(sessions.filter((session) => session.id === sessionId).map((session) => unlink(session.path)));
 }
 
-/** Read the visible user and assistant messages from one persisted Pi session. */
+/** Read the active branch in model output order. */
 export async function listPiSessionMessages(
   options: PiAgentHostOptions,
   sessionId: string,
-): Promise<ConversationMessage[]> {
+): Promise<ConversationRun[]> {
   const sessionDir = getPiSessionDirectory(options);
   const info = (await SessionManager.list(options.cwd, sessionDir)).find((session) => session.id === sessionId);
   if (!info) return [];
 
   const manager = SessionManager.open(info.path, sessionDir, options.cwd);
-  return manager.getBranch().flatMap((entry) => {
-    if (entry.type !== "message") return [];
-    const role = entry.message.role;
-    if (role !== "user" && role !== "assistant") return [];
-    const text = visibleText(entry.message.content);
-    if (!text) return [];
-    return [{ id: entry.id, role, text }];
-  });
-}
-
-function visibleText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((part): part is { type: "text"; text: string } => Boolean(
-      part && typeof part === "object"
-        && (part as { type?: unknown }).type === "text"
-        && typeof (part as { text?: unknown }).text === "string",
-    ))
-    .map((part) => part.text)
-    .join("");
+  return readPiRuns(manager.getBranch());
 }
 
 /** List sessions stored in all cwd-hash subdirectories of this Pi agent root. */

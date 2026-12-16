@@ -1,16 +1,19 @@
 import type { HostPlatform, WindowChrome } from "./window-chrome.js";
+import type { ConversationEvent, ConversationRun } from "./conversation.js";
+import { isAgentThinkingLevel, type AgentThinkingLevel } from "./agent.js";
 import type {
   AgentModelOption,
   AgentModelSelection,
   AgentModelSettings,
-  AgentEventEnvelope,
   ContextUsageInfo,
   ModelSettingsCapability,
+  AgentResourceSettingsCapability,
   RemoteHostControls,
   RemoteWorkspaceSummary,
 } from "./agent.js";
 
 export * from "./agent.js";
+export * from "./conversation.js";
 
 export {
   resolveTrafficLightPosition,
@@ -21,10 +24,24 @@ export type { HostPlatform } from "./window-chrome.js";
 export { windowChromeConfig } from "./window-chrome.config.js";
 
 export type ThemePreference = "system" | "light" | "dark";
+export type ThinkingLevelPreference = "auto" | AgentThinkingLevel;
+
+function isThinkingLevelPreference(value: unknown): value is ThinkingLevelPreference {
+  return value === "auto" || (typeof value === "string" && isAgentThinkingLevel(value));
+}
+
+export const ASSISTANT_FONT_SIZES = [13, 14, 15, 16, 17] as const;
+export type AssistantFontSize = (typeof ASSISTANT_FONT_SIZES)[number];
+
+function isAssistantFontSize(value: unknown): value is AssistantFontSize {
+  return ASSISTANT_FONT_SIZES.some((size) => size === value);
+}
 
 /** Device-local preferences shared by the desktop and browser UI hosts. */
 export interface UiPreferences {
   theme: ThemePreference;
+  assistantFontSize: AssistantFontSize;
+  defaultThinkingLevel: ThinkingLevelPreference;
   sidebarExpanded: boolean;
   pinnedConversations: Record<string, string[]>;
 }
@@ -33,6 +50,8 @@ export type UiPreferencesPatch = Partial<UiPreferences>;
 
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   theme: "system",
+  assistantFontSize: 14,
+  defaultThinkingLevel: "high",
   sidebarExpanded: true,
   pinnedConversations: {},
 };
@@ -58,6 +77,12 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
       record.theme === "light" || record.theme === "dark" || record.theme === "system"
         ? record.theme
         : DEFAULT_UI_PREFERENCES.theme,
+    assistantFontSize: isAssistantFontSize(record.assistantFontSize)
+      ? record.assistantFontSize
+      : DEFAULT_UI_PREFERENCES.assistantFontSize,
+    defaultThinkingLevel: isThinkingLevelPreference(record.defaultThinkingLevel)
+      ? record.defaultThinkingLevel
+      : DEFAULT_UI_PREFERENCES.defaultThinkingLevel,
     sidebarExpanded:
       typeof record.sidebarExpanded === "boolean"
         ? record.sidebarExpanded
@@ -79,6 +104,16 @@ export function parseUiPreferencesPatch(value: unknown): UiPreferencesPatch {
         throw new Error("Invalid theme preference.");
       }
       patch.theme = record.theme;
+    } else if (key === "assistantFontSize") {
+      if (!isAssistantFontSize(record.assistantFontSize)) {
+        throw new Error("Invalid assistant font size.");
+      }
+      patch.assistantFontSize = record.assistantFontSize;
+    } else if (key === "defaultThinkingLevel") {
+      if (!isThinkingLevelPreference(record.defaultThinkingLevel)) {
+        throw new Error("Invalid default thinking level.");
+      }
+      patch.defaultThinkingLevel = record.defaultThinkingLevel;
     } else if (key === "sidebarExpanded") {
       if (typeof record.sidebarExpanded !== "boolean") {
         throw new Error("Invalid sidebar preference.");
@@ -120,19 +155,12 @@ export interface ConversationSummary {
   modifiedAt: number;
 }
 
-/** Text shown when a persisted Pi conversation is reopened. */
-export interface ConversationMessage {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
-}
-
 /** Local Pi session operations, grouped by the selected working directory. */
 export interface ConversationControls {
   list(projectId?: string, hostId?: string, cwd?: string): Promise<ConversationSummary[]>;
   create(projectId?: string, hostId?: string, cwd?: string): Promise<ConversationSummary>;
   remove(sessionId: string, cwd: string, hostId?: string): Promise<void>;
-  history(sessionId: string, cwd: string, hostId?: string): Promise<ConversationMessage[]>;
+  history(sessionId: string, cwd: string, hostId?: string): Promise<ConversationRun[]>;
   listModels(cwd?: string, hostId?: string): Promise<AgentModelOption[]>;
   getModelSettings(sessionId: string, cwd: string, hostId?: string): Promise<AgentModelSettings | undefined>;
   setModelSettings(sessionId: string, cwd: string, settings: AgentModelSelection, hostId?: string): Promise<void>;
@@ -145,7 +173,7 @@ export interface ConversationControls {
     model?: AgentModelSelection;
   }): Promise<{ runId: string }>;
   abort(runId: string): Promise<void>;
-  subscribe(handler: (event: AgentEventEnvelope) => void): () => void;
+  subscribe(handler: (event: ConversationEvent) => void): () => void;
 }
 
 /** Desktop's BrowserWindow owns this state; UI only keeps a display snapshot. */
@@ -223,6 +251,8 @@ export interface UiRuntime {
   conversations?: ConversationControls;
   /** Local Pi model configuration is available only in Desktop. */
   modelSettings?: ModelSettingsCapability;
+  /** Tool settings, Skills, and MCP configuration on local and remote Agent hosts. */
+  resourceSettings?: AgentResourceSettingsCapability;
   /** Remote SSH hosts and their Dockerized Pi worker lifecycle. */
   remoteHosts?: RemoteHostControls;
 }

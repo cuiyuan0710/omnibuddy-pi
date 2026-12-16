@@ -1,15 +1,19 @@
 /**
  * Product identity and release version shared by the Web and Electron apps.
- * The technical identifier (`omnibuddy`) remains fixed in package names, IPC
- * channels, and the local data directory.
+ * The technical identifier (`omnibuddy`) remains fixed in package names and
+ * IPC channels. Local data directories are configured separately below.
  */
 const displayName = "OmniBuddy";
 
 export const appConfig = {
   displayName,
-  version: "0.1.5",
+  userDataDirectories: {
+    packaged: ".omnibuddy",
+    development: ".omnibuddy-dev",
+  },
+  version: "0.1.6",
   /** Version of the separately deployed Linux SSH runtime. */
-  remoteRuntimeVersion: "0.2.8",
+  remoteRuntimeVersion: "0.2.15",
   appId: "com.omnibuddy.desktop",
   homepage: "https://github.com/cuiyuan0710/omnibuddy",
   maintainer: {

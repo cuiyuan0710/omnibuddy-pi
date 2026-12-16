@@ -122,7 +122,7 @@ export function ConversationNavigationItem({
           </AlertDialogHeader>
           <AlertDialogFooter className="mx-0 mb-0 flex-row justify-end gap-2 rounded-b-[var(--dialog-radius)] border-0 bg-transparent p-5 pt-4">
             <AlertDialogCancel size="sm" disabled={deleting}>取消</AlertDialogCancel>
-            <AlertDialogAction size="sm" variant="destructive" disabled={deleting} onClick={() => void deleteConversation()}>
+            <AlertDialogAction size="sm" variant="destructive-solid" disabled={deleting} onClick={() => void deleteConversation()}>
               <Trash2 aria-hidden="true" />删除会话
             </AlertDialogAction>
           </AlertDialogFooter>

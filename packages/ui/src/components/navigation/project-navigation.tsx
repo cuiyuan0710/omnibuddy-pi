@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Copy, Ellipsis, Folder, FolderOpen, SquarePen, Trash2 } from "lucide-react";
-import type { ConversationSummary, RemoteWorkspaceSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
+import type { ConversationControls, ConversationSummary, RemoteWorkspaceSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
 import { toast } from "sonner";
 
 import { AddProjectMenu } from "./add-project-menu";
@@ -16,6 +16,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   SidebarGroup,
   SidebarGroupContent,
@@ -52,6 +53,30 @@ interface ProjectNavigationProps {
 
 const EMPTY_PINNED_IDS: string[] = [];
 
+interface ProjectRemoval {
+  project: WorkspaceProject;
+  conversationsToDelete?: "loading" | ConversationSummary[];
+}
+
+function projectRemovalDescription({ project, conversationsToDelete }: ProjectRemoval): string {
+  const action = `将从列表中移除“${project.name}”`;
+  if (!conversationsToDelete) return `${action}，保留项目文件夹、会话及其历史记录。`;
+  if (conversationsToDelete === "loading") return `${action}，保留项目文件夹。正在读取会话列表…`;
+  if (!conversationsToDelete.length) return `${action}，保留项目文件夹。该项目暂无会话。`;
+  return `${action}，保留项目文件夹。将永久删除 ${conversationsToDelete.length} 个会话及其历史记录，此操作无法撤销。`;
+}
+
+function listProjectConversations(controls: ConversationControls, project: WorkspaceProject) {
+  return project.hostId
+    ? controls.list(undefined, project.hostId, project.path)
+    : controls.list(project.id);
+}
+
+async function connectRemoteHost(remoteHosts: UiRuntime["remoteHosts"], hostId: string): Promise<boolean> {
+  const host = await remoteHosts?.connect(hostId);
+  return host?.status === "connected" && host.runtimeStatus === "ready" && !host.hostKeyVerification;
+}
+
 /** Project rows toggle their conversation list; choosing a project remains a composer action. */
 export function ProjectNavigation({
   runtime,
@@ -73,10 +98,9 @@ export function ProjectNavigation({
   const [remoteHostNames, setRemoteHostNames] = useState<Record<string, string>>({});
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(new Set());
   const [openProjectMenuId, setOpenProjectMenuId] = useState<string | null>(null);
-  const [projectRemoval, setProjectRemoval] = useState<{
-    project: WorkspaceProject;
-    conversations: ConversationSummary[];
-  } | null>(null);
+  const [projectRemoval, setProjectRemoval] = useState<ProjectRemoval | null>(null);
+  const conversationsToDelete = projectRemoval?.conversationsToDelete;
+  const deletionCount = Array.isArray(conversationsToDelete) ? conversationsToDelete.length : 0;
   const [removingProject, setRemovingProject] = useState(false);
   const pinnedConversations = useShellStore((state) => state.pinnedConversations);
   const setPinnedConversations = useShellStore((state) => state.setPinnedConversations);
@@ -134,9 +158,7 @@ export function ProjectNavigation({
           }
         }
         try {
-          const conversations = project.hostId
-            ? await runtime.conversations!.list(undefined, project.hostId, project.path)
-            : await runtime.conversations!.list(project.id);
+          const conversations = await listProjectConversations(runtime.conversations!, project);
           return [project.id, conversations, "loaded"] as const;
         } catch {
           return [project.id, [] as ConversationSummary[], "error"] as const;
@@ -148,6 +170,30 @@ export function ProjectNavigation({
     })();
     return () => { active = false; };
   }, [projects, refreshToken, projectRefreshToken, runtime.conversations, runtime.remoteHosts]);
+
+  useEffect(() => {
+    const controls = runtime.conversations;
+    if (projectRemoval?.conversationsToDelete !== "loading" || !controls) return;
+    const { project } = projectRemoval;
+    let active = true;
+    void (async () => {
+      try {
+        if (project.hostId && !(await connectRemoteHost(runtime.remoteHosts, project.hostId))) {
+          throw new Error("请在 SSH 设置中连接远程主机并确认运行环境已就绪。");
+        }
+        if (!active) return;
+        const conversations = await listProjectConversations(controls, project);
+        if (active) setProjectRemoval({ project, conversationsToDelete: conversations });
+      } catch (reason) {
+        if (!active) return;
+        setProjectRemoval({ project });
+        toast.error(project.hostId ? "无法读取远程项目会话" : "无法读取项目会话", {
+          description: `${userFacingError(reason, "请重试。")} 仍可仅从列表移除项目。`,
+        });
+      }
+    })();
+    return () => { active = false; };
+  }, [projectRemoval, runtime.conversations, runtime.remoteHosts]);
 
   async function addProject(): Promise<void> {
     if (!runtime.projects) return;
@@ -183,14 +229,13 @@ export function ProjectNavigation({
     const operation = (async () => {
       setConversationLoadStateByProject((current) => ({ ...current, [project.id]: "connecting" }));
       try {
-        const host = await runtime.remoteHosts!.connect(project.hostId!);
-        if (host.hostKeyVerification || host.status !== "connected" || host.runtimeStatus !== "ready") {
+        if (!(await connectRemoteHost(runtime.remoteHosts, project.hostId!))) {
           setConversationLoadStateByProject((current) => ({ ...current, [project.id]: "unavailable" }));
           onOpenSshSettings();
           return false;
         }
         setConversationLoadStateByProject((current) => ({ ...current, [project.id]: "loading" }));
-        const conversations = await runtime.conversations!.list(undefined, project.hostId, project.path);
+        const conversations = await listProjectConversations(runtime.conversations!, project);
         setConversationsByProject((current) => ({ ...current, [project.id]: conversations }));
         setConversationLoadStateByProject((current) => ({ ...current, [project.id]: "loaded" }));
         return true;
@@ -219,74 +264,59 @@ export function ProjectNavigation({
     onSelectConversation(conversation, project);
   }
 
-  async function prepareProjectRemoval(project: WorkspaceProject): Promise<void> {
-    if (!runtime.projects || !runtime.conversations) return;
-    try {
-      if (project.hostId && !(await connectRemoteProject(project))) {
-        toast.error("无法读取远程项目会话", { description: "请连接并就绪远程主机后重试。" });
-        return;
-      }
-      const conversations = project.hostId
-        ? await runtime.conversations.list(undefined, project.hostId, project.path)
-        : await runtime.conversations.list(project.id);
-      setProjectRemoval({ project, conversations });
-    } catch (reason) {
-      toast.error("无法读取项目会话", { description: userFacingError(reason, "请重试。") });
+  async function deleteProjectConversations(project: WorkspaceProject, confirmed: ConversationSummary[]): Promise<boolean> {
+    if (!runtime.conversations) return false;
+    const currentConversations = await listProjectConversations(runtime.conversations, project);
+    const sameConversations = currentConversations.length === confirmed.length
+      && currentConversations.every((conversation) => confirmed.some((item) =>
+        item.id === conversation.id && item.cwd === conversation.cwd && item.hostId === conversation.hostId));
+    if (!sameConversations) {
+      setProjectRemoval({ project, conversationsToDelete: currentConversations });
+      toast.info("项目会话列表已变化，请核对数量后再次确认。");
+      return false;
     }
+
+    const deleted: ConversationSummary[] = [];
+    const failures: unknown[] = [];
+    for (const conversation of currentConversations) {
+      try {
+        await runtime.conversations.remove(conversation.id, conversation.cwd, project.hostId);
+        deleted.push(conversation);
+      } catch (reason) {
+        failures.push(reason);
+      }
+    }
+
+    if (deleted.length > 0) {
+      const deletedIds = new Set(deleted.map((conversation) => conversation.id));
+      setConversationsByProject((current) => ({
+        ...current,
+        [project.id]: (current[project.id] ?? []).filter((conversation) => !deletedIds.has(conversation.id)),
+      }));
+      setPinnedConversations(
+        project.id,
+        (pinnedConversations[project.id] ?? []).filter((id) => !deletedIds.has(id)),
+      );
+      for (const conversation of deleted) onConversationDeleted(conversation, project);
+    }
+
+    if (failures.length > 0) {
+      const failureDescription = userFacingError(failures[0], "请重试。");
+      toast.error("部分会话删除失败", {
+        description: `${deleted.length} 个已删除，${failures.length} 个未删除。项目仍保留在列表中。${failureDescription}`,
+      });
+      setProjectRemoval(null);
+      return false;
+    }
+    return true;
   }
 
-  async function removeProjectAndConversations(): Promise<void> {
-    if (!runtime.projects || !runtime.conversations || !projectRemoval) return;
-    const { project, conversations: confirmedConversations } = projectRemoval;
+  async function removeProject(): Promise<void> {
+    if (!runtime.projects || !projectRemoval || removingProject || conversationsToDelete === "loading") return;
+    const { project } = projectRemoval;
     setRemovingProject(true);
     try {
-      const currentConversations = project.hostId
-        ? await runtime.conversations.list(undefined, project.hostId, project.path)
-        : await runtime.conversations.list(project.id);
-      const sameConversations = currentConversations.length === confirmedConversations.length
-        && currentConversations.every((conversation) => confirmedConversations.some((confirmed) =>
-          confirmed.id === conversation.id
-          && confirmed.cwd === conversation.cwd
-          && confirmed.hostId === conversation.hostId));
-      if (!sameConversations) {
-        setProjectRemoval({ project, conversations: currentConversations });
-        toast.info("项目会话列表已变化，请核对数量后再次确认。");
-        return;
-      }
-
-      const deleted: ConversationSummary[] = [];
-      const failures: unknown[] = [];
-      for (const conversation of currentConversations) {
-        try {
-          await runtime.conversations.remove(conversation.id, conversation.cwd, project.hostId);
-          deleted.push(conversation);
-        } catch (reason) {
-          failures.push(reason);
-        }
-      }
-
-      if (deleted.length > 0) {
-        const deletedIds = new Set(deleted.map((conversation) => conversation.id));
-        setConversationsByProject((current) => ({
-          ...current,
-          [project.id]: (current[project.id] ?? []).filter((conversation) => !deletedIds.has(conversation.id)),
-        }));
-        setPinnedConversations(
-          project.id,
-          (pinnedConversations[project.id] ?? []).filter((id) => !deletedIds.has(id)),
-        );
-        for (const conversation of deleted) onConversationDeleted(conversation, project);
-      }
-
-      if (failures.length > 0) {
-        const failureDescription = userFacingError(failures[0], "请重试。");
-        toast.error("部分会话删除失败", {
-          description: `${deleted.length} 个已删除，${failures.length} 个未删除。项目仍保留在列表中。${failureDescription}`,
-        });
-        setProjectRemoval(null);
-        return;
-      }
-
+      if (conversationsToDelete && !(await deleteProjectConversations(project, conversationsToDelete))) return;
       await runtime.projects.remove(project.id);
       setProjects((current) => current.filter((item) => item.id !== project.id));
       setConversationsByProject((current) => {
@@ -301,7 +331,7 @@ export function ProjectNavigation({
       });
       onRemoveProject(project);
       setProjectRemoval(null);
-      toast.success(`已移除项目并删除 ${deleted.length} 个会话`);
+      toast.success(deletionCount ? `已移除项目并删除 ${deletionCount} 个会话` : "已移除项目");
     } catch (reason) {
       toast.error("无法移除项目", { description: userFacingError(reason, "请重试。") });
     } finally {
@@ -417,7 +447,7 @@ export function ProjectNavigation({
                             <Copy aria-hidden="true" />复制项目路径
                           </DropdownMenuItem>
                           <DropdownMenuSeparator className="mx-1" />
-                          <DropdownMenuItem variant="destructive" onClick={() => void prepareProjectRemoval(project)}>
+                          <DropdownMenuItem variant="destructive" onClick={() => setProjectRemoval({ project })}>
                             <Trash2 aria-hidden="true" />移除项目
                           </DropdownMenuItem>
                         </DropdownMenuContent>
@@ -510,15 +540,29 @@ export function ProjectNavigation({
         >
           <AlertDialogHeader className="grid gap-2 px-5 pt-5 pb-0 text-left place-items-start">
             <AlertDialogTitle className="text-sm font-semibold">移除项目？</AlertDialogTitle>
-            <AlertDialogDescription>
-              将删除“{projectRemoval?.project.name}”下的 {projectRemoval?.conversations.length ?? 0} 个会话及其历史记录，并从项目列表移除。项目文件夹会保留，此操作无法撤销。
+            <AlertDialogDescription aria-live="polite" className="break-all">
+              {projectRemoval && projectRemovalDescription(projectRemoval)}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {projectRemoval && runtime.conversations ? (
+            <label className="mx-5 mt-4 flex items-center gap-2 text-sm">
+              <Checkbox
+                className="transition-none"
+                checked={conversationsToDelete !== undefined}
+                disabled={removingProject}
+                onCheckedChange={(checked) => setProjectRemoval({
+                  project: projectRemoval.project,
+                  conversationsToDelete: checked ? "loading" : undefined,
+                })}
+              />
+              同时删除项目下的所有会话{projectRemoval.project.hostId ? "（需连接远程主机）" : ""}
+            </label>
+          ) : null}
           <AlertDialogFooter className="mx-0 mb-0 flex-row justify-end gap-2 rounded-b-[var(--dialog-radius)] border-0 bg-transparent p-5 pt-4">
             <AlertDialogCancel size="sm" disabled={removingProject}>取消</AlertDialogCancel>
-            <AlertDialogAction size="sm" variant="destructive" disabled={removingProject} onClick={() => void removeProjectAndConversations()}>
+            <AlertDialogAction size="sm" variant="destructive-solid" disabled={removingProject || conversationsToDelete === "loading"} onClick={() => void removeProject()}>
               <Trash2 aria-hidden="true" />
-              移除项目
+              {deletionCount ? "移除并删除会话" : "移除项目"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

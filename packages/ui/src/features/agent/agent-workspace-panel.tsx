@@ -1,16 +1,25 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { Activity, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import type {
   AgentModelOption,
   AgentModelSelection,
+  AgentThinkingLevel,
   ContextUsageInfo,
+  ConversationRun,
   ConversationSummary,
+  ThinkingLevelPreference,
   UiRuntime,
   WorkspaceProject,
 } from "@omnibuddy/contracts";
 import { agentThinkingLevelLabel } from "@omnibuddy/contracts";
 import { Check, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
-import { Message, MessageContent } from "@/components/ai-elements/message";
+import type { StickToBottomContext } from "use-stick-to-bottom";
+import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
+import { ConversationMinimap } from "./conversation-minimap";
+import { ConversationToolbar } from "./conversation-toolbar";
+import { HistoryContent } from "./history-content";
+import { Transcript } from "./transcript-run";
+import { updateTranscript } from "./transcript";
 import {
   PromptInput,
   PromptInputFooter,
@@ -23,14 +32,24 @@ import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { useShellStore } from "@/stores/shell-store";
 
-interface ChatLine {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
+const RECENT_VIEW_LIMIT = 3;
+type ConversationView = { key: string; sessionId?: string; runs: ConversationRun[] };
+
+function conversationKey(hostId?: string, cwd?: string, sessionId?: string) {
+  return JSON.stringify([hostId, cwd, sessionId]);
 }
 
-/** Agent composer and a small event-backed transcript for local or remote Pi sessions. */
+function draftThinkingLevel(levels: AgentThinkingLevel[], preferred: ThinkingLevelPreference): AgentThinkingLevel {
+  if (preferred !== "auto") {
+    if (levels.includes(preferred)) return preferred;
+    if (levels.includes("medium")) return "medium";
+  }
+  return levels[0] ?? "off";
+}
+
+/** Agent composer and ordered transcript shared by local and remote sessions. */
 export function AgentWorkspacePanel({
   runtime,
   appName,
@@ -58,23 +77,43 @@ export function AgentWorkspacePanel({
   onConversationRunEnded: () => void;
   onConversationCreated: (conversation: ConversationSummary) => void;
 }) {
-  const [lines, setLines] = useState<ChatLine[]>([]);
-  const [status, setStatus] = useState<"ready" | "submitted" | "streaming" | "error">("ready");
+  const assistantFontSize = useShellStore((state) => state.assistantFontSize);
+  const defaultThinkingLevel = useShellStore((state) => state.defaultThinkingLevel);
+  const contextKey = conversationKey(selectedHostId, selectedConversation?.cwd ?? selectedCwd, selectedConversation?.id);
+  const [views, setViews] = useState<ConversationView[]>(() => [
+    { key: contextKey, sessionId: selectedConversation?.id, runs: [] },
+  ]);
+  const { runs } = views[0];
+  const activeConversation = useRef<StickToBottomContext>(null);
+  const updateRuns = useCallback((update: (runs: ConversationRun[]) => ConversationRun[]) => {
+    setViews((previous) => {
+      const [current, ...recent] = previous;
+      const next = update(current.runs);
+      return next === current.runs ? previous : [{ ...current, runs: next }, ...recent];
+    });
+  }, []);
+  const lastRun = runs.at(-1);
+  const status = lastRun?.status !== "running" ? "ready" : lastRun.id ? "streaming" : "submitted";
   const [historyLoading, setHistoryLoading] = useState(false);
   const [modelOptions, setModelOptions] = useState<AgentModelOption[]>([]);
-  const [modelSelection, setModelSelection] = useState<AgentModelSelection>();
+  const [baseSelection, setModelSelection] = useState<AgentModelSelection>();
+  const [draftLevelOverride, setDraftLevelOverride] = useState<AgentThinkingLevel>();
+  const currentModel = modelOptions.find((option) => option.providerId === baseSelection?.providerId && option.modelId === baseSelection?.modelId);
+  // 仅在首条消息发送前应用偏好，手动调整的强度优先于默认值。
+  const modelSelection = !selectedConversation && baseSelection && currentModel
+    ? {
+        ...baseSelection,
+        thinkingLevel: draftThinkingLevel(currentModel.supportedThinkingLevels, draftLevelOverride ?? defaultThinkingLevel),
+      }
+    : baseSelection;
   const [contextUsage, setContextUsage] = useState<ContextUsageInfo | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const activeAssistantLineId = useRef<string | undefined>(undefined);
   const activeSessionId = useRef<string | undefined>(undefined);
-  const activeRunId = useRef<string | undefined>(undefined);
-  const activeContextKey = useRef("");
   const skipHistoryForSession = useRef<string | undefined>(undefined);
   const modelSelectionRef = useRef<AgentModelSelection | undefined>(undefined);
   const modelSelectionContextRef = useRef("");
   const pendingNewSessionModelRef = useRef<{ contextKey: string; selection: AgentModelSelection } | undefined>(undefined);
   const createdConversationModelRef = useRef<{ sessionId: string; selection: AgentModelSelection } | undefined>(undefined);
-  const contextKey = `${selectedHostId ?? "local"}|${selectedCwd ?? ""}|${selectedConversation?.id ?? ""}`;
   const workingDirectory = selectedCwd ?? selectedConversation?.cwd;
   const modelContextKey = `${selectedHostId ?? "local"}|${workingDirectory ?? ""}`;
   const modelSelectionContextKey = `${modelContextKey}|${selectedConversation?.id ?? "new"}`;
@@ -90,19 +129,10 @@ export function AgentWorkspacePanel({
         .then((usage) => { if (active) setContextUsage(usage); })
         .catch(() => { if (active) setContextUsage(null); });
     };
-    const refreshEventTypes = new Set([
-      "message_end",
-      "tool_execution_end",
-      "turn_end",
-      "agent_settled",
-      "compaction_end",
-      "session_info_changed",
-    ]);
     refresh();
     const unsubscribe = runtime.conversations.subscribe((event) => {
       if (event.sessionId !== selectedConversation.id || event.hostId !== selectedHostId) return;
-      const payload = event.payload as { type?: unknown } | undefined;
-      if (typeof payload?.type === "string" && refreshEventTypes.has(payload.type)) refresh();
+      if (event.type === "context_changed" || (event.type === "run" && event.run.status !== "running")) refresh();
     });
     return () => { active = false; unsubscribe(); };
   }, [runtime.conversations, selectedConversation?.id, selectedHostId, workingDirectory]);
@@ -171,18 +201,23 @@ export function AgentWorkspacePanel({
     return () => { active = false; };
   }, [runtime.conversations, workingDirectory, selectedConversation?.id, selectedHostId, modelContextKey, modelSelectionContextKey, modelSettingsRevision]);
 
-  useEffect(() => {
-    if (activeContextKey.current === contextKey) return;
-    if (selectedConversation?.id && activeSessionId.current === selectedConversation.id) {
-      activeContextKey.current = contextKey;
-      return;
-    }
-    setLines([]);
-    setStatus("ready");
-    activeAssistantLineId.current = undefined;
-    activeRunId.current = undefined;
-    activeSessionId.current = selectedConversation?.id;
-    activeContextKey.current = contextKey;
+  // Restore the existing transcript and its decoded diagrams before the first paint.
+  // Only keep settled views; a live run needs a fresh snapshot after switching back.
+  useLayoutEffect(() => {
+    const sessionId = selectedConversation?.id;
+    activeSessionId.current = sessionId;
+    setDraftLevelOverride(undefined);
+    const created = skipHistoryForSession.current === contextKey;
+    setViews((previous) => {
+      if (previous[0].key === contextKey) return previous;
+      const current = previous.find((view) => view.key === contextKey) ?? {
+        key: contextKey, sessionId, runs: created ? previous[0].runs : [],
+      };
+      const recent = previous.filter((view) =>
+        view.sessionId && view.key !== contextKey && view.runs.length > 0 && view.runs.at(-1)?.status !== "running",
+      );
+      return [current, ...recent.slice(0, RECENT_VIEW_LIMIT - 1)];
+    });
   }, [contextKey, selectedConversation?.id]);
 
   useEffect(() => {
@@ -191,7 +226,7 @@ export function AgentWorkspacePanel({
       setHistoryLoading(false);
       return;
     }
-    if (skipHistoryForSession.current === conversation.id) {
+    if (skipHistoryForSession.current === contextKey) {
       skipHistoryForSession.current = undefined;
       setHistoryLoading(false);
       return;
@@ -199,53 +234,39 @@ export function AgentWorkspacePanel({
 
     let active = true;
     setHistoryLoading(true);
-    void runtime.conversations.history(conversation.id, conversation.cwd, selectedHostId).then((messages) => {
+    void runtime.conversations.history(conversation.id, conversation.cwd, selectedHostId).then((history) => {
       if (!active) return;
-      setLines(messages.map((message) => ({ ...message })));
+      setViews((previous) => {
+        const [current, ...recent] = previous;
+        if (current.key !== contextKey) return previous;
+        return [{ ...current, runs: history }, ...recent];
+      });
     }).catch((reason: unknown) => {
       if (active) toast.error("无法加载对话历史", { description: reason instanceof Error ? reason.message : undefined });
     }).finally(() => {
       if (active) setHistoryLoading(false);
     });
     return () => { active = false; };
-  }, [runtime.conversations, selectedConversation?.id, selectedConversation?.cwd, selectedHostId]);
+  }, [runtime.conversations, contextKey, selectedConversation?.id, selectedConversation?.cwd, selectedHostId]);
 
   useEffect(() => {
     if (!runtime.conversations) return;
     return runtime.conversations.subscribe((event) => {
       if (event.sessionId !== activeSessionId.current || event.hostId !== selectedHostId) return;
-      const payload = event.payload as { type?: unknown; status?: unknown } | undefined;
-      if (payload?.type === "agent_end" || payload?.type === "agent_settled" || payload?.type === "omnibuddy_run_end") {
-        setStatus("ready");
-        activeRunId.current = undefined;
-        if (payload.type === "omnibuddy_run_end") onConversationRunEnded();
-        if (payload.type === "omnibuddy_run_end" && payload.status === "failed") toast.error("Pi 本轮运行失败", { description: "请检查模型登录配置和远端日志。" });
-        return;
+      if (event.type === "context_changed") return;
+      updateRuns((current) => updateTranscript(current, event));
+      if (event.type === "run" && event.run.status !== "running") {
+        onConversationRunEnded();
+        if (event.run.status === "failed") toast.error("本轮运行失败", { description: "请检查模型配置及运行日志。" });
       }
-      const extracted = extractText(event.payload);
-      if (!extracted) return;
-      setStatus("streaming");
-      setLines((current) => {
-        const currentAssistantId = activeAssistantLineId.current;
-        if (currentAssistantId) {
-          return current.map((line) => line.id === currentAssistantId
-            ? { ...line, text: extracted.mode === "append" ? line.text + extracted.text : extracted.text }
-            : line);
-        }
-        const id = `assistant-${Date.now()}`;
-        activeAssistantLineId.current = id;
-        return [...current, { id, role: "assistant", text: extracted.text }];
-      });
     });
-  }, [runtime.conversations, selectedConversation?.id, selectedHostId, onConversationRunEnded]);
+  }, [runtime.conversations, selectedConversation?.id, selectedHostId, onConversationRunEnded, updateRuns]);
 
   async function submit(message: PromptInputMessage): Promise<void> {
     const prompt = message.text.trim();
     if (!prompt || !runtime.conversations || historyLoading || status === "submitted" || status === "streaming") return;
-    activeAssistantLineId.current = undefined;
-    activeRunId.current = undefined;
-    setLines((current) => [...current, { id: `user-${Date.now()}`, role: "user", text: prompt }]);
-    setStatus("submitted");
+    const pending: ConversationRun = { id: "", prompt, status: "running", steps: [], startedAt: Date.now() };
+    updateRuns((current) => [...current, pending]);
     try {
       let conversation = selectedConversation;
       if (!conversation) {
@@ -254,31 +275,27 @@ export function AgentWorkspacePanel({
           createdConversationModelRef.current = { sessionId: conversation.id, selection: modelSelection };
         }
         activeSessionId.current = conversation.id;
-        activeContextKey.current = `${selectedHostId ?? "local"}|${selectedCwd ?? ""}|${conversation.id}`;
-        skipHistoryForSession.current = conversation.id;
+        skipHistoryForSession.current = conversationKey(selectedHostId, conversation.cwd, conversation.id);
         onConversationCreated(conversation);
       }
       const cwd = selectedHostId ? selectedCwd ?? conversation.cwd : conversation.cwd;
       if (!cwd) throw new Error("请先选择一个工作目录。");
-      setStatus("streaming");
-      const { runId } = await runtime.conversations.startTurn({
+      await runtime.conversations.startTurn({
         sessionId: conversation.id,
         cwd,
         prompt,
         hostId: selectedHostId,
         ...(!selectedConversation && modelSelection ? { model: modelSelection } : {}),
       });
-      activeRunId.current = runId;
     } catch (reason) {
       toast.error("发送消息失败", { description: reason instanceof Error ? reason.message : undefined });
-      setStatus("error");
+      updateRuns((current) => current.map((run) => run === pending ? { ...run, id: `failed-${pending.startedAt}`, status: "failed" } : run));
     }
   }
 
   async function stop(): Promise<void> {
     if (!runtime.conversations) return;
-    // The active run identifier is returned by startTurn and retained below.
-    const runId = activeRunId.current;
+    const runId = lastRun?.status === "running" ? lastRun.id : undefined;
     if (!runId) return;
     try {
       await runtime.conversations.abort(runId);
@@ -313,7 +330,9 @@ export function AgentWorkspacePanel({
     }
   }
 
-  const conversationStarted = Boolean(selectedConversation || lines.length > 0);
+  const conversationStarted = Boolean(selectedConversation || runs.length > 0);
+  const title = selectedConversation?.title?.trim();
+  const conversationTitle = title && title !== "新对话" ? title : runs[0]?.prompt.trim() || "新对话";
   const modelGroups = modelOptions.reduce<Array<{ providerId: string; providerName: string; models: AgentModelOption[] }>>((groups, model) => {
     let group = groups.find((item) => item.providerId === model.providerId);
     if (!group) {
@@ -323,12 +342,11 @@ export function AgentWorkspacePanel({
     group.models.push(model);
     return groups;
   }, []);
-  const currentModel = modelOptions.find((option) => option.providerId === modelSelection?.providerId && option.modelId === modelSelection?.modelId);
   const thinkingLevels = currentModel?.supportedThinkingLevels ?? ["off"];
   const currentModelLabel = currentModel?.name || currentModel?.modelId || "选择模型";
   const composer = (
-    <div className="w-full shrink-0 pb-2">
-      <div className="relative mx-auto w-full max-w-[57.6rem]">
+    <div className="w-full shrink-0 px-4 pb-2">
+      <div className="relative mx-auto w-full max-w-4xl">
         {!conversationStarted ? (
           <NewChatProjectBar
             projectName={projectName}
@@ -339,21 +357,24 @@ export function AgentWorkspacePanel({
           />
         ) : null}
         <PromptInput className="relative w-full" maxFiles={0} onSubmit={(message: PromptInputMessage) => submit(message)}>
-          <PromptInputTextarea placeholder={historyLoading ? "正在加载对话..." : "今天帮你做些什么？"} />
+          <PromptInputTextarea
+            className="chat-text leading-[30px]"
+            placeholder={historyLoading && !runs.length ? "正在加载对话..." : "今天帮你做些什么？"}
+          />
           <PromptInputFooter>
             <div className="ml-auto flex min-w-0 items-center gap-2">
-              {conversationStarted && lines.length > 0 && contextUsage?.percent != null
+              {conversationStarted && runs.length > 0 && contextUsage?.percent != null
                 ? <ContextUsageIndicator usage={contextUsage} />
                 : null}
               {modelSelection && modelOptions.length > 0 ? (
                 <Popover open={modelPickerOpen} onOpenChange={setModelPickerOpen}>
                   <PopoverTrigger
                     render={
-                      <Button type="button" variant="ghost" size="xs" className="h-8 max-w-56 gap-1.5 self-center px-2 text-sm text-muted-foreground hover:text-foreground" />
+                      <Button type="button" variant="ghost" size="xs" className="h-8 max-w-56 gap-1.5 self-center px-2 text-sm text-foreground" />
                     }
                   >
                     <span className="max-w-40 truncate">{currentModelLabel}</span>
-                    {thinkingLevels.length > 1 ? <span className="shrink-0 text-muted-foreground">· {thinkingLevelLabel(modelSelection.thinkingLevel)}</span> : null}
+                    {thinkingLevels.length > 1 ? <span className="shrink-0">· {thinkingLevelLabel(modelSelection.thinkingLevel)}</span> : null}
                     <ChevronDown aria-hidden="true" className="size-3.5 shrink-0" />
                   </PopoverTrigger>
                   <PopoverContent side="top" align="end" sideOffset={8} className="w-[min(18rem,calc(100vw-2rem))] gap-1 p-1">
@@ -401,7 +422,10 @@ export function AgentWorkspacePanel({
                         <ThinkingLevelSlider
                           levels={thinkingLevels}
                           value={modelSelection.thinkingLevel}
-                          onChange={(level) => void updateModelSelection({ ...modelSelection, thinkingLevel: level })}
+                          onChange={(level) => {
+                            if (selectedConversation) void updateModelSelection({ ...modelSelection, thinkingLevel: level });
+                            else setDraftLevelOverride(level);
+                          }}
                         />
                       </div>
                     ) : null}
@@ -409,7 +433,7 @@ export function AgentWorkspacePanel({
                 </Popover>
               ) : null}
               <div className="flex min-w-0 items-center gap-1">
-              <PromptInputSubmit aria-label={status === "streaming" ? "停止任务" : "发送消息"} status={status} onStop={() => void stop()} disabled={status === "submitted"} />
+              <PromptInputSubmit aria-label={status === "streaming" ? "停止任务" : "发送消息"} status={status} onStop={() => void stop()} disabled={status === "submitted" || (historyLoading && status === "ready")} />
               </div>
             </div>
           </PromptInputFooter>
@@ -418,27 +442,50 @@ export function AgentWorkspacePanel({
     </div>
   );
   return (
-    <section aria-labelledby="agent-workspace-title" className="flex min-h-0 flex-1 flex-col">
-      {!conversationStarted ? (
-        <div className="mx-auto flex w-full max-w-[57.6rem] flex-1 flex-col items-center justify-center gap-6 pb-8">
-          <div className="flex flex-col items-center gap-2 text-center">
-            <h2 id="agent-workspace-title" className="text-4xl font-bold tracking-tight text-foreground">{appName}, 我帮你</h2>
-            <p className="text-sm text-muted-foreground">把想做的事写下来，剩下的交给我。</p>
-          </div>
-          {composer}
-        </div>
-      ) : (
-        <>
-          <div className="mx-auto flex min-h-0 w-full max-w-[57.6rem] flex-1 flex-col gap-6 overflow-y-auto py-8">
-            {lines.map((line) => (
-              <Message key={line.id} from={line.role}>
-                <MessageContent className="whitespace-pre-wrap">{line.text}</MessageContent>
-              </Message>
-            ))}
-          </div>
-          {composer}
-        </>
+    <section
+      aria-labelledby="agent-workspace-title"
+      className="@container relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)]"
+      style={{ "--chat-font-size": `${assistantFontSize}px` } as CSSProperties}
+    >
+      {conversationStarted && (
+        <ConversationToolbar key={views[0].key} title={conversationTitle} conversation={activeConversation} />
       )}
+      <div className="relative col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col pb-4">
+        {views.map((view, index) => (
+          <Activity key={view.key} mode={index === 0 && conversationStarted ? "visible" : "hidden"}>
+            <Conversation
+              contextRef={index === 0 ? activeConversation : undefined}
+              className="static min-h-0 w-full overflow-visible"
+              initial="instant"
+              resize="instant"
+              aria-label="对话记录"
+            >
+              <HistoryContent
+                hasRuns={view.runs.length > 0}
+                live={view.runs.at(-1)?.status === "running"}
+                minimap={view.runs.length > 1 && <ConversationMinimap runs={view.runs} />}
+              >
+                <ConversationContent
+                  scrollClassName="px-4"
+                  className="mx-auto w-full max-w-4xl gap-6 px-0 pt-5 pb-8"
+                >
+                  <Transcript runs={view.runs} />
+                </ConversationContent>
+                <ConversationScrollButton aria-label="回到最新消息" />
+              </HistoryContent>
+            </Conversation>
+          </Activity>
+        ))}
+        {!conversationStarted ? (
+          <div className="flex w-full flex-1 flex-col items-center justify-center gap-6 pt-4 pb-8">
+            <div className="flex flex-col items-center gap-2 px-4 text-center">
+              <h2 id="agent-workspace-title" className="text-4xl font-bold tracking-tight text-foreground">{appName}, 我帮你</h2>
+              <p className="text-sm text-muted-foreground">把想做的事写下来，剩下的交给我。</p>
+            </div>
+            {composer}
+          </div>
+        ) : composer}
+      </div>
     </section>
   );
 }
@@ -522,23 +569,4 @@ function formatContextTokens(tokens: number): string {
 
 function thinkingLevelLabel(level: string): string {
   return agentThinkingLevelLabel(level);
-}
-
-function extractText(payload: unknown): { mode: "append" | "replace"; text: string } | undefined {
-  if (!payload || typeof payload !== "object") return undefined;
-  const event = payload as Record<string, unknown>;
-  if (event.type === "agent_end" || event.type === "agent_settled") return undefined;
-  const message = event.message && typeof event.message === "object" ? event.message as Record<string, unknown> : undefined;
-  if (message?.role && message.role !== "assistant") return undefined;
-  const content = message?.content;
-  if (Array.isArray(content)) {
-    const text = content.filter((part): part is { type: string; text: string } => Boolean(part && typeof part === "object" && (part as { type?: unknown }).type === "text" && typeof (part as { text?: unknown }).text === "string")).map((part) => part.text).join("");
-    if (text) return { mode: "replace", text };
-  }
-  if (typeof message?.text === "string") return { mode: "replace", text: message.text };
-  const update = event.assistantMessageEvent as { type?: unknown; delta?: unknown } | undefined;
-  if (event.type === "message_update" && update?.type === "text_delta" && typeof update.delta === "string") {
-    return { mode: "append", text: update.delta };
-  }
-  return undefined;
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import type { UIMessage } from "ai";
 import { ArrowDownIcon, DownloadIcon } from "lucide-react";
@@ -12,7 +13,7 @@ export type ConversationProps = ComponentProps<typeof StickToBottom>;
 
 export const Conversation = ({ className, ...props }: ConversationProps) => (
   <StickToBottom
-    className={cn("relative flex-1 overflow-y-hidden", className)}
+    className={cn("relative flex-1 overflow-hidden", className)}
     initial="smooth"
     resize="smooth"
     role="log"
@@ -25,14 +26,30 @@ export type ConversationContentProps = ComponentProps<
 >;
 
 export const ConversationContent = ({
+  children,
   className,
+  scrollClassName,
+  style,
   ...props
-}: ConversationContentProps) => (
-  <StickToBottom.Content
-    className={cn("flex flex-col gap-8 p-4", className)}
-    {...props}
-  />
-);
+}: ConversationContentProps) => {
+  const context = useStickToBottomContext();
+
+  return (
+    <ScrollArea
+      className="size-full"
+      viewportRef={context.scrollRef}
+      viewportClassName={scrollClassName}
+      contentProps={{
+        ...props,
+        ref: context.contentRef,
+        className: cn("flex flex-col gap-8 p-4", className),
+        style: { minWidth: 0, ...style },
+      }}
+    >
+      {typeof children === "function" ? children(context) : children}
+    </ScrollArea>
+  );
+};
 
 export type ConversationEmptyStateProps = ComponentProps<"div"> & {
   title?: string;

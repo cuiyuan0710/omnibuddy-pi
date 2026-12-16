@@ -1,11 +1,38 @@
 import { appConfig } from "../../app.config.ts";
-import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import electronPackage from "./node_modules/electron/package.json" with { type: "json" };
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const desktopRoot = dirname(fileURLToPath(import.meta.url));
-const stagedRuntimeDirectory = resolve(desktopRoot, "release", "app", "remote-runtime");
+const appDir = resolve(desktopRoot, "release", "app");
+const piRoot = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))));
+
+function verifyPackage({ appOutDir, electronPlatformName, packager }) {
+  const product = packager.appInfo.productFilename;
+  const executable = {
+    darwin: join(appOutDir, `${product}.app`, "Contents", "MacOS", product),
+    linux: join(appOutDir, packager.executableName ?? product),
+    win32: join(appOutDir, `${product}.exe`),
+  }[electronPlatformName];
+  const output = execFileSync(executable, [
+    "--experimental-import-meta-resolve",
+    join(desktopRoot, "scripts", "verify-package.mjs"),
+    appDir,
+    appConfig.version,
+    appConfig.remoteRuntimeVersion,
+  ], {
+    cwd: appOutDir,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 60_000,
+  });
+  if (!output.includes("Package verification passed")) {
+    throw new Error(`Packaged Electron did not complete verification. ${output}`);
+  }
+  console.log(output.trim());
+}
 
 /** Electron packaging metadata is generated from the root product config. */
 export default {
@@ -16,15 +43,30 @@ export default {
     version: appConfig.version,
   },
   directories: {
-    app: resolve(desktopRoot, "release", "app"),
+    app: appDir,
     output: resolve(desktopRoot, "release", "out"),
     buildResources: resolve(desktopRoot, "assets"),
   },
-  // Only SSH's small runtime dependency tree is staged beside the bundled app.
-  files: ["dist/**/*", "package.json", "node_modules/**/*"],
-  ...(existsSync(stagedRuntimeDirectory)
-    ? { extraResources: [{ from: stagedRuntimeDirectory, to: "remote-runtime" }] }
-    : {}),
+  files: ["dist/**/*", "builtin-skills/**/*", "package.json"],
+  extraResources: [
+    { from: join(appDir, "remote-runtime"), to: "remote-runtime" },
+    {
+      // Keep SDK code in app.asar, but expose real paths to Pi and the tools it launches.
+      from: piRoot,
+      to: "pi-package",
+      filter: [
+        "package.json", "README.md", "CHANGELOG.md",
+        "docs/**/*", "examples/**/*", "schemas/**/*",
+        "dist/core/export-html/template.{html,css,js}",
+        "dist/core/export-html/vendor/**/*",
+        "dist/modes/interactive/theme/*.json",
+        "dist/modes/interactive/assets/**/*",
+      ],
+    },
+  ],
+  // On Windows, wait for the executable's icon and metadata to be written before running it.
+  // electron-builder emits afterSign after this edit even when no certificate is configured.
+  ...(process.platform === "win32" ? { afterSign: verifyPackage } : { afterPack: verifyPackage }),
   asar: true,
   npmRebuild: false,
   publish: [

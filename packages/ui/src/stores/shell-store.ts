@@ -1,8 +1,12 @@
+import { toast } from "sonner";
 import { create } from "zustand";
 import {
   DEFAULT_UI_PREFERENCES,
   normalizeUiPreferences,
+  type AssistantFontSize,
   type ThemePreference,
+  type ThinkingLevelPreference,
+  type UiPreferences,
   type UiPreferencesControls,
   type UiPreferencesPatch,
 } from "@omnibuddy/contracts";
@@ -10,11 +14,10 @@ import {
 export type Theme = "light" | "dark";
 export type { ThemePreference } from "@omnibuddy/contracts";
 
-interface ShellState {
-  theme: ThemePreference;
-  sidebarExpanded: boolean;
-  pinnedConversations: Record<string, string[]>;
+interface ShellState extends UiPreferences {
   setTheme: (theme: ThemePreference) => void;
+  setAssistantFontSize: (size: AssistantFontSize) => void;
+  setDefaultThinkingLevel: (level: ThinkingLevelPreference) => void;
   setSidebarExpanded: (expanded: boolean) => void;
   setPinnedConversations: (groupId: string, conversationIds: string[]) => void;
 }
@@ -29,6 +32,7 @@ function persist(patch: UiPreferencesPatch): void {
     .then(() => controls.save(patch))
     .catch((error: unknown) => {
       console.error("Unable to save local UI preferences:", error);
+      toast.error("界面偏好设置未能保存");
     });
 }
 
@@ -51,6 +55,14 @@ export const useShellStore = create<ShellState>((set) => ({
   setTheme: (theme) => {
     set({ theme });
     persist({ theme });
+  },
+  setAssistantFontSize: (assistantFontSize) => {
+    set({ assistantFontSize });
+    persist({ assistantFontSize });
+  },
+  setDefaultThinkingLevel: (defaultThinkingLevel) => {
+    set({ defaultThinkingLevel });
+    persist({ defaultThinkingLevel });
   },
   /** 更新桌面侧栏展开状态。 */
   setSidebarExpanded: (sidebarExpanded) => {

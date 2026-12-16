@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { AgentEventEnvelope, AppInfo, AppUpdater, AppUpdateState, BuiltinModelLimitsPatch, ConversationControls, HostPlatform, ModelProviderInput, ModelSettingsCapability, ModelSettingsControls, ModelSettingsTarget, ModelUpstreamModelsInput, RemoteHostControls, RemoteRuntimeInstallProgressEvent, RemoteWorkspaceSummary, UiPreferencesControls, WindowControls, WindowState } from "@omnibuddy/contracts";
+import type { AgentResourceSettingsCapability, AppInfo, AppUpdater, AppUpdateState, BuiltinModelLimitsPatch, ConversationControls, ConversationEvent, HostPlatform, ModelProviderInput, ModelSettingsCapability, ModelSettingsControls, ModelSettingsTarget, ModelUpstreamModelsInput, RemoteHostControls, RemoteRuntimeInstallProgressEvent, RemoteWorkspaceSummary, UiPreferencesControls, WindowControls, WindowState } from "@omnibuddy/contracts";
 import { appConfig } from "../../../../app.config.js";
 import {
   APP_INFO_CHANNEL,
@@ -27,6 +27,10 @@ import {
   MODEL_SETTINGS_REMOVE_CREDENTIAL_CHANNEL, MODEL_SETTINGS_SAVE_PROVIDER_SETTINGS_CHANNEL,
   MODEL_SETTINGS_ADD_CUSTOM_PROVIDER_CHANNEL,
   MODEL_SETTINGS_UPDATE_CUSTOM_PROVIDER_CHANNEL, MODEL_SETTINGS_REMOVE_CUSTOM_PROVIDER_CHANNEL,
+  RESOURCE_SETTINGS_READ_TOOLS_CHANNEL, RESOURCE_SETTINGS_SET_AGENT_PREAMBLE_CHANNEL, RESOURCE_SETTINGS_SET_CODEMODE_ENABLED_CHANNEL,
+  RESOURCE_SETTINGS_SET_NARRATION_MODE_CHANNEL,
+  RESOURCE_SETTINGS_LIST_SKILLS_CHANNEL, RESOURCE_SETTINGS_SET_SKILL_ENABLED_CHANNEL, RESOURCE_SETTINGS_READ_MCP_CONFIG_CHANNEL,
+  RESOURCE_SETTINGS_RELOAD_CHANNEL, RESOURCE_SETTINGS_SAVE_MCP_CONFIG_CHANNEL,
   UPDATE_STATE_CHANNEL, UPDATE_CHECK_CHANNEL, UPDATE_DOWNLOAD_CHANNEL, UPDATE_INSTALL_CHANNEL, UPDATE_STATE_CHANGED_CHANNEL,
 } from "../shared/ipc.js";
 
@@ -61,6 +65,19 @@ const modelSettings: ModelSettingsCapability = {
     addCustomProvider: (input: ModelProviderInput) => ipcRenderer.invoke(MODEL_SETTINGS_ADD_CUSTOM_PROVIDER_CHANNEL, target, input),
     updateCustomProvider: (input: ModelProviderInput) => ipcRenderer.invoke(MODEL_SETTINGS_UPDATE_CUSTOM_PROVIDER_CHANNEL, target, input),
     removeCustomProvider: (providerId) => ipcRenderer.invoke(MODEL_SETTINGS_REMOVE_CUSTOM_PROVIDER_CHANNEL, target, providerId),
+  }),
+};
+const resourceSettings: AgentResourceSettingsCapability = {
+  forTarget: (target: ModelSettingsTarget) => ({
+    readToolSettings: () => ipcRenderer.invoke(RESOURCE_SETTINGS_READ_TOOLS_CHANNEL, target),
+    setAgentPreamble: (preamble) => ipcRenderer.invoke(RESOURCE_SETTINGS_SET_AGENT_PREAMBLE_CHANNEL, target, preamble),
+    setNarrationMode: (mode) => ipcRenderer.invoke(RESOURCE_SETTINGS_SET_NARRATION_MODE_CHANNEL, target, mode),
+    setCodemodeEnabled: (enabled) => ipcRenderer.invoke(RESOURCE_SETTINGS_SET_CODEMODE_ENABLED_CHANNEL, target, enabled),
+    listSkills: (projectId?: string) => ipcRenderer.invoke(RESOURCE_SETTINGS_LIST_SKILLS_CHANNEL, target, projectId),
+    setSkillEnabled: (skillId: string, enabled: boolean, projectId?: string) => ipcRenderer.invoke(RESOURCE_SETTINGS_SET_SKILL_ENABLED_CHANNEL, target, skillId, enabled, projectId),
+    readMcpConfig: () => ipcRenderer.invoke(RESOURCE_SETTINGS_READ_MCP_CONFIG_CHANNEL, target),
+    saveMcpConfig: (text) => ipcRenderer.invoke(RESOURCE_SETTINGS_SAVE_MCP_CONFIG_CHANNEL, target, text),
+    reloadResources: () => ipcRenderer.invoke(RESOURCE_SETTINGS_RELOAD_CHANNEL, target),
   }),
 };
 contextBridge.exposeInMainWorld("omniBuddy", {
@@ -102,12 +119,13 @@ contextBridge.exposeInMainWorld("omniBuddy", {
     startTurn: (request) => ipcRenderer.invoke(CONVERSATION_START_CHANNEL, request),
     abort: (runId) => ipcRenderer.invoke(CONVERSATION_ABORT_CHANNEL, runId),
     subscribe: (handler) => {
-      const listener = (_event: Electron.IpcRendererEvent, agentEvent: AgentEventEnvelope) => handler(agentEvent);
+      const listener = (_event: Electron.IpcRendererEvent, agentEvent: ConversationEvent) => handler(agentEvent);
       ipcRenderer.on(CONVERSATION_EVENT_CHANNEL, listener);
       return () => { ipcRenderer.removeListener(CONVERSATION_EVENT_CHANNEL, listener); };
     },
   } satisfies ConversationControls,
   modelSettings,
+  resourceSettings,
   remoteHosts: {
     list: () => ipcRenderer.invoke(REMOTE_HOST_LIST_CHANNEL),
     add: (input) => ipcRenderer.invoke(REMOTE_HOST_ADD_CHANNEL, input),

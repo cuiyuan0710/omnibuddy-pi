@@ -15,6 +15,7 @@ const runtime: UiRuntime = {
   projects: window.omniBuddy.projects,
   conversations: window.omniBuddy.conversations,
   modelSettings: window.omniBuddy.modelSettings,
+  resourceSettings: window.omniBuddy.resourceSettings,
   remoteHosts: window.omniBuddy.remoteHosts,
 };
 

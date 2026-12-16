@@ -2,10 +2,128 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/inter";
+@import "katex/dist/katex.min.css";
 @import "./styles/prompt.css";
 
 @custom-variant dark (&:is(.dark *));
 @source ".";
+@source "../node_modules/streamdown/dist/*.js";
+@source "../node_modules/@streamdown/*/dist/*.js";
+
+::highlight(conversation-match) {
+  background-color: #fce588;
+  color: #302608;
+}
+
+::highlight(conversation-current) {
+  background-color: #ff9f45;
+  color: #281405;
+}
+
+/* Expand toward the preview while keeping each turn's hit area fixed. */
+.conversation-minimap {
+  mask-image: linear-gradient(to bottom, transparent, black 16px, black calc(100% - 16px), transparent);
+
+  button:has(+ button + button + [data-popup-open]) > span,
+  [data-popup-open] + button + button + button > span {
+    width: 10px;
+  }
+
+  button:has(+ button + [data-popup-open]) > span,
+  [data-popup-open] + button + button > span {
+    width: 14px;
+  }
+
+  button:has(+ [data-popup-open]) > span,
+  [data-popup-open] + button > span {
+    width: 20px;
+  }
+
+  button[data-popup-open] > span {
+    width: 26px;
+  }
+}
+
+.chat-text,
+.assistant-response {
+  font-size: var(--chat-font-size);
+}
+
+/* Keep Streamdown code, tables and headings relative to the response body. */
+.assistant-response {
+  --text-sm: var(--chat-font-size);
+  --text-base: calc(var(--text-sm) + 2px);
+  --text-lg: calc(var(--text-sm) + 4px);
+  --text-xl: calc(var(--text-sm) + 6px);
+}
+
+.assistant-response > * > :where(p:not(:last-child)) {
+  margin-block-end: 12px;
+}
+
+.assistant-response [data-streamdown^="heading-"] {
+  margin-block: 8px 12px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.assistant-response [data-streamdown="heading-1"] {
+  margin-block: 16px;
+  font-size: var(--text-xl);
+}
+
+.assistant-response [data-streamdown="heading-2"] {
+  margin-block: 16px 14px;
+  font-size: var(--text-lg);
+}
+
+.assistant-response [data-streamdown="heading-3"] {
+  margin-block-start: 12px;
+  font-size: var(--text-base);
+}
+
+.assistant-response [data-streamdown="heading-4"] {
+  font-size: calc(var(--text-sm) + 1px);
+}
+
+.assistant-response [data-streamdown="heading-6"] {
+  font-weight: 500;
+}
+
+/* Let headings control adjacent gaps instead of Streamdown's space-y-4. */
+.assistant-response > * > [data-streamdown^="heading-"]:first-child,
+.assistant-response > * > [data-streamdown^="heading-"] + :not([data-streamdown^="heading-"]) {
+  margin-block-start: 0;
+}
+
+.assistant-response > * > [data-streamdown^="heading-"]:last-child,
+.assistant-response > * > :has(+ [data-streamdown^="heading-"]) {
+  margin-block-end: 0;
+}
+
+/* Mermaid measures a temporary div (#d + render id) before returning the SVG. */
+body > div[id^="domnibuddy-mermaid-"] {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* The outer code block frames the toolbar and the scrollable body together. */
+.response-code [data-streamdown="code-block"] {
+  display: contents;
+}
+
+.response-code [data-streamdown="code-block"] [data-streamdown="code-block-header"] {
+  display: none;
+}
+
+.response-code [data-streamdown="code-block-body"] {
+  overflow: visible;
+  border: 0;
+}
 
 .model-thinking-slider {
   position: relative;

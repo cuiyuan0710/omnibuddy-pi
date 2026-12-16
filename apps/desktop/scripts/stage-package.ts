@@ -1,7 +1,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { appConfig } from "../../../app.config.js";
+import { dependencies } from "../package.json";
 
 const desktopRoot = join(import.meta.dir, "..");
 const distDir = join(desktopRoot, "dist");
@@ -31,11 +31,13 @@ writeFileSync(icnsPath, icns);
 rmSync(appDir, { recursive: true, force: true });
 mkdirSync(appDir, { recursive: true });
 cpSync(distDir, join(appDir, "dist"), { recursive: true });
-const ssh2Require = createRequire(import.meta.resolve("ssh2"));
-for (const dependency of ["ssh2", "asn1", "bcrypt-pbkdf", "safer-buffer", "tweetnacl"]) {
-  const packageJson = ssh2Require.resolve(`${dependency}/package.json`);
-  cpSync(dirname(packageJson), join(appDir, "node_modules", dependency), { recursive: true, dereference: true });
-}
+cpSync(join(desktopRoot, "src/main/packaged.mjs"), join(appDir, "dist/main/packaged.mjs"));
+cpSync(
+  join(desktopRoot, "..", "..", "packages", "agent-pi", "builtin-skills"),
+  join(appDir, "builtin-skills"),
+  { recursive: true },
+);
+// electron-builder collects these packages and their transitive dependencies from the workspace.
 writeFileSync(
   join(appDir, "package.json"),
   `${JSON.stringify(
@@ -48,7 +50,8 @@ writeFileSync(
       author: appConfig.maintainer,
       private: true,
       type: "module",
-      main: "dist/main/index.mjs",
+      main: "dist/main/packaged.mjs",
+      dependencies,
     },
     null,
     2,
@@ -58,6 +61,7 @@ writeFileSync(
 const runtimeOutputDirectory = join(desktopRoot, "..", "remote-worker", "release");
 const runtimeBundleNamePrefix = `omnibuddy-remote-runtime-linux-${process.arch}-`;
 const runtimeBundleNameSuffix = `-${appConfig.remoteRuntimeVersion}.tar.gz`;
+const runtimeBundleName = `${runtimeBundleNamePrefix}${appConfig.remoteRuntimeVersion}.tar.gz`;
 const runtimeBundlePath = process.env.OMNIBUDDY_REMOTE_RUNTIME_BUNDLE
   ?? (existsSync(runtimeOutputDirectory)
     ? readdirSync(runtimeOutputDirectory)
@@ -65,14 +69,11 @@ const runtimeBundlePath = process.env.OMNIBUDDY_REMOTE_RUNTIME_BUNDLE
       .map((name) => join(runtimeOutputDirectory, name))[0]
     : undefined);
 if (!runtimeBundlePath) {
-  throw new Error(
-    `Missing Linux remote runtime bundle for ${process.arch}. Download omnibuddy-remote-runtime-linux-${process.arch}-${appConfig.remoteRuntimeVersion}.tar.gz and place it in ${runtimeOutputDirectory}.`,
-  );
+  throw new Error(`Missing Linux remote runtime bundle. Place ${runtimeBundleName} in ${runtimeOutputDirectory}.`);
 }
 if (!existsSync(runtimeBundlePath)) throw new Error(`Remote runtime bundle not found: ${runtimeBundlePath}`);
 const runtimeDirectory = join(appDir, "remote-runtime");
 mkdirSync(runtimeDirectory, { recursive: true });
-const runtimeBundleName = runtimeBundlePath.split(/[\\/]/u).at(-1) ?? "omnibuddy-remote-runtime.tar.gz";
 cpSync(runtimeBundlePath, join(runtimeDirectory, runtimeBundleName));
 console.log(`Staged remote runtime bundle from ${runtimeBundlePath}.`);
 

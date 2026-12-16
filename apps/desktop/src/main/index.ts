@@ -11,6 +11,7 @@ import { registerConversationHandlers } from "./conversation-handlers";
 import { RemoteHostManager } from "./remote-host-manager";
 import { registerRemoteHostHandlers } from "./remote-host-handlers";
 import { registerModelSettingsHandlers } from "./model-settings-handlers";
+import { registerResourceSettingsHandlers } from "./resource-settings-handlers";
 import { registerUiPreferencesHandlers } from "./ui-preferences-handlers";
 import { UiPreferencesStore, type PersistedWindowState, type WindowBounds } from "./ui-preferences-store";
 import {
@@ -30,6 +31,14 @@ function resolveDesktopAsset(...segments: string[]): string {
   const candidates = [
     join(app.getAppPath(), ...segments),
     join(process.cwd(), "apps", "desktop", ...segments),
+  ];
+  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
+}
+
+function resolveBuiltinSkillsDirectory(): string {
+  const candidates = [
+    join(app.getAppPath(), "builtin-skills"),
+    join(app.getAppPath(), "..", "..", "packages", "agent-pi", "builtin-skills"),
   ];
   return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
 }
@@ -110,22 +119,43 @@ void app.whenReady().then(async () => {
     join(directories.home, "remote-hosts.json"),
     join(directories.home, "remote-host-keys"),
   );
+  const builtinSkillsDir = resolveBuiltinSkillsDirectory();
   registerProjectHandlers(directories.projectFilePath);
-  const conversations = registerConversationHandlers(directories.dailyCwd, directories.piAgentDir, directories.projectFilePath, remoteHosts);
+  const conversations = registerConversationHandlers(
+    directories.dailyCwd,
+    directories.piAgentDir,
+    directories.resourceAgentDir,
+    builtinSkillsDir,
+    directories.projectFilePath,
+    remoteHosts,
+  );
   registerRemoteHostHandlers(remoteHosts);
   registerModelSettingsHandlers(
     directories.piAgentDir,
     remoteHosts,
     conversations.invalidateModelSettings,
   );
+  registerResourceSettingsHandlers(
+    directories.resourceAgentDir,
+    builtinSkillsDir,
+    directories.projectFilePath,
+    remoteHosts,
+    conversations.invalidateResources,
+  );
   registerWindowControlHandlers({ allowDevTools: !app.isPackaged });
   registerUpdateHandlers();
   createMainWindow(lastWindowBounds, lastWindowMaximized, saveWindowState, saveWindowStateSync);
   startUpdateChecks();
 
-  app.on("before-quit", () => {
-    conversations.dispose();
+  let sessionShutdownStarted = false;
+  app.on("before-quit", (event) => {
+    if (sessionShutdownStarted) return;
+    sessionShutdownStarted = true;
+    event.preventDefault();
     remoteHosts.dispose();
+    void conversations.dispose().catch((error: unknown) => {
+      console.error("Unable to shut down Pi sessions cleanly:", error instanceof Error ? error.message : String(error));
+    }).finally(() => app.quit());
   });
 
   app.on("activate", () => {

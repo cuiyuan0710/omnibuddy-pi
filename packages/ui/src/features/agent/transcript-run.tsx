@@ -1,0 +1,231 @@
+import { memo, useEffect, useState, type ReactNode } from "react";
+import type { ConversationRun, ConversationTool } from "@omnibuddy/contracts";
+import { format, isSameDay, isSameYear, isValid, startOfTomorrow } from "date-fns";
+import { Check, ChevronRight, Copy, Plug, Sparkles, X } from "lucide-react";
+import { toast } from "sonner";
+import { Message, MessageAction, MessageActions, MessageContent, MessageResponse } from "@/components/ai-elements/message";
+import { Reasoning, ReasoningTrigger } from "@/components/ai-elements/reasoning";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { responseBlocks } from "./response-blocks";
+import { transcriptRows } from "./transcript";
+
+const headingStyle = "py-0.5 text-sm text-muted-foreground";
+const triggerStyle = `group/fold flex min-w-0 max-w-full items-center gap-1.5 text-left hover:text-foreground ${headingStyle}`;
+const chevron = <ChevronRight aria-hidden className="size-3.5 shrink-0 group-aria-expanded/fold:rotate-90" />;
+
+function Fold({ label, children, active = false }: { label: ReactNode; children: ReactNode; active?: boolean }) {
+  const [open, setOpen] = useState<boolean>();
+  return (
+    <Collapsible open={open ?? active} onOpenChange={setOpen} className="min-w-0">
+      <CollapsibleTrigger className={triggerStyle}>
+        {chevron}{label}
+      </CollapsibleTrigger>
+      <CollapsibleContent className="ml-1.5 mt-2 flex min-w-0 flex-col gap-2 border-l pl-3">
+        {children}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+const toolNames: Record<string, string> = {
+  read: "读取文件", edit: "编辑文件", write: "写入文件", bash: "执行命令",
+  grep: "搜索内容", find: "查找文件", ls: "查看目录", codemode: "执行脚本", tool_search: "查找工具",
+};
+function displayName(tool: ConversationTool) {
+  if (tool.server !== undefined) return ["MCP", tool.server, tool.name].filter(Boolean).join(" · ");
+  if (tool.skill) return `读取技能 ${tool.skill}`;
+  return Object.hasOwn(toolNames, tool.name) ? toolNames[tool.name] : tool.name;
+}
+
+const toolStatusLabels: Record<ConversationTool["status"], string> = {
+  queued: "等待执行", running: "执行中", completed: "已完成",
+  failed: "失败", cancelled: "已取消", interrupted: "已中断",
+};
+
+function ToolRow({ tool }: { tool: ConversationTool }) {
+  const mcp = tool.server !== undefined;
+  const builtin = !mcp && !tool.skill && Object.hasOwn(toolNames, tool.name);
+  const label = (
+    <>
+      {tool.status === "failed" && <X aria-hidden className="size-3.5 shrink-0 text-destructive" />}
+      {mcp && <Plug className="size-3.5 shrink-0" />}
+      <span className={`text-foreground ${builtin ? "shrink-0 whitespace-nowrap" : "truncate"}`}>{displayName(tool)}</span>
+      {!tool.skill && tool.target && <span className="min-w-0 truncate font-mono text-xs">{tool.target}</span>}
+      <span className={tool.status === "completed" ? "sr-only" : "shrink-0 text-xs"}>
+        {toolStatusLabels[tool.status]}
+      </span>
+    </>
+  );
+  return (
+    <div className="min-w-0">
+      {tool.input || tool.output ? (
+        <Fold label={label}>
+          {[["参数", tool.input], ["输出", tool.output]].map(([title, text]) => text && (
+            <div key={title} className="min-w-0 text-xs text-muted-foreground">
+              {title}
+              <pre className="corner-squircle mt-1 max-h-64 overflow-auto rounded-xl bg-muted/60 p-3 font-mono leading-relaxed whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">{text}</pre>
+            </div>
+          ))}
+        </Fold>
+      ) : <div className="flex items-center gap-1.5 pl-5 text-sm text-muted-foreground">{label}</div>}
+      {tool.children && <div className="ml-5 mt-1 space-y-1">{tool.children.map((child) => <ToolRow key={child.id} tool={child} />)}</div>}
+    </div>
+  );
+}
+
+function isActive(tool: ConversationTool) {
+  return tool.status === "queued" || tool.status === "running";
+}
+
+function ToolGroup({ tools }: { tools: ConversationTool[] }) {
+  const active = tools.some(isActive);
+  const failures = tools.filter((tool) => tool.status === "failed").length;
+  const groups: { name: string; count: number }[] = [];
+  for (const tool of tools) {
+    const name = displayName(tool);
+    const previous = groups.at(-1);
+    if (previous?.name === name) previous.count++;
+    else groups.push({ name, count: 1 });
+  }
+  const summary = groups.map(({ name, count }) => count === 1 ? name : `${name} × ${count}`).join("，");
+  return (
+    <Fold active={active} label={<>
+      <span className="truncate">{summary}</span>
+      {active && <span className="shrink-0 text-xs">执行中</span>}
+      {failures > 0 && (
+        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs">
+          <span aria-hidden>·</span>{failures} 项失败
+        </span>
+      )}
+    </>}>
+      {tools.map((tool, index) => <ToolRow key={`${index}:${tool.id}`} tool={tool} />)}
+    </Fold>
+  );
+}
+
+function Rows({ rows }: { rows: ReturnType<typeof transcriptRows>["process"] }) {
+  return rows.map((row) => {
+    if (row.type === "tools") return <ToolGroup key={row.key} tools={row.tools} />;
+    const content = (
+      <MessageResponse
+        components={row.type === "text" ? responseBlocks : undefined}
+        className="h-auto min-w-0 leading-7 [overflow-wrap:anywhere]"
+        mode={row.streaming ? "streaming" : "static"}
+        isAnimating={row.streaming}
+      >
+        {row.text}
+      </MessageResponse>
+    );
+    if (row.type === "text") return <div key={row.key} className="assistant-response min-w-0">{content}</div>;
+    return (
+      <Reasoning key={row.key} className="mb-0" defaultOpen={false} isStreaming={row.streaming}>
+        <ReasoningTrigger className={`${triggerStyle} w-fit transition-none`}>
+          {chevron}{row.streaming ? "正在思考" : "思考过程"}
+        </ReasoningTrigger>
+        <CollapsibleContent className="ml-1.5 mt-2 border-l pl-3 text-muted-foreground">{content}</CollapsibleContent>
+      </Reasoning>
+    );
+  });
+}
+
+function formatResponseTime(date: Date, today: Date) {
+  if (isSameDay(date, today)) return format(date, "HH:mm");
+  return format(date, isSameYear(date, today) ? "M月d日 HH:mm" : "yyyy年M月d日 HH:mm");
+}
+
+function ResponseActions({ text, date, today }: { text: string; date: Date; today: Date }) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  async function copyResponse() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+      toast.error("复制回复失败");
+    }
+  }
+
+  const Icon = copied ? Check : Copy;
+  // Exclude the 7px on each side of a 14px icon from the gap while keeping the 28px hit target.
+  return (
+    <MessageActions className="gap-4 [&>button]:-mx-[7px] [&>button>svg]:size-3.5!">
+      <MessageAction
+        className="rounded-lg text-muted-foreground transition-none"
+        tooltip={copied ? "已复制" : "复制回复"}
+        onClick={copyResponse}
+      >
+        <Icon aria-hidden />
+      </MessageAction>
+      {isValid(date) && (
+        <time dateTime={date.toISOString()} className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+          {formatResponseTime(date, today)}
+        </time>
+      )}
+    </MessageActions>
+  );
+}
+
+const terminalLabels = {
+  completed: "已完成",
+  cancelled: "已取消",
+  interrupted: "任务未完成",
+  failed: "任务未完成",
+};
+
+function workLabel(run: ConversationRun, status?: string) {
+  if (run.finishedAt == null || run.startedAt == null) return status ?? "工作过程";
+  const seconds = Math.max(1, Math.round((run.finishedAt - run.startedAt) / 1000));
+  const duration = seconds < 60 ? `已工作 ${seconds} 秒` : `已工作 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+  return status ? `${status} · ${duration}` : duration;
+}
+
+const TranscriptRun = memo(function TranscriptRun({ run, today }: { run: ConversationRun; today: Date }) {
+  const { process, final, answerText } = transcriptRows(run);
+  const progress = <>
+    {run.skill && <div className="flex items-center gap-2 text-sm text-muted-foreground"><Sparkles className="size-4" />使用技能 {run.skill}</div>}
+    <Rows rows={process} />
+  </>;
+  const hasProgress = process.length > 0 || !!run.skill;
+  const tail = process.at(-1);
+  const waiting = run.status === "running" && !tail?.streaming && !(tail?.type === "tools" && tail.tools.some(isActive));
+  return (
+    <>
+      {run.prompt && <Message from="user" data-turn-start="">
+        <MessageContent className="chat-text corner-squircle whitespace-pre-wrap [overflow-wrap:anywhere]">{run.prompt}</MessageContent>
+      </Message>}
+      <Message from="assistant" data-turn-start={run.prompt ? undefined : ""} className="max-w-full">
+        <MessageContent className="w-full gap-3 overflow-visible">
+          {waiting && <span className={`${headingStyle} pl-5`}>正在处理…</span>}
+          {run.status === "running" ? progress : (
+            <Fold
+              label={workLabel(run, final.length ? undefined : terminalLabels[run.status])}
+              active={hasProgress && !final.length}
+            >
+              {hasProgress ? progress : <span className="text-sm text-muted-foreground">暂无工作记录</span>}
+            </Fold>
+          )}
+          <Rows rows={final} />
+        </MessageContent>
+        {answerText && <ResponseActions text={answerText} date={new Date(run.finishedAt ?? run.startedAt)} today={today} />}
+      </Message>
+    </>
+  );
+});
+
+export function Transcript({ runs }: { runs: ConversationRun[] }) {
+  const [today, setToday] = useState(() => new Date());
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setToday(new Date()), startOfTomorrow().getTime() - Date.now());
+    return () => window.clearTimeout(timer);
+  }, [today]);
+
+  return runs.map((run) => <TranscriptRun key={run.id} run={run} today={today} />);
+}

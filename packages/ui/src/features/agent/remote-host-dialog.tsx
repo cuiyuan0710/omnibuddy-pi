@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { NumberField } from "@base-ui/react/number-field";
-import { Computer, Ellipsis, Eye, EyeOff, Minus, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Computer, Ellipsis, Eye, EyeOff, Minus, Plus, Trash2 } from "lucide-react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import type { RemoteHostSummary, RemoteRuntimeInstallProgress, UiRuntime } from "@omnibuddy/contracts";
 import { toast } from "sonner";
 
+import { SettingsRemovalDialog } from "@/components/app/settings/settings-removal";
+import { AnimatedRefreshIcon } from "@/components/ui/animated-refresh-icon";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
@@ -88,10 +90,12 @@ export function RemoteHostSettingsPanel({
   const hostActionVersions = useRef(new Map<string, number>());
   const [installProgress, setInstallProgress] = useState<Record<string, RemoteRuntimeInstallProgress>>({});
   const [busy, setBusy] = useState("");
+  const [hostToRemove, setHostToRemove] = useState<RemoteHost | null>(null);
   const [checkingHostIds, setCheckingHostIds] = useState<Set<string>>(() => new Set());
   const [hostKeyApprovalQueue, setHostKeyApprovalQueue] = useState<string[]>([]);
   const [approvingHostKey, setApprovingHostKey] = useState(false);
   const [localRefreshToken, setLocalRefreshToken] = useState(0);
+  const [refreshingHosts, setRefreshingHosts] = useState(false);
   const [embeddedPage, setEmbeddedPage] = useState<"list" | "add">("list");
   const [showSshPassword, setShowSshPassword] = useState(false);
   const addHostForm = useForm<RemoteHostFormValues>({
@@ -139,6 +143,7 @@ export function RemoteHostSettingsPanel({
   useEffect(() => {
     if (!open || !controls) return;
     let active = true;
+    setRefreshingHosts(true);
     void controls.list().then(async (items) => {
       if (!active) return;
       setHosts(items);
@@ -169,6 +174,8 @@ export function RemoteHostSettingsPanel({
         setCheckingHostIds(new Set());
         toast.error(toRemoteHostErrorDescription(reason, "无法加载远程主机"));
       }
+    }).finally(() => {
+      if (active) setRefreshingHosts(false);
     });
     return () => { active = false; };
   }, [open, controls, refreshToken, localRefreshToken]);
@@ -305,13 +312,15 @@ export function RemoteHostSettingsPanel({
     }
   }
 
-  async function removeHost(host: RemoteHost): Promise<void> {
-    if (!controls) return;
+  async function removeHost(): Promise<void> {
+    const host = hostToRemove;
+    if (!controls || !host || busy === host.id) return;
     markHostAction(host.id);
     setBusy(host.id);
     try {
       await controls.remove(host.id);
       setHosts((current) => current.filter((item) => item.id !== host.id));
+      setHostToRemove(null);
     } catch (reason) {
       toast.error(toRemoteHostErrorDescription(reason, "无法删除 SSH 主机"));
     } finally {
@@ -482,8 +491,17 @@ export function RemoteHostSettingsPanel({
             <main className="space-y-1 p-4 sm:p-6">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-xs text-muted-foreground">{hosts.length} 台主机</p>
-                <Button type="button" variant="ghost" size="icon-sm" aria-label="刷新主机列表" title="刷新主机列表" disabled={busy === "refresh"} onClick={() => setLocalRefreshToken((value) => value + 1)}>
-                  <RefreshCw aria-hidden="true" />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="刷新主机列表"
+                  title="刷新主机列表"
+                  aria-busy={refreshingHosts}
+                  disabled={refreshingHosts}
+                  onClick={() => setLocalRefreshToken((value) => value + 1)}
+                >
+                  <AnimatedRefreshIcon refreshing={refreshingHosts} />
                 </Button>
               </div>
               {hosts.length === 0 ? (
@@ -591,7 +609,7 @@ export function RemoteHostSettingsPanel({
                               <Ellipsis aria-hidden="true" />
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" animated={false} className="min-w-36">
-                              <DropdownMenuItem size="sm" variant="destructive" onClick={() => void removeHost(host)}>
+                              <DropdownMenuItem size="sm" variant="destructive" onClick={() => setHostToRemove(host)}>
                                 <Trash2 aria-hidden="true" />删除主机
                               </DropdownMenuItem>
                             </DropdownMenuContent>
@@ -606,8 +624,19 @@ export function RemoteHostSettingsPanel({
           </>
         )}
     </ScrollArea>
+    <SettingsRemovalDialog
+      open={hostToRemove !== null}
+      busy={busy === hostToRemove?.id}
+      title="删除 SSH 主机？"
+      description={hostToRemove
+        ? `将断开与“${hostToRemove.label}”（${hostToRemove.sshTarget}:${hostToRemove.port}）的连接，并删除本机保存的连接配置和${hostToRemove.authMethod === "key" ? "专用 SSH 密钥" : "登录密码"}。远程主机上的文件会保留。`
+        : ""}
+      action={<><Trash2 aria-hidden="true" />删除主机</>}
+      onCancel={() => setHostToRemove(null)}
+      onConfirm={() => void removeHost()}
+    />
     <AlertDialog
-      open={Boolean(hostKeyApproval)}
+      open={Boolean(hostKeyApproval) && !hostToRemove}
       onOpenChange={(nextOpen) => {
         if (!nextOpen && !approvingHostKey && hostKeyApproval) dismissHostKeyApproval(hostKeyApproval.id);
       }}

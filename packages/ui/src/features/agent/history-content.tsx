@@ -1,0 +1,96 @@
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useStickToBottomContext } from "use-stick-to-bottom";
+import { Skeleton } from "@/components/ui/skeleton";
+
+const SKELETON_DELAY = 200;
+const MAX_WAIT = 800;
+const InitialDiagramContext = createContext<(() => () => void) | null>(null);
+
+export function useInitialDiagram(pending: boolean) {
+  const register = useContext(InitialDiagramContext);
+  useLayoutEffect(() => {
+    if (pending && register) return register();
+  }, [pending, register]);
+}
+
+function HistorySkeleton() {
+  return (
+    <div role="status" aria-label="正在加载对话" className="absolute inset-0 flex items-start justify-center overflow-hidden px-4 pt-5">
+      <div className="flex w-full max-w-4xl flex-col gap-3">
+        <Skeleton className="corner-squircle mb-3 h-11 w-1/3 animate-none self-end rounded-lg" />
+        <Skeleton className="h-3 w-5/6 animate-none" />
+        <Skeleton className="h-3 w-2/3 animate-none" />
+        <Skeleton className="h-3 w-2/5 animate-none" />
+      </div>
+    </div>
+  );
+}
+
+/** Measure the initial history at its real width before revealing it at the bottom. */
+export function HistoryContent({ hasRuns, live, minimap, children }: {
+  hasRuns: boolean;
+  live: boolean;
+  minimap: ReactNode;
+  children: ReactNode;
+}) {
+  const { state } = useStickToBottomContext();
+  const [revealed, setRevealed] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  const [skeleton, setSkeleton] = useState(false);
+  const pending = useRef(0);
+  const savedPosition = useRef<number | "bottom" | null>(null);
+
+  // Child layout effects register only visible, uncached diagrams on the first mount.
+  const register = useCallback(() => {
+    pending.current++;
+    setWaiting(true);
+    return () => {
+      if (--pending.current === 0) setWaiting(false);
+    };
+  }, []);
+
+  const preparing = hasRuns && !live && !revealed;
+  useLayoutEffect(() => {
+    if (!hasRuns || revealed || (!live && pending.current > 0)) return;
+    if (!live && state.isAtBottom) state.scrollTop = state.targetScrollTop;
+    setRevealed(true);
+  }, [hasRuns, live, revealed, waiting, state]);
+
+  // Activity reconnects layout effects before paint. Restore the outer viewport
+  // here so the next animation frame never has to correct a visible first frame.
+  useLayoutEffect(() => {
+    if (!revealed) return;
+    const position = savedPosition.current;
+    if (position !== null) {
+      state.scrollTop = position === "bottom" ? state.targetScrollTop : position;
+    }
+    return () => {
+      // Moving the cached DOM can reset scrollTop before Activity hides it.
+      savedPosition.current = state.isAtBottom ? "bottom" : (state.lastScrollTop ?? state.scrollTop);
+    };
+  }, [revealed, state]);
+
+  useEffect(() => {
+    if (!preparing || !waiting) return;
+    const delay = window.setTimeout(() => setSkeleton(true), SKELETON_DELAY);
+    const limit = window.setTimeout(() => {
+      if (state.isAtBottom) state.scrollTop = state.targetScrollTop;
+      setRevealed(true);
+    }, MAX_WAIT);
+    return () => {
+      window.clearTimeout(delay);
+      window.clearTimeout(limit);
+    };
+  }, [preparing, waiting, state]);
+
+  return (
+    <InitialDiagramContext value={preparing ? register : null}>
+      <div className="relative size-full overflow-hidden">
+        <div className={preparing ? "invisible size-full" : "size-full"}>{children}</div>
+        {preparing && skeleton && <HistorySkeleton />}
+      </div>
+      {/* Center against the full workspace, including the composer. */}
+      {!preparing && minimap}
+    </InitialDiagramContext>
+  );
+}

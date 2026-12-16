@@ -69,7 +69,9 @@ jobs:
             apps/desktop/release/out/latest.yml
           if-no-files-found: error
 
+  # Set ENABLE_MACOS_RELEASE or ENABLE_LINUX_RELEASE to 'true' in Actions variables to re-enable a platform.
   build-macos:
+    if: ${{ vars.ENABLE_MACOS_RELEASE == 'true' }}
     needs: [validate, build-remote-runtime]
     strategy:
       fail-fast: false
@@ -103,6 +105,7 @@ jobs:
           if-no-files-found: error
 
   build-linux:
+    if: ${{ vars.ENABLE_LINUX_RELEASE == 'true' }}
     needs: [validate, build-remote-runtime]
     runs-on: ubuntu-22.04
     steps:
@@ -191,7 +194,7 @@ jobs:
 
   publish:
     needs: [validate, build-remote-runtime, build-windows, build-macos, build-linux, build-remote-images]
-    if: ${{ always() && needs.validate.result == 'success' && needs.build-remote-runtime.result == 'success' && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success' && needs.build-remote-images.result == 'success' }}
+    if: ${{ always() && needs.validate.result == 'success' && needs.build-remote-runtime.result == 'success' && needs.build-windows.result == 'success' && (vars.ENABLE_MACOS_RELEASE != 'true' || needs.build-macos.result == 'success') && (vars.ENABLE_LINUX_RELEASE != 'true' || needs.build-linux.result == 'success') && needs.build-remote-images.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -222,30 +225,42 @@ jobs:
       - name: Create draft, upload every artifact, then publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ENABLE_MACOS_RELEASE: ${{ vars.ENABLE_MACOS_RELEASE }}
+          ENABLE_LINUX_RELEASE: ${{ vars.ENABLE_LINUX_RELEASE }}
         shell: bash
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           REMOTE_RUNTIME_VERSION="$(node -p "require('./apps/remote-worker/package.json').version")"
           APP_DISPLAY_NAME="$(bun -e 'import { appConfig } from "./app.config.ts"; process.stdout.write(appConfig.displayName)')"
-          for pattern in \
-            "${APP_DISPLAY_NAME}-*-win-x64.exe" \
-            "${APP_DISPLAY_NAME}-*-mac-arm64.dmg" \
-            "${APP_DISPLAY_NAME}-*-mac-arm64.zip" \
-            "${APP_DISPLAY_NAME}-*-mac-x64.dmg" \
-            "${APP_DISPLAY_NAME}-*-mac-x64.zip" \
-            "${APP_DISPLAY_NAME}-*-linux-x86_64.AppImage" \
-            "${APP_DISPLAY_NAME}-*-linux-amd64.deb" \
-            "omnibuddy-remote-runtime-linux-x64-${REMOTE_RUNTIME_VERSION}.tar.gz" \
-            "omnibuddy-remote-runtime-linux-arm64-${REMOTE_RUNTIME_VERSION}.tar.gz" \
-            "omnibuddy-remote-worker-preinstalled-linux-amd64-${TAG}.tar.gz" \
-            "omnibuddy-remote-worker-preinstalled-linux-arm64-${TAG}.tar.gz" \
-            "omnibuddy-remote-worker-ssh-only-linux-amd64-${TAG}.tar.gz" \
-            "omnibuddy-remote-worker-ssh-only-linux-arm64-${TAG}.tar.gz" \
-            "compose.release.yaml" \
-            "compose.ssh-only.release.yaml" \
-            "latest.yml" \
-            "latest-linux.yml"; do
+          required_patterns=(
+            "${APP_DISPLAY_NAME}-*-win-x64.exe"
+            "omnibuddy-remote-runtime-linux-x64-${REMOTE_RUNTIME_VERSION}.tar.gz"
+            "omnibuddy-remote-runtime-linux-arm64-${REMOTE_RUNTIME_VERSION}.tar.gz"
+            "omnibuddy-remote-worker-preinstalled-linux-amd64-${TAG}.tar.gz"
+            "omnibuddy-remote-worker-preinstalled-linux-arm64-${TAG}.tar.gz"
+            "omnibuddy-remote-worker-ssh-only-linux-amd64-${TAG}.tar.gz"
+            "omnibuddy-remote-worker-ssh-only-linux-arm64-${TAG}.tar.gz"
+            "compose.release.yaml"
+            "compose.ssh-only.release.yaml"
+            "latest.yml"
+          )
+          if [[ "$ENABLE_MACOS_RELEASE" == "true" ]]; then
+            required_patterns+=(
+              "${APP_DISPLAY_NAME}-*-mac-arm64.dmg"
+              "${APP_DISPLAY_NAME}-*-mac-arm64.zip"
+              "${APP_DISPLAY_NAME}-*-mac-x64.dmg"
+              "${APP_DISPLAY_NAME}-*-mac-x64.zip"
+            )
+          fi
+          if [[ "$ENABLE_LINUX_RELEASE" == "true" ]]; then
+            required_patterns+=(
+              "${APP_DISPLAY_NAME}-*-linux-x86_64.AppImage"
+              "${APP_DISPLAY_NAME}-*-linux-amd64.deb"
+              "latest-linux.yml"
+            )
+          fi
+          for pattern in "${required_patterns[@]}"; do
             compgen -G "release-assets/$pattern" >/dev/null || {
               echo "Missing expected release artifact: $pattern" >&2
               exit 1

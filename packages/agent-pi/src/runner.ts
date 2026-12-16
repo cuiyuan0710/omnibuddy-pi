@@ -6,7 +6,6 @@ import type {
   AgentRunHandle,
   AgentRunner,
   AgentRunRequest,
-  AgentRunTerminalStatus,
   AgentModelOption,
   AgentModelSelection,
   AgentModelSettings,
@@ -15,6 +14,8 @@ import type {
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { getPiSessionDirectory, listPiSessions, normalizeSessionCwd, removePiSession, type PiAgentHostOptions } from "./index.js";
 import { createAgentModelRuntime } from "../model-settings.mjs";
+import { createOmniResourceLoader } from "../resources.mjs";
+import { runPiPrompt } from "./transcript.js";
 
 export type PiAgentOptionsResolver = (sessionId: string, cwd: string) => PiAgentHostOptions | Promise<PiAgentHostOptions>;
 
@@ -100,26 +101,20 @@ export class PiAgentRunner implements AgentRunner {
     this.sessionsByRun.set(runId, session);
 
     let sequence = 0;
-    const unsubscribe = session.subscribe((payload) => {
-      onEvent({ sessionId: request.sessionId, sequence: ++sequence, payload });
-    });
-
-    const completion = Promise.resolve()
-      .then(() => session.prompt(request.prompt))
-      .then<AgentRunTerminalStatus, AgentRunTerminalStatus>(
-        () => this.abortRequested.has(runId) ? "cancelled" : "completed",
-        () => "failed",
-      )
+    const completion = runPiPrompt(session, request.prompt, runId, () => this.abortRequested.has(runId), (payload) => {
+      onEvent({ sessionId: request.sessionId, runId, sequence: ++sequence, payload });
+    })
+      .catch(() => "failed" as const)
       .finally(() => {
-        unsubscribe();
         this.abortRequested.delete(runId);
         if (this.activeBySession.get(request.sessionId) === runId) {
           this.activeBySession.delete(request.sessionId);
         }
         this.sessionsByRun.delete(runId);
         if (this.staleSessions.delete(request.sessionId)) {
-          this.sessions.get(request.sessionId)?.session.dispose();
+          const staleSession = this.sessions.get(request.sessionId)?.session;
           this.sessions.delete(request.sessionId);
+          return staleSession ? this.disposeSession(staleSession) : undefined;
         }
       });
 
@@ -147,8 +142,8 @@ export class PiAgentRunner implements AgentRunner {
         throw new Error(`Pi session ${sessionId} is already bound to a different working directory.`);
       }
       const options = await this.resolveOptions(sessionId, cwd);
-      cached?.session.dispose();
       this.sessions.delete(sessionId);
+      if (cached) await this.disposeSession(cached.session);
       await removePiSession(options, sessionId);
     } finally {
       this.deletingSessions.delete(sessionId);
@@ -156,23 +151,42 @@ export class PiAgentRunner implements AgentRunner {
   }
 
   /** Dispose SDK resources when the owning Desktop or Worker host shuts down. */
-  dispose(): void {
-    for (const { session } of this.sessions.values()) session.dispose();
+  async dispose(): Promise<void> {
+    const sessions = [...this.sessions.values()].map(({ session }) => session);
     this.sessions.clear();
     this.activeBySession.clear();
     this.sessionsByRun.clear();
     this.staleSessions.clear();
+    await Promise.all(sessions.map((session) => this.disposeSession(session)));
   }
 
   /** Apply changed provider credentials/config to sessions the next time they open. */
-  invalidateModelSettings(): void {
+  invalidateModelSettings(): Promise<void> {
+    return this.invalidateResources();
+  }
+
+  /** Apply host resource changes on the next turn, including sessions still opening. */
+  async invalidateResources(): Promise<void> {
+    await Promise.allSettled([...this.pendingSessions.values()].map(({ promise }) => promise));
+    const sessionsToDispose: AgentSession[] = [];
     for (const [sessionId, cached] of this.sessions) {
       if (this.activeBySession.has(sessionId)) {
         this.staleSessions.add(sessionId);
       } else {
-        cached.session.dispose();
         this.sessions.delete(sessionId);
+        sessionsToDispose.push(cached.session);
       }
+    }
+    await Promise.all(sessionsToDispose.map((session) => this.disposeSession(session)));
+  }
+
+  private async disposeSession(session: AgentSession): Promise<void> {
+    try {
+      await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+    } catch {
+      // A failed extension shutdown must not prevent SDK disposal.
+    } finally {
+      session.dispose();
     }
   }
 
@@ -223,10 +237,18 @@ export class PiAgentRunner implements AgentRunner {
     const sessionManager = existing
       ? SessionManager.open(existing.path, sessionDir, options.cwd)
       : SessionManager.create(options.cwd, sessionDir, { id: sessionId });
+    process.env.PI_CODING_AGENT_DIR = options.resourcesDir ?? options.agentDir;
+    const resources = await createOmniResourceLoader({
+      cwd: options.cwd,
+      agentDir: options.agentDir,
+      resourcesDir: options.resourcesDir ?? options.agentDir,
+      builtinSkillsDir: options.builtinSkillsDir,
+    });
     const { session } = await createAgentSession({
       cwd: options.cwd,
       agentDir: options.agentDir,
       sessionManager,
+      ...resources,
       modelRuntime: await createAgentModelRuntime(options.agentDir, { includeDisabled: Boolean(existing) }),
     });
     if (session.sessionId !== sessionId) {

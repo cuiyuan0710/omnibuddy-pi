@@ -39,15 +39,17 @@ function AlertDialogOverlay({
 function AlertDialogContent({
   className,
   overlayClassName,
+  forceOverlay = false,
   size = "default",
   ...props
 }: AlertDialogPrimitive.Popup.Props & {
   size?: "default" | "sm"
   overlayClassName?: string
+  forceOverlay?: boolean
 }) {
   return (
     <AlertDialogPortal>
-      <AlertDialogOverlay className={overlayClassName} />
+      <AlertDialogOverlay forceRender={forceOverlay} className={overlayClassName} />
       <AlertDialogPrimitive.Popup
         data-slot="alert-dialog-content"
         data-size={size}

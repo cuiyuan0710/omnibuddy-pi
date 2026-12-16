@@ -1060,7 +1060,7 @@ export const PromptInputTextarea = ({
 
   return (
     <InputGroupTextarea
-      className={cn("field-sizing-content max-h-48 min-h-22 px-4 pt-4 pb-0.5 text-sm/[30px] transition-none", className)}
+      className={cn("field-sizing-content max-h-48 min-h-22 px-4 pt-2 pb-0.5 text-sm/[30px] transition-none", className)}
       name="message"
       onCompositionEnd={handleCompositionEnd}
       onCompositionStart={handleCompositionStart}
