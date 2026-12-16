@@ -64,8 +64,8 @@ export function AgentWorkspacePanel({
   modelSettingsRevision,
   onSelectProject,
   onChooseRemoteHost,
-  onConversationRunEnded,
   onConversationCreated,
+  onStartTurn,
 }: {
   runtime: UiRuntime;
   toolCache: SettingsCache<AgentToolSettings>;
@@ -78,8 +78,8 @@ export function AgentWorkspacePanel({
   modelSettingsRevision: number;
   onSelectProject: (project: WorkspaceProject) => Promise<boolean>;
   onChooseRemoteHost?: () => void;
-  onConversationRunEnded: () => void;
   onConversationCreated: (conversation: ConversationSummary) => void;
+  onStartTurn: (conversation: ConversationSummary, prompt: string, model?: AgentModelSelection) => Promise<void>;
 }) {
   const assistantFontSize = useShellStore((state) => state.assistantFontSize);
   const defaultThinkingLevel = useShellStore((state) => state.defaultThinkingLevel);
@@ -120,6 +120,7 @@ export function AgentWorkspacePanel({
   const [contextUsage, setContextUsage] = useState<ContextUsageInfo | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const activeSessionId = useRef<string | undefined>(undefined);
+  const pendingCreation = useRef<ConversationRun | undefined>(undefined);
   const skipHistoryForSession = useRef<string | undefined>(undefined);
   const modelSelectionRef = useRef<AgentModelSelection | undefined>(undefined);
   const modelSelectionContextRef = useRef("");
@@ -229,6 +230,7 @@ export function AgentWorkspacePanel({
       );
       return [current, ...recent.slice(0, RECENT_VIEW_LIMIT - 1)];
     });
+    return () => { pendingCreation.current = undefined; };
   }, [contextKey, selectedConversation?.id, targetKey]);
 
   useEffect(() => {
@@ -266,12 +268,11 @@ export function AgentWorkspacePanel({
       if (event.sessionId !== activeSessionId.current || event.hostId !== selectedHostId) return;
       if (event.type === "context_changed") return;
       updateRuns((current) => updateTranscript(current, event));
-      if (event.type === "run" && event.run.status !== "running") {
-        onConversationRunEnded();
-        if (event.run.status === "failed") toast.error("本轮运行失败", { description: "请检查模型配置及运行日志。" });
+      if (event.type === "run" && event.run.status === "failed") {
+        toast.error("本轮运行失败", { description: "请检查模型配置及运行日志。" });
       }
     });
-  }, [runtime.conversations, selectedConversation?.id, selectedHostId, onConversationRunEnded, updateRuns]);
+  }, [runtime.conversations, selectedHostId, updateRuns]);
 
   async function submit(message: PromptInputMessage): Promise<void> {
     const prompt = message.text.trim();
@@ -281,23 +282,19 @@ export function AgentWorkspacePanel({
     try {
       let conversation = selectedConversation;
       if (!conversation) {
+        pendingCreation.current = pending;
         conversation = await runtime.conversations.create(projectId, selectedHostId, selectedHostId ? selectedCwd : undefined);
-        if (modelSelection) {
-          createdConversationModelRef.current = { sessionId: conversation.id, selection: modelSelection };
+        // A slow create (e.g. over SSH) must not take focus back from another view.
+        if (pendingCreation.current === pending) {
+          if (modelSelection) {
+            createdConversationModelRef.current = { sessionId: conversation.id, selection: modelSelection };
+          }
+          activeSessionId.current = conversation.id;
+          skipHistoryForSession.current = conversationKey(selectedHostId, conversation.cwd, conversation.id);
+          onConversationCreated(conversation);
         }
-        activeSessionId.current = conversation.id;
-        skipHistoryForSession.current = conversationKey(selectedHostId, conversation.cwd, conversation.id);
-        onConversationCreated(conversation);
       }
-      const cwd = selectedHostId ? selectedCwd ?? conversation.cwd : conversation.cwd;
-      if (!cwd) throw new Error("请先选择一个工作目录。");
-      await runtime.conversations.startTurn({
-        sessionId: conversation.id,
-        cwd,
-        prompt,
-        hostId: selectedHostId,
-        ...(!selectedConversation && modelSelection ? { model: modelSelection } : {}),
-      });
+      await onStartTurn(conversation, prompt, selectedConversation ? undefined : modelSelection);
     } catch (reason) {
       toast.error("发送消息失败", { description: reason instanceof Error ? reason.message : undefined });
       updateRuns((current) => current.map((run) => run === pending ? { ...run, id: `failed-${pending.startedAt}`, status: "failed" } : run));

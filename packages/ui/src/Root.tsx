@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
 import { Toaster } from "@/components/ui/sonner";
 
@@ -18,6 +18,7 @@ import {
 import { TooltipProvider } from "./components/ui/tooltip";
 import { ResolvedThemeContext, useTheme } from "@/hooks/use-theme";
 import type { AgentToolSettings, ConversationSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
+import { createConversationLists, sameConversation } from "@/stores/conversation-lists";
 import { useShellStore } from "@/stores/shell-store";
 
 interface RootProps {
@@ -39,14 +40,13 @@ export function Root({ runtime }: RootProps) {
   const [selectedProject, setSelectedProject] = useState<WorkspaceProject>();
   const [selectedConversation, setSelectedConversation] = useState<ConversationSummary>();
   const [selectedRemote, setSelectedRemote] = useState<{ hostId: string; cwd: string }>();
-  const [projectRefreshToken, setProjectRefreshToken] = useState(0);
   const [modelSettingsRevision, setModelSettingsRevision] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const toolCache = useSettingsCache<AgentToolSettings>();
   const [settingsEntry, setSettingsEntry] = useState<"general" | "ssh-hosts">("general");
-  const handleConversationRunEnded = useCallback(() => {
-    setProjectRefreshToken((value) => value + 1);
-  }, []);
+  const conversationLists = useMemo(() => createConversationLists(runtime.conversations), [runtime.conversations]);
+  useEffect(() => conversationLists.subscribe(), [conversationLists]);
+
   // 宿主不提供窗口能力（浏览器构建）时整条标题栏不渲染。
   const windowControls = runtime.windowControls;
 
@@ -76,12 +76,11 @@ export function Root({ runtime }: RootProps) {
         openSshHostSettings();
         return true;
       }
+      const group = conversationLists.groups.getState()[project.id];
+      if (!group || group.status === "unavailable" || group.status === "error") void conversationLists.load(project);
     }
 
-    setSelectedProject(project);
-    setSelectedRemote(project.hostId ? { hostId: project.hostId, cwd: project.path } : undefined);
-    setSelectedConversation(undefined);
-    setActiveSection("agent");
+    openNewConversation(project);
     return true;
   }
 
@@ -120,22 +119,7 @@ export function Root({ runtime }: RootProps) {
                 }}
                 onNewConversation={() => openNewConversation()}
                 selectedConversation={selectedConversation}
-                refreshToken={projectRefreshToken}
-                projectRefreshToken={projectRefreshToken}
-                onSelectProject={(project) => {
-                  setSelectedProject(project);
-                  setSelectedRemote(project?.hostId ? { hostId: project.hostId, cwd: project.path } : undefined);
-                  setSelectedConversation(undefined);
-                  setActiveSection("agent");
-                }}
-                onSelectRemoteWorkspace={(project) => {
-                  if (!project.hostId) return;
-                  setSelectedProject(project);
-                  setSelectedRemote({ hostId: project.hostId, cwd: project.path });
-                  setSelectedConversation(undefined);
-                  setProjectRefreshToken((value) => value + 1);
-                  setActiveSection("agent");
-                }}
+                conversationLists={conversationLists}
                 onRemoveProject={(project) => {
                   if (selectedProject?.id !== project.id) return;
                   setSelectedProject(undefined);
@@ -156,11 +140,7 @@ export function Root({ runtime }: RootProps) {
                   setActiveSection("agent");
                 }}
                 onConversationDeleted={(conversation) => {
-                  if (selectedConversation?.id === conversation.id
-                    && selectedConversation.cwd === conversation.cwd
-                    && selectedConversation.hostId === conversation.hostId) {
-                    setSelectedConversation(undefined);
-                  }
+                  setSelectedConversation((current) => sameConversation(conversation, current) ? undefined : current);
                 }}
                 onCreateProjectConversation={openNewConversation}
               />
@@ -178,11 +158,8 @@ export function Root({ runtime }: RootProps) {
                     modelSettingsRevision={modelSettingsRevision}
                     onSelectProject={selectProject}
                     onChooseRemoteHost={runtime.remoteHosts ? openSshHostSettings : undefined}
-                    onConversationRunEnded={handleConversationRunEnded}
-                    onConversationCreated={(conversation) => {
-                      setSelectedConversation(conversation);
-                      setProjectRefreshToken((value) => value + 1);
-                    }}
+                    onConversationCreated={setSelectedConversation}
+                    onStartTurn={(conversation, prompt, model) => conversationLists.startTurn(selectedProject, conversation, prompt, model)}
                   />
                 ) : (
                   <div className="min-h-0 flex-1 overflow-y-auto p-4">

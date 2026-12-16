@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 import type { WindowState } from "@omnibuddy/contracts";
 
 import { readWindowChrome, subscribeWindowChrome } from "./window-chrome.js";
@@ -76,7 +76,11 @@ export function registerWindowShortcuts(window: BrowserWindow, { allowDevTools }
     if (input.type !== "keyDown" || input.isComposing || (!input.control && !input.meta) || input.alt) return;
 
     const key = input.key.toLowerCase();
-    if (key === "r" && !input.shift) {
+    if (key === "q" && input.control && !input.meta && !input.shift && process.platform !== "darwin") {
+      // Keep an explicit exit available on desktops without a system tray.
+      event.preventDefault();
+      if (!input.isAutoRepeat) app.quit();
+    } else if (key === "r" && !input.shift) {
       event.preventDefault();
       if (!input.isAutoRepeat) contents.reload();
     } else if (key === "i" && input.shift && allowDevTools) {

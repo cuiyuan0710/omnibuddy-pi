@@ -10,6 +10,7 @@ import { ConversationNavigation } from "@/components/navigation/conversation-nav
 import { PrimaryNavigation, RailNavItem } from "@/components/navigation/primary-navigation";
 import { ProjectNavigation } from "@/components/navigation/project-navigation";
 import { SecondaryNavigation } from "@/components/navigation/secondary-navigation";
+import type { ConversationLists } from "@/stores/conversation-lists";
 import {
   Sidebar,
   SidebarContent,
@@ -30,10 +31,7 @@ interface AppSidebarProps {
   onOpenSettings: () => void;
   onNewConversation: () => void;
   selectedConversation?: ConversationSummary;
-  refreshToken: number;
-  projectRefreshToken: number;
-  onSelectProject: (project: WorkspaceProject | undefined) => void;
-  onSelectRemoteWorkspace: (project: WorkspaceProject) => void;
+  conversationLists: ConversationLists;
   onRemoveProject: (project: WorkspaceProject) => void;
   onOpenSshSettings: () => void;
   onSelectDailyConversation: (conversation: ConversationSummary) => void;
@@ -54,10 +52,7 @@ export function AppSidebar({
   onOpenSettings,
   onNewConversation,
   selectedConversation,
-  refreshToken,
-  projectRefreshToken,
-  onSelectProject,
-  onSelectRemoteWorkspace,
+  conversationLists,
   onRemoveProject,
   onOpenSshSettings,
   onSelectDailyConversation,
@@ -149,10 +144,7 @@ export function AppSidebar({
           <ProjectNavigation
             runtime={runtime}
             selectedConversation={selectedConversation}
-            refreshToken={refreshToken}
-            projectRefreshToken={projectRefreshToken}
-            onSelectProject={onSelectProject}
-            onSelectRemoteWorkspace={onSelectRemoteWorkspace}
+            conversationLists={conversationLists}
             onRemoveProject={onRemoveProject}
             onOpenSshSettings={onOpenSshSettings}
             onSelectConversation={onSelectProjectConversation}
@@ -161,7 +153,7 @@ export function AppSidebar({
           />
           <ConversationNavigation
             runtime={runtime}
-            refreshToken={refreshToken}
+            conversationLists={conversationLists}
             selectedConversation={selectedConversation}
             onSelectConversation={onSelectDailyConversation}
             onConversationDeleted={onConversationDeleted}

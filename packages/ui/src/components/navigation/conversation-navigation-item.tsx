@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { Pin, PinOff, Trash2 } from "lucide-react";
+import { formatDistanceToNowStrict } from "date-fns";
+import { zhCN } from "date-fns/locale/zh-CN";
+import { Folder, Laptop, Pin, PinOff, Server, Trash2 } from "lucide-react";
 import type { ConversationSummary, UiRuntime } from "@omnibuddy/contracts";
 import { toast } from "sonner";
 
@@ -23,12 +25,14 @@ import {
 import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { userFacingError } from "@/lib/user-facing-error";
 import { useShellStore } from "@/stores/shell-store";
+import { NavigationHoverCard } from "./navigation-hover-card";
 
 const EMPTY_PINNED_IDS: string[] = [];
 
 interface ConversationNavigationItemProps {
   runtime: UiRuntime;
   conversation: ConversationSummary;
+  projectName?: string;
   groupId: string;
   isPinned: boolean;
   isActive: boolean;
@@ -37,9 +41,33 @@ interface ConversationNavigationItemProps {
   onDeleted: () => void;
 }
 
+function ConversationPreviewHeading({ conversation }: { conversation: ConversationSummary }) {
+  const Device = conversation.hostId ? Server : Laptop;
+  const { modifiedAt } = conversation;
+  return (
+    <>
+      <span className="truncate font-semibold">{conversation.title}</span>
+      <Device
+        aria-label={conversation.hostId ? "远程主机" : "本机"}
+        className="size-3.5 shrink-0 text-muted-foreground"
+        strokeWidth={1.5}
+      />
+      <time
+        className="ml-auto shrink-0 whitespace-nowrap text-muted-foreground font-normal"
+        dateTime={new Date(modifiedAt).toISOString()}
+      >
+        {Date.now() - modifiedAt < 60_000 ? "刚刚" : formatDistanceToNowStrict(modifiedAt, {
+          locale: zhCN, addSuffix: true, roundingMethod: "floor",
+        })}
+      </time>
+    </>
+  );
+}
+
 export function ConversationNavigationItem({
   runtime,
   conversation,
+  projectName,
   groupId,
   isPinned,
   isActive,
@@ -81,20 +109,31 @@ export function ConversationNavigationItem({
     <>
       <SidebarMenuItem>
         <ContextMenu open={contextMenuOpen} onOpenChange={setContextMenuOpen}>
-          <ContextMenuTrigger
-            render={
-              <SidebarMenuButton
-                type="button"
-                className={`${className ?? ""} relative${contextMenuOpen ? " bg-sidebar-accent text-sidebar-accent-foreground" : ""}`}
-                isActive={isActive}
-                title={conversation.cwd}
-                onClick={onSelect}
-              />
+          <NavigationHoverCard
+            disabled={contextMenuOpen || confirmOpen}
+            className="w-80"
+            trigger={
+              <ContextMenuTrigger
+                render={
+                  <SidebarMenuButton
+                    type="button"
+                    className={`${className ?? ""} relative${contextMenuOpen ? " bg-sidebar-accent text-sidebar-accent-foreground" : ""}`}
+                    isActive={isActive}
+                    onClick={onSelect}
+                  />
+                }
+              >
+                <span className="min-w-0 flex-1 truncate">{conversation.title}</span>
+                {isPinned ? <Pin aria-label="已置顶" className="absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" /> : null}
+              </ContextMenuTrigger>
             }
+            heading={<ConversationPreviewHeading conversation={conversation} />}
           >
-            <span className="min-w-0 flex-1 truncate">{conversation.title}</span>
-            {isPinned ? <Pin aria-label="已置顶" className="absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" /> : null}
-          </ContextMenuTrigger>
+            <div className="flex min-w-0 items-center gap-1.5 text-popover-foreground/80">
+              <Folder aria-hidden className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.5} />
+              <span className="truncate">{projectName ?? "日常对话"}</span>
+            </div>
+          </NavigationHoverCard>
           <ContextMenuContent align="start" className="min-w-36">
             <ContextMenuItem onClick={togglePinned}>
               {isPinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}

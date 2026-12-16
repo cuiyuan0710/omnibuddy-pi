@@ -4,7 +4,7 @@ import { format, isSameDay, isSameYear, isValid, startOfTomorrow } from "date-fn
 import { Check, ChevronRight, Copy, Plug, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { Message, MessageAction, MessageActions, MessageContent, MessageResponse } from "@/components/ai-elements/message";
-import { Reasoning, ReasoningTrigger } from "@/components/ai-elements/reasoning";
+import { Reasoning, ReasoningTrigger, useReasoning } from "@/components/ai-elements/reasoning";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { markdownPlugins, MarkdownPluginsContext } from "@/plugins";
 import { responseComponents } from "./response-blocks";
@@ -12,16 +12,15 @@ import { transcriptRows } from "./transcript";
 
 const headingStyle = "py-0.5 text-sm text-muted-foreground";
 const triggerStyle = `group/fold flex min-w-0 max-w-full items-center gap-1.5 text-left hover:text-foreground ${headingStyle}`;
+const panelStyle = "ml-[7px] mt-2 min-w-0 border-l pl-3";
 const chevron = <ChevronRight aria-hidden className="size-3.5 shrink-0 group-aria-expanded/fold:rotate-90" />;
 
 function Fold({ label, children, active = false }: { label: ReactNode; children: ReactNode; active?: boolean }) {
   const [open, setOpen] = useState<boolean>();
   return (
     <Collapsible open={open ?? active} onOpenChange={setOpen} className="min-w-0">
-      <CollapsibleTrigger className={triggerStyle}>
-        {chevron}{label}
-      </CollapsibleTrigger>
-      <CollapsibleContent className="ml-1.5 mt-2 flex min-w-0 flex-col gap-2 border-l pl-3">
+      <CollapsibleTrigger className={triggerStyle}>{label}{chevron}</CollapsibleTrigger>
+      <CollapsibleContent className={`${panelStyle} flex flex-col gap-2`}>
         {children}
       </CollapsibleContent>
     </Collapsible>
@@ -68,7 +67,7 @@ function ToolRow({ tool }: { tool: ConversationTool }) {
             </div>
           ))}
         </Fold>
-      ) : <div className="flex items-center gap-1.5 pl-5 text-sm text-muted-foreground">{label}</div>}
+      ) : <div className={`flex items-center gap-1.5 ${headingStyle}`}>{label}</div>}
       {tool.children && <div className="ml-5 mt-1 space-y-1">{tool.children.map((child) => <ToolRow key={child.id} tool={child} />)}</div>}
     </div>
   );
@@ -104,6 +103,25 @@ function ToolGroup({ tools }: { tools: ConversationTool[] }) {
   );
 }
 
+const ReasoningHeader = memo(function ReasoningHeader({ text }: { text: string }) {
+  const { isOpen, isStreaming } = useReasoning();
+  return (
+    <ReasoningTrigger className={`${triggerStyle} transition-none`}>
+      <span className="truncate">{isStreaming ? "正在思考" : "思考过程"}</span>
+      {chevron}
+      {isStreaming && !isOpen && (
+        // Anchor the scroll origin at the latest text without reversing the text itself.
+        <span
+          aria-hidden
+          className="flex min-w-0 flex-1 flex-row-reverse overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap text-muted-foreground [scrollbar-width:none]"
+        >
+          <span className="mr-auto shrink-0">{text.trim().replace(/\s+/g, " ")}</span>
+        </span>
+      )}
+    </ReasoningTrigger>
+  );
+});
+
 function Rows({ rows }: { rows: ReturnType<typeof transcriptRows>["process"] }) {
   const plugins = useContext(MarkdownPluginsContext);
   return rows.map((row) => {
@@ -121,11 +139,9 @@ function Rows({ rows }: { rows: ReturnType<typeof transcriptRows>["process"] }) 
     );
     if (row.type === "text") return <div key={row.key} className="assistant-response min-w-0">{content}</div>;
     return (
-      <Reasoning key={row.key} className="mb-0" defaultOpen={false} isStreaming={row.streaming}>
-        <ReasoningTrigger className={`${triggerStyle} w-fit transition-none`}>
-          {chevron}{row.streaming ? "正在思考" : "思考过程"}
-        </ReasoningTrigger>
-        <CollapsibleContent className="ml-1.5 mt-2 border-l pl-3 text-muted-foreground">{content}</CollapsibleContent>
+      <Reasoning key={row.key} className="mb-0 min-w-0" defaultOpen={false} isStreaming={row.streaming}>
+        <ReasoningHeader text={row.text} />
+        <CollapsibleContent className={`${panelStyle} overflow-x-auto text-muted-foreground`}>{content}</CollapsibleContent>
       </Reasoning>
     );
   });
@@ -185,8 +201,9 @@ const terminalLabels = {
 function workLabel(run: ConversationRun, status?: string) {
   if (run.finishedAt == null || run.startedAt == null) return status ?? "工作过程";
   const seconds = Math.max(1, Math.round((run.finishedAt - run.startedAt) / 1000));
-  const duration = seconds < 60 ? `已工作 ${seconds} 秒` : `已工作 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
-  return status ? `${status} · ${duration}` : duration;
+  const duration = seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+  const prefix = status && run.status !== "completed" ? `${status} · ` : "";
+  return `${prefix}用时 ${duration}`;
 }
 
 const TranscriptRun = memo(function TranscriptRun({ run, today }: { run: ConversationRun; today: Date }) {
@@ -204,10 +221,10 @@ const TranscriptRun = memo(function TranscriptRun({ run, today }: { run: Convers
       </Message>}
       <Message from="assistant" data-turn-start={run.prompt ? undefined : ""} className="max-w-full">
         <MessageContent className="w-full gap-3 overflow-visible">
-          {waiting && <span className={`${headingStyle} pl-5`}>正在处理…</span>}
+          {waiting && <span className={headingStyle}>正在处理中…</span>}
           {run.status === "running" ? progress : (
             <Fold
-              label={workLabel(run, final.length ? undefined : terminalLabels[run.status])}
+              label={<span className="truncate">{workLabel(run, final.length ? undefined : terminalLabels[run.status])}</span>}
               active={hasProgress && !final.length}
             >
               {hasProgress ? progress : <span className="text-sm text-muted-foreground">暂无工作记录</span>}

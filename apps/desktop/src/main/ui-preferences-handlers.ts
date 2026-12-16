@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
+import { BrowserWindow, ipcMain, nativeTheme, type IpcMainInvokeEvent } from "electron";
 import { parseUiPreferencesPatch } from "@omnibuddy/contracts";
 import { UI_PREFERENCES_LOAD_CHANNEL, UI_PREFERENCES_SAVE_CHANNEL } from "../shared/ipc.js";
 import { UiPreferencesStore } from "./ui-preferences-store.js";
@@ -18,6 +18,8 @@ export function registerUiPreferencesHandlers(store: UiPreferencesStore): void {
   });
   ipcMain.handle(UI_PREFERENCES_SAVE_CHANNEL, (event, patch: unknown) => {
     assertOwningWindow(event);
-    return store.save(parseUiPreferencesPatch(patch));
+    const preferences = parseUiPreferencesPatch(patch);
+    if (preferences.theme !== undefined) nativeTheme.themeSource = preferences.theme;
+    return store.save(preferences);
   });
 }

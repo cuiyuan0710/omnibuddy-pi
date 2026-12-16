@@ -5,10 +5,13 @@ import { dependencies } from "../package.json";
 await Bun.build({
   entrypoints: ["./src/main/index.ts"],
   outdir: "./dist/main",
-  naming: "[name].mjs",
+  splitting: true,
+  naming: { entry: "[name].mjs", chunk: "[name]-[hash].mjs" },
   target: "node",
   format: "esm",
   external: ["electron", ...Object.keys(dependencies)],
 });
 
 cpSync("../../packages/agent-pi/plugins", "./dist/main/plugins", { recursive: true });
+cpSync("./assets/job-buddy.ico", "./dist/main/tray.ico");
+cpSync("./assets/job-buddy-logo.png", "./dist/main/tray.png");

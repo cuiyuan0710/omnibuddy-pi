@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
+import { useStore } from "zustand";
 import { MessagesSquare } from "lucide-react";
 import type { ConversationSummary, UiRuntime } from "@omnibuddy/contracts";
 
@@ -11,13 +12,13 @@ import {
   SidebarMenu,
 } from "@/components/ui/sidebar";
 import { useShellStore } from "@/stores/shell-store";
+import { DAILY_CONVERSATION_GROUP, sameConversation, type ConversationLists } from "@/stores/conversation-lists";
 
-const DAILY_CONVERSATION_GROUP = "daily";
 const EMPTY_PINNED_IDS: string[] = [];
 
 interface ConversationNavigationProps {
   runtime: UiRuntime;
-  refreshToken: number;
+  conversationLists: ConversationLists;
   selectedConversation?: ConversationSummary;
   onSelectConversation: (conversation: ConversationSummary) => void;
   onConversationDeleted: (conversation: ConversationSummary) => void;
@@ -26,41 +27,20 @@ interface ConversationNavigationProps {
 /** Standalone conversations are the Percho-like daily conversations. */
 export function ConversationNavigation({
   runtime,
-  refreshToken,
+  conversationLists,
   selectedConversation,
   onSelectConversation,
   onConversationDeleted,
 }: ConversationNavigationProps) {
-  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const group = useStore(conversationLists.groups, (groups) => groups[DAILY_CONVERSATION_GROUP]);
+  const conversations = group?.items ?? [];
+  const loading = !group || group.status === "loading";
   const pinnedIds = useShellStore((state) => state.pinnedConversations[DAILY_CONVERSATION_GROUP] ?? EMPTY_PINNED_IDS);
   const orderedConversations = orderPinnedConversations(conversations, pinnedIds);
 
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setError("");
-    if (!runtime.conversations) {
-      setConversations([]);
-      setLoading(false);
-      return () => { active = false; };
-    }
-    void runtime.conversations.list().then(
-      (items) => {
-        if (!active) return;
-        setConversations(items);
-        setLoading(false);
-      },
-      () => {
-        if (!active) return;
-        setConversations([]);
-        setError("对话加载失败");
-        setLoading(false);
-      },
-    );
-    return () => { active = false; };
-  }, [runtime.conversations, refreshToken]);
+    void conversationLists.load();
+  }, [conversationLists]);
 
   return (
     <SidebarGroup className="group-data-[collapsible=icon]:px-1">
@@ -69,8 +49,12 @@ export function ConversationNavigation({
         对话
       </SidebarGroupLabel>
       <SidebarGroupContent>
-        {conversations.length === 0
-          ? <NavigationEmptyRow>{loading ? "正在加载对话…" : error || "暂无对话"}</NavigationEmptyRow>
+        {conversations.length === 0 && group?.status === "error" ? (
+          <button type="button" className="py-1 pl-8 text-sm text-muted-foreground hover:text-foreground" onClick={() => void conversationLists.load()}>
+            重新加载对话
+          </button>
+        ) : conversations.length === 0
+          ? <NavigationEmptyRow>{loading ? "正在加载对话…" : "暂无对话"}</NavigationEmptyRow>
           : (
             <SidebarMenu className="gap-0.5">
               {orderedConversations.map((conversation) => (
@@ -80,11 +64,11 @@ export function ConversationNavigation({
                   conversation={conversation}
                   groupId={DAILY_CONVERSATION_GROUP}
                   isPinned={pinnedIds.includes(conversation.id)}
-                  isActive={isSelectedConversation(conversation, selectedConversation)}
+                  isActive={sameConversation(conversation, selectedConversation)}
                   className="pl-8"
                   onSelect={() => onSelectConversation(conversation)}
                   onDeleted={() => {
-                    setConversations((current) => current.filter((item) => item.id !== conversation.id));
+                    conversationLists.remove(DAILY_CONVERSATION_GROUP, new Set([conversation.id]));
                     onConversationDeleted(conversation);
                   }}
                 />
@@ -94,10 +78,4 @@ export function ConversationNavigation({
       </SidebarGroupContent>
     </SidebarGroup>
   );
-}
-
-function isSelectedConversation(conversation: ConversationSummary, selected?: ConversationSummary): boolean {
-  return selected?.id === conversation.id
-    && selected.cwd === conversation.cwd
-    && selected.hostId === conversation.hostId;
 }

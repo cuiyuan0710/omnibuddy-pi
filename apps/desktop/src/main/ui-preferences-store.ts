@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import {
   DEFAULT_UI_PREFERENCES,
   normalizeUiPreferences,
+  type ThemePreference,
   type UiPreferences,
   type UiPreferencesControls,
   type UiPreferencesPatch,
@@ -66,10 +67,10 @@ export class UiPreferencesStore implements UiPreferencesControls {
     return this.run(async () => (await this.read()).windowBounds);
   }
 
-  loadWindowState(): Promise<{ bounds: WindowBounds | null; maximized: boolean }> {
+  loadDesktopState(): Promise<{ theme: ThemePreference; bounds: WindowBounds | null; maximized: boolean }> {
     return this.run(async () => {
       const file = await this.read();
-      return { bounds: file.windowBounds, maximized: file.windowMaximized };
+      return { theme: file.theme, bounds: file.windowBounds, maximized: file.windowMaximized };
     });
   }
 

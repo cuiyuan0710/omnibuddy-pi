@@ -127,7 +127,7 @@ export function AppTitleBar({ controls, platform }: AppTitleBarProps) {
             size="icon"
             className="h-7.5 w-[46px] rounded-none text-muted-foreground transition-none hover:bg-red-600 hover:text-white active:bg-red-700 focus-visible:text-foreground dark:hover:bg-red-600 dark:hover:text-white dark:active:bg-red-700"
             aria-label="关闭"
-            title="关闭"
+            title="关闭窗口后继续在后台运行"
             onClick={close}
           >
             <AppIcon icon={X} aria-hidden="true" className="size-3.5" />
