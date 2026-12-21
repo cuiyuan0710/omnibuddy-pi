@@ -21,7 +21,7 @@ export function markdownPlugins(enabled?: AgentToolSettings["plugins"]) {
   const renderers = diagramPlugins.filter(({ language }) => enabled?.[language] !== false);
   // Streamdown also has a built-in Mermaid fallback when no custom renderer matches.
   const standard = enabled?.mermaid === false ? { ...streamdownPlugins, mermaid: undefined } : streamdownPlugins;
-  return { standard, response: { ...standard, renderers } };
+  return { ...standard, renderers };
 }
 
 export const MarkdownPluginsContext = createContext(markdownPlugins());

@@ -8,3 +8,12 @@ apps/remote-worker/release
 apps/data
 apps/ssh_password
 apps/authorized_keys
+apps/workspaces
+deploy/cloud/.env
+deploy/cloud/.env.*
+deploy/cloud/.state
+omnibuddy-cloud*.tar.gz
+**/*.bak
+deploy/cloud/data
+.pnpm-store
+**/dist

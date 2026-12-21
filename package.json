@@ -6,14 +6,23 @@
   "workspaces": [
     "packages/contracts",
     "packages/domain",
+    "packages/project-store",
     "packages/agent-runtime",
     "packages/agent-pi",
     "packages/remote",
     "packages/ui",
+    "apps/agent-server",
+    "apps/environment-manager",
     "apps/desktop",
     "apps/web"
   ],
   "scripts": {
+    "cloud:pack": "node deploy/cloud/pack.mjs",
+    "cloud:gateway": "node deploy/cloud/desktop-gateway.mjs",
+    "cloud:up": "node deploy/cloud/manage.mjs up",
+    "cloud:env": "node deploy/cloud/manage.mjs env",
+    "cloud:check": "node deploy/cloud/manage.mjs check",
+    "cloud:down": "node deploy/cloud/manage.mjs down",
     "build": "bun --workspaces --if-present run build",
     "package:win": "bun --filter @omnibuddy/desktop package:win",
     "package:mac:arm64": "bun --filter @omnibuddy/desktop package:mac:arm64",

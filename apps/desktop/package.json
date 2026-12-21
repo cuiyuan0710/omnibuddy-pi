@@ -26,6 +26,7 @@
     "@omnibuddy/agent-pi": "workspace:*",
     "@omnibuddy/agent-runtime": "workspace:*",
     "@omnibuddy/contracts": "workspace:*",
+    "@omnibuddy/project-store": "workspace:*",
     "@omnibuddy/remote": "workspace:*",
     "@omnibuddy/ui": "workspace:*",
     "@tailwindcss/vite": "^4.2.2",

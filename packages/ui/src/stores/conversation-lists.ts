@@ -11,7 +11,7 @@ export const DAILY_CONVERSATION_GROUP = "daily";
 
 type LoadStatus = "loading" | "connecting" | "loaded" | "error" | "unavailable";
 type Group = { items: ConversationSummary[]; status: LoadStatus };
-type ActiveTurn = { project?: WorkspaceProject; conversation: ConversationSummary; runId?: string };
+type ActiveTurn = { project?: WorkspaceProject; conversation: ConversationSummary; requestId?: string; runId?: string };
 
 export function sameConversation(left: ConversationSummary, right?: ConversationSummary) {
   return left.id === right?.id && left.cwd === right.cwd && left.hostId === right.hostId;
@@ -32,6 +32,7 @@ function sessionKey(hostId: string | undefined, sessionId: string) {
 
 export function createConversationLists(controls?: ConversationControls) {
   const groups = createStore<Record<string, Group>>(() => ({}));
+  const runningSessions = createStore<ReadonlyMap<string, string>>(() => new Map());
   const requests = new Map<string, symbol>();
   const active = new Map<string, ActiveTurn>();
 
@@ -91,24 +92,27 @@ export function createConversationLists(controls?: ConversationControls) {
     conversation: ConversationSummary,
     prompt: string,
     model?: AgentModelSelection,
+    requestId?: string,
   ) {
     if (!controls) return;
     const { hostId, cwd, id: sessionId } = conversation;
     if (!cwd) throw new Error("请先选择一个工作目录。");
     const key = sessionKey(hostId, sessionId);
-    if (active.has(key)) throw new Error("该对话正在运行中。");
+    if (active.has(key) || runningSessions.getState().has(key)) throw new Error("该对话正在运行中。");
     const id = project?.id ?? DAILY_CONVERSATION_GROUP;
     const items = groups.getState()[id]?.items ?? [];
     const existing = items.find((item) => sameConversation(item, conversation));
     const title = conversation.title && conversation.title !== "新对话" ? conversation.title : prompt;
     const summary = existing ?? { ...conversation, title };
-    const turn: ActiveTurn = { project, conversation: summary };
+    const turn: ActiveTurn = { project, conversation: summary, requestId };
     active.set(key, turn);
     if (!existing) publish(id, "loaded", [summary, ...items]);
     try {
-      const handle = await controls.startTurn({ sessionId, cwd, hostId, prompt, model });
+      const handle = await controls.startTurn({ sessionId, cwd, hostId, prompt, model, ...(requestId && { requestId }) });
       turn.runId = handle.runId;
     } catch (error) {
+      // A matching stream event is also an acknowledgement, even if HTTP timed out.
+      if (turn.runId) return;
       if (active.get(key) === turn) {
         active.delete(key);
         // Only roll back our own optimistic row. Preserve saved history and
@@ -124,16 +128,45 @@ export function createConversationLists(controls?: ConversationControls) {
 
   function subscribe() {
     return controls?.subscribe((event) => {
-      if (event.type !== "run" || event.run.status === "running") return;
+      if (event.type !== "run") return;
       const key = sessionKey(event.hostId, event.sessionId);
       const turn = active.get(key);
+      if (turn?.requestId && turn.requestId === event.run.requestId) turn.runId = event.runId;
+      const running = event.run.status === "running";
+      const previous = runningSessions.getState().get(key);
+      if (!running && previous && previous !== event.runId) return;
+      if (running ? previous !== event.runId : previous !== undefined) {
+        const current = new Map(runningSessions.getState());
+        if (running) current.set(key, event.runId);
+        else current.delete(key);
+        runningSessions.setState(current, true);
+      }
+      if (running) return;
       if (!turn || (turn.runId && turn.runId !== event.runId)) return;
+      if (turn.requestId && event.run.requestId && turn.requestId !== event.run.requestId) return;
       active.delete(key);
       void load(turn.project);
     });
   }
 
-  return { groups, load, publish, remove, removeProject, startTurn, subscribe };
+  function reconcile(running: { sessionId: string; run: { id: string; requestId?: string } }[]) {
+    for (const { sessionId, run } of running) {
+      const turn = active.get(sessionKey(undefined, sessionId));
+      if (turn?.requestId && turn.requestId === run.requestId) turn.runId = run.id;
+    }
+    const current = new Map(running.map(({ sessionId, run }) => [sessionKey(undefined, sessionId), run.id]));
+    runningSessions.setState(current, true);
+    for (const [key, turn] of active) {
+      const runId = current.get(key);
+      if (!runId || (turn.runId && turn.runId !== runId)) active.delete(key);
+    }
+  }
+
+  return { groups, runningSessions, load, publish, remove, removeProject, startTurn, subscribe, reconcile };
+}
+
+export function isConversationRunning(running: ReadonlyMap<string, string>, conversation: ConversationSummary) {
+  return running.has(sessionKey(conversation.hostId, conversation.id));
 }
 
 export type ConversationLists = ReturnType<typeof createConversationLists>;

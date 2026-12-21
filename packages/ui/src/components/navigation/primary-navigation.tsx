@@ -1,6 +1,8 @@
+import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 
 import { HOME_NAV_ITEM } from "./navigation-model";
+import { NavigationHoverCard } from "./navigation-hover-card";
 import {
   SidebarContent,
   SidebarGroup,
@@ -19,24 +21,38 @@ interface RailNavItemProps {
   icon: LucideIcon;
   isActive?: boolean;
   onClick?: () => void;
+  hoverCard?: { content: ReactNode; disabled?: boolean };
 }
 
 /** 轨道条目：顶部主导航与底部设置共用同一尺寸和交互态。 */
-export function RailNavItem({ label, icon: Icon, isActive, onClick }: RailNavItemProps) {
+export function RailNavItem({ label, icon: Icon, isActive, onClick, hoverCard }: RailNavItemProps) {
+  const button = (
+    <SidebarMenuButton
+      type="button"
+      className={RAIL_ITEM_CLASS}
+      aria-label={label}
+      // 悬浮卡片取代普通提示，避免两个浮层重叠。
+      tooltip={hoverCard ? undefined : { children: label, hidden: false }}
+      isActive={isActive}
+      aria-current={isActive ? "page" : undefined}
+      onClick={onClick}
+    >
+      <Icon aria-hidden="true" className="size-4.5" />
+    </SidebarMenuButton>
+  );
+
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton
-        type="button"
-        className={RAIL_ITEM_CLASS}
-        aria-label={label}
-        // 轨道常驻展开态，tooltip 需要跳过 sidebar 的 collapsed 判定。
-        tooltip={{ children: label, hidden: false }}
-        isActive={isActive}
-        aria-current={isActive ? "page" : undefined}
-        onClick={onClick}
-      >
-        <Icon aria-hidden="true" className="size-4.5" />
-      </SidebarMenuButton>
+      {hoverCard ? (
+        <NavigationHoverCard
+          trigger={button}
+          disabled={hoverCard.disabled}
+          align="end"
+          className="max-h-(--available-height) overflow-y-auto p-1.5"
+        >
+          {hoverCard.content}
+        </NavigationHoverCard>
+      ) : button}
     </SidebarMenuItem>
   );
 }

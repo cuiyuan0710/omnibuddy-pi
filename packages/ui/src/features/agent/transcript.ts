@@ -2,14 +2,20 @@ import type { ConversationEvent, ConversationPart, ConversationRun, Conversation
 
 export function updateTranscript(runs: ConversationRun[], event: ConversationEvent): ConversationRun[] {
   const last = runs.at(-1);
+  if (last?.id === event.runId) {
+    if (last.status !== "running") return runs;
+    if (event.sequence != null && last.sequence != null && event.sequence <= last.sequence) return runs;
+  }
   if (event.type === "run") {
+    if (last?.id !== event.runId && runs.some((run) => run.id === event.runId)) return runs;
     const replace = last && (!last.id || last.id === event.runId);
     return [...(replace ? runs.slice(0, -1) : runs), event.run];
   }
   if (event.type !== "step" || last?.id !== event.runId || last.status !== "running") return runs;
+  if (event.index > last.steps.length) return runs;
   const steps = last.steps.slice();
   steps[event.index] = event.step;
-  return [...runs.slice(0, -1), { ...last, steps }];
+  return [...runs.slice(0, -1), { ...last, steps, sequence: event.sequence ?? last.sequence }];
 }
 
 type Row = { key: string; streaming: boolean } & (

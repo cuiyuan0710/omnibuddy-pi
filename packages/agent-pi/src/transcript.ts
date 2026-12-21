@@ -3,6 +3,7 @@ import type { AssistantMessage, StopReason, ToolResultMessage } from "@earendil-
 import type { AgentRunTerminalStatus, ConversationPart, ConversationRun, ConversationStep, ConversationTool } from "@omnibuddy/contracts";
 
 // Also shipped to the standalone worker. Keep this module compatible with Node's type stripping.
+export const RUN_START = "omnibuddy.run-start";
 const RUN_END = "omnibuddy.run-end";
 const secretKey = /password|passwd|secret|token|api[-_]?key|authorization|cookie|private[-_]?key/i;
 
@@ -213,11 +214,32 @@ export class PiRunTranscript {
 export function readPiRuns(entries: SessionEntry[]): ConversationRun[] {
   const runs: ConversationRun[] = [];
   let current: PiRunTranscript | undefined;
+  let start: { runId: string; requestId: string } | undefined;
   let lastAt = 0;
+  function finishUnclosed() {
+    if (!current) return;
+    // A marked turn without its matching end was cut short, even after the last tool result.
+    if (current.run.requestId) {
+      const interrupted = current.finish("interrupted");
+      delete interrupted.finishedAt; // No reliable completion timestamp survived the process.
+      runs.push(interrupted);
+    } else {
+      runs.push(current.finishLegacy(lastAt));
+    }
+    current = undefined;
+  }
   for (const entry of entries) {
+    if (entry.type === "custom" && entry.customType === RUN_START) {
+      const data = entry.data as typeof start;
+      if (typeof data?.runId !== "string" || typeof data.requestId !== "string") continue;
+      finishUnclosed();
+      start = data;
+      continue;
+    }
     if (entry.type === "custom" && entry.customType === RUN_END && current) {
       const end = entry.data as { runId: string; status: AgentRunTerminalStatus } | undefined;
       if (!end?.runId || !end.status) continue;
+      if (current.run.requestId && current.run.id !== end.runId) continue;
       current.run.id = end.runId;
       runs.push(current.finish(end.status, Date.parse(entry.timestamp)));
       current = undefined;
@@ -226,13 +248,15 @@ export function readPiRuns(entries: SessionEntry[]): ConversationRun[] {
     if (entry.type !== "message") continue;
     const { message } = entry;
     if (message.role === "user") {
-      if (current) runs.push(current.finishLegacy(lastAt));
-      current = new PiRunTranscript(entry.id, visibleText(message.content), message.timestamp);
+      finishUnclosed();
+      current = new PiRunTranscript(start?.runId ?? entry.id, visibleText(message.content), message.timestamp);
+      if (start) current.run.requestId = start.requestId;
+      start = undefined;
     } else if (message.role !== "assistant" && message.role !== "toolResult") continue;
     lastAt = Date.parse(entry.timestamp);
     current ??= new PiRunTranscript(entry.id, "", message.timestamp);
     current.accept({ type: "message_end", message });
   }
-  if (current) runs.push(current.finishLegacy(lastAt));
+  finishUnclosed();
   return runs;
 }

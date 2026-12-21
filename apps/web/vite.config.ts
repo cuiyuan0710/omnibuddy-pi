@@ -4,6 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { appConfig } from "../../app.config.js";
+import { devHeader, devId, host, port } from "./dev-server.js";
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (character) => ({
   "&": "&amp;",
@@ -12,6 +13,9 @@ const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (character) => (
   '"': "&quot;",
   "'": "&#39;",
 }[character]!));
+
+const gateway = process.env.OMNIBUDDY_CLOUD_GATEWAY ?? "http://127.0.0.1:9080";
+const proxy = { "/api/environments/": { target: gateway, ws: true, changeOrigin: true } };
 
 export default defineConfig({
   base: "./",
@@ -37,6 +41,16 @@ export default defineConfig({
     tailwindcss(),
   ],
   server: {
-    port: 5173,
+    host,
+    port,
+    strictPort: true,
+    headers: { [devHeader]: devId },
+    proxy,
+    // Keep runtime mounts (including Pi credentials and session files) outside Vite's file server.
+    fs: {
+      deny: [".env", ".env.*", "*.{crt,pem,key,p12,pfx,cer,der}", ".npmrc", ".yarnrc.yml", "**/.git/**",
+        "**/deploy/cloud/data/**", "**/apps/data/**", "**/apps/ssh_password", "**/apps/authorized_keys"],
+    },
   },
+  preview: { host, port, strictPort: true, headers: {}, proxy },
 });

@@ -7,6 +7,8 @@ import { appConfig } from "../../../../app.config.js";
 import { observeWindowState, registerWindowControlHandlers, registerWindowShortcuts } from "./window-controls";
 import { resolveWindowChromeOptions } from "./window-chrome";
 import { registerProjectHandlers } from "./project-handlers";
+import { openProjectDirectories } from "./project-directories";
+import { registerCloudHandlers } from "./cloud-handlers";
 import { registerConversationHandlers } from "./conversation-handlers";
 import { RemoteHostManager } from "./remote-host-manager";
 import { registerRemoteHostHandlers } from "./remote-host-handlers";
@@ -119,6 +121,7 @@ export async function initializeDesktop(showWindow: () => void): Promise<Desktop
   registerAppInfoHandler();
   const directories = resolveAppDirectories(homedir(), app.isPackaged);
   await ensureAppDirectories(directories);
+  const closeCloud = registerCloudHandlers(directories.home);
   const uiPreferences = new UiPreferencesStore(join(directories.home, "preferences.json"));
   registerUiPreferencesHandlers(uiPreferences);
   const desktopState = await uiPreferences.loadDesktopState();
@@ -141,13 +144,14 @@ export async function initializeDesktop(showWindow: () => void): Promise<Desktop
     join(directories.home, "remote-host-keys"),
   );
   const builtinSkillsDir = resolveBuiltinSkillsDirectory();
-  registerProjectHandlers(directories.projectFilePath);
+  const projects = await openProjectDirectories(directories.home);
+  registerProjectHandlers(projects);
   const conversations = registerConversationHandlers(
     directories.dailyCwd,
     directories.piAgentDir,
     directories.resourceAgentDir,
     builtinSkillsDir,
-    directories.projectFilePath,
+    projects,
     remoteHosts,
   );
   registerRemoteHostHandlers(remoteHosts);
@@ -159,7 +163,7 @@ export async function initializeDesktop(showWindow: () => void): Promise<Desktop
   registerResourceSettingsHandlers(
     directories.resourceAgentDir,
     builtinSkillsDir,
-    directories.projectFilePath,
+    projects,
     remoteHosts,
     conversations.invalidateResources,
   );
@@ -176,8 +180,13 @@ export async function initializeDesktop(showWindow: () => void): Promise<Desktop
       saveWindowStateSync,
     ),
     async dispose() {
+      closeCloud();
       remoteHosts.dispose();
-      await conversations.dispose();
+      try {
+        await conversations.dispose();
+      } finally {
+        projects.close();
+      }
     },
   };
 }

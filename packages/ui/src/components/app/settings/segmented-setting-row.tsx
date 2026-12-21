@@ -1,3 +1,5 @@
+import { SettingRow } from "./setting-row";
+
 export function SegmentedSettingRow<T extends string | number>({
   title, description, options, value, onChange,
 }: {
@@ -8,11 +10,7 @@ export function SegmentedSettingRow<T extends string | number>({
   onChange: (next: T) => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h3 className="text-sm font-medium text-foreground">{title}</h3>
-        <p className="mt-1 text-xs text-muted-foreground">{description}</p>
-      </div>
+    <SettingRow title={title} description={description}>
       <div role="group" aria-label={title} className="corner-squircle inline-flex max-w-full flex-wrap items-center gap-1 rounded-xl bg-muted p-1">
         {options.map((option) => (
           <button
@@ -27,6 +25,6 @@ export function SegmentedSettingRow<T extends string | number>({
           </button>
         ))}
       </div>
-    </div>
+    </SettingRow>
   );
 }

@@ -17,10 +17,10 @@ import { cn } from "@/lib/utils";
 import { MarkdownPluginsContext } from "@/plugins";
 import { blockAction, blockActions, blockHeader } from "./response-block-styles";
 
-function BlockScrollArea({ children, maxHeight, framed = true }: {
+function BlockScrollArea({ children, maxHeight, viewportClassName }: {
   children: ReactNode;
   maxHeight: number | string;
-  framed?: boolean;
+  viewportClassName?: string;
 }) {
   const { isAnimating } = useContext(StreamdownContext);
   const { scrollRef, contentRef } = useStickToBottom({ initial: "instant", resize: "instant" });
@@ -28,9 +28,9 @@ function BlockScrollArea({ children, maxHeight, framed = true }: {
   return (
     <ScrollArea
       horizontal
-      className={cn("min-w-0 bg-background", framed && "corner-squircle rounded-md")}
+      className="min-w-0 bg-background"
       style={{ maxHeight: maxHeight || "none" }}
-      viewportClassName={cn("h-auto max-h-[inherit]", framed && "corner-squircle border")}
+      viewportClassName={cn("h-auto max-h-[inherit]", viewportClassName)}
       viewportRef={isAnimating ? scrollRef : undefined}
       contentProps={{ ref: isAnimating ? contentRef : undefined }}
     >
@@ -47,12 +47,16 @@ function TableActions() {
 }
 
 function ResponseTable({ node: _node, className, ...props }: ComponentProps<"table"> & ExtraProps) {
-  const { isAnimating, tableMaxHeight } = useContext(StreamdownContext);
+  const { isAnimating } = useContext(StreamdownContext);
   const table = (
-    <table data-streamdown="table" className={cn("w-full divide-y divide-border", className)} {...props} />
+    <table
+      data-streamdown="table"
+      className={cn("response-table w-max min-w-full border-separate border-spacing-0 [&_tbody_tr:hover]:bg-muted/40", className)}
+      {...props}
+    />
   );
   return (
-    <div data-streamdown="table-wrapper" className="group/table relative my-4 min-w-0 [&_th:last-child]:pr-26">
+    <div data-streamdown="table-wrapper" className="group/table relative my-4 min-w-0">
       <div
         role="group"
         aria-label="表格操作"
@@ -79,27 +83,32 @@ function ResponseTable({ node: _node, className, ...props }: ComponentProps<"tab
           >
             <DialogTitle className="sr-only">全屏表格</DialogTitle>
             <div className="flex items-center justify-end gap-1 pr-8"><TableActions /></div>
-            <ScrollArea horizontal className="min-h-0 flex-1 [&_thead]:sticky [&_thead]:top-0">
+            <ScrollArea horizontal className="min-h-0 flex-1">
               {table}
             </ScrollArea>
           </DialogContent>
         </Dialog>
       </div>
-      <BlockScrollArea maxHeight={tableMaxHeight}>{table}</BlockScrollArea>
+      <BlockScrollArea
+        maxHeight="min(50dvh, 480px)"
+        viewportClassName="response-table-viewport corner-squircle rounded-[12px] border"
+      >
+        {table}
+      </BlockScrollArea>
     </div>
   );
 }
 
 function ResponsePre({ children }: ComponentProps<"pre"> & ExtraProps) {
   const context = useContext(StreamdownContext);
-  const { response } = useContext(MarkdownPluginsContext);
+  const { renderers } = useContext(MarkdownPluginsContext);
   if (!isValidElement<ComponentProps<"code"> & { "data-block"?: string }>(children)) return children;
 
   // Preserve Streamdown's fenced-code marker, syntax plugin and fence metadata.
   const block = cloneElement(children, { "data-block": "true" });
   const language = children.props.className?.match(/language-([^\s]+)/)?.[1] ?? "txt";
   const code = children.props.children;
-  if (typeof code !== "string" || response.renderers.some((item) => item.language === language)) return block;
+  if (typeof code !== "string" || renderers.some((item) => item.language === language)) return block;
 
   return (
     <div className="response-code corner-squircle my-4 min-w-0 overflow-hidden rounded-lg border bg-background" dir="ltr">
@@ -130,7 +139,7 @@ function ResponsePre({ children }: ComponentProps<"pre"> & ExtraProps) {
           </CodeBlockDownloadButton>
         </div>
       </div>
-      <BlockScrollArea maxHeight={context.codeBlockMaxHeight} framed={false}>
+      <BlockScrollArea maxHeight={context.codeBlockMaxHeight}>
         <StreamdownContext.Provider value={{ ...context, controls: false, codeBlockMaxHeight: 0 }}>
           {block}
         </StreamdownContext.Provider>

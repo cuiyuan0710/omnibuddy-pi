@@ -1,4 +1,9 @@
 export const APP_INFO_CHANNEL = "omnibuddy:app:get-info";
+export const CLOUD_INFO_CHANNEL = "omnibuddy:cloud:info";
+export const CLOUD_USAGE_CHANNEL = "omnibuddy:cloud:usage";
+export const CLOUD_REQUEST_CHANNEL = "omnibuddy:cloud:request";
+export const CLOUD_LISTEN_CHANNEL = "omnibuddy:cloud:listen";
+export const CLOUD_EVENT_CHANNEL = "omnibuddy:cloud:event";
 export const UI_PREFERENCES_LOAD_CHANNEL = "omnibuddy:ui-preferences:load";
 export const UI_PREFERENCES_SAVE_CHANNEL = "omnibuddy:ui-preferences:save";
 export const UPDATE_STATE_CHANNEL = "omnibuddy:update:get-state";

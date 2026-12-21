@@ -18,7 +18,7 @@ import {
   CONVERSATION_GET_CONTEXT_USAGE_CHANNEL,
   CONVERSATION_START_CHANNEL,
 } from "../shared/ipc.js";
-import { ProjectDirectories } from "./project-directories.js";
+import type { ProjectDirectories } from "./project-directories.js";
 import { RemoteHostManager } from "./remote-host-manager.js";
 
 function assertOwningWindow(event: IpcMainInvokeEvent): void {
@@ -73,10 +73,9 @@ export function registerConversationHandlers(
   piAgentDir: string,
   resourceAgentDir: string,
   builtinSkillsDir: string,
-  projectFilePath: string,
+  projects: ProjectDirectories,
   remoteHosts: RemoteHostManager,
 ): { dispose(): Promise<void>; invalidateModelSettings(): Promise<void>; invalidateResources(): Promise<void> } {
-  const projects = new ProjectDirectories(projectFilePath);
   const localRunner = new PiAgentRunner((_, cwd) => ({
     cwd,
     agentDir: piAgentDir,
@@ -85,10 +84,9 @@ export function registerConversationHandlers(
   }));
   const activeRuns = new Map<string, { hostId?: string; sessionId: string; transcript: PiRunTranscript }>();
 
-  async function resolveCwd(projectId?: string): Promise<string> {
-    if (!projectId) return dailyCwd;
-    const project = (await projects.list()).find((candidate) => candidate.id === projectId);
-    if (!project) throw new Error("项目不存在");
+  function resolveCwd(projectId: string): string {
+    const project = projects.get(projectId);
+    if (project.hostId) throw new Error("请选择对应的 SSH 主机。");
     return project.path;
   }
 
@@ -147,7 +145,7 @@ export function registerConversationHandlers(
         .sort((left, right) => right.modified.getTime() - left.modified.getTime())
         .map((session) => toConversationSummary(session));
     }
-    const cwd = await resolveCwd(projectId);
+    const cwd = resolveCwd(projectId);
     const sessions = await listPiSessions({ cwd, agentDir: piAgentDir });
     return sessions.map((session) => toConversationSummary(session));
   });
@@ -166,7 +164,7 @@ export function registerConversationHandlers(
       await mkdir(cwd, { recursive: true });
       return toConversationSummary(await createPiSessionRecord({ cwd, agentDir: piAgentDir }, sessionId));
     }
-    const cwd = await resolveCwd(projectId);
+    const cwd = resolveCwd(projectId);
     return toConversationSummary(await createPiSessionRecord({ cwd, agentDir: piAgentDir }));
   });
 

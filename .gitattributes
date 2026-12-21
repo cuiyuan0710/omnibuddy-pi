@@ -1,0 +1,3 @@
+deploy/cloud/*.sh text eol=lf
+apps/agent-server/isolation/*.sh text eol=lf
+deploy/cloud/.env.example text eol=lf

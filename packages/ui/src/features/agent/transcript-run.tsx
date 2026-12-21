@@ -4,7 +4,7 @@ import { format, isSameDay, isSameYear, isValid, startOfTomorrow } from "date-fn
 import { Check, ChevronRight, Copy, Plug, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { Message, MessageAction, MessageActions, MessageContent, MessageResponse } from "@/components/ai-elements/message";
-import { Reasoning, ReasoningTrigger, useReasoning } from "@/components/ai-elements/reasoning";
+import { Reasoning, ReasoningContent, ReasoningTrigger, useReasoning } from "@/components/ai-elements/reasoning";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { markdownPlugins, MarkdownPluginsContext } from "@/plugins";
 import { responseComponents } from "./response-blocks";
@@ -126,23 +126,26 @@ function Rows({ rows }: { rows: ReturnType<typeof transcriptRows>["process"] }) 
   const plugins = useContext(MarkdownPluginsContext);
   return rows.map((row) => {
     if (row.type === "tools") return <ToolGroup key={row.key} tools={row.tools} />;
-    const content = (
-      <MessageResponse
-        components={row.type === "text" ? responseComponents : undefined}
-        plugins={row.type === "text" ? plugins.response : plugins.standard}
-        className="h-auto min-w-0 leading-7 [overflow-wrap:anywhere]"
-        mode={row.streaming ? "streaming" : "static"}
-        isAnimating={row.streaming}
-      >
-        {row.text}
-      </MessageResponse>
-    );
-    if (row.type === "text") return <div key={row.key} className="assistant-response min-w-0">{content}</div>;
+    if (row.type === "reasoning") {
+      return (
+        <Reasoning key={row.key} className="mb-0 min-w-0" defaultOpen={false} isStreaming={row.streaming}>
+          <ReasoningHeader text={row.text} />
+          <ReasoningContent className={`${panelStyle} leading-7`}>{row.text}</ReasoningContent>
+        </Reasoning>
+      );
+    }
     return (
-      <Reasoning key={row.key} className="mb-0 min-w-0" defaultOpen={false} isStreaming={row.streaming}>
-        <ReasoningHeader text={row.text} />
-        <CollapsibleContent className={`${panelStyle} overflow-x-auto text-muted-foreground`}>{content}</CollapsibleContent>
-      </Reasoning>
+      <div key={row.key} className="assistant-response min-w-0">
+        <MessageResponse
+          components={responseComponents}
+          plugins={plugins}
+          className="h-auto min-w-0 leading-7 [overflow-wrap:anywhere]"
+          mode={row.streaming ? "streaming" : "static"}
+          isAnimating={row.streaming}
+        >
+          {row.text}
+        </MessageResponse>
+      </div>
     );
   });
 }
@@ -194,7 +197,7 @@ function ResponseActions({ text, date, today }: { text: string; date: Date; toda
 const terminalLabels = {
   completed: "已完成",
   cancelled: "已取消",
-  interrupted: "任务未完成",
+  interrupted: "任务已中断",
   failed: "任务未完成",
 };
 

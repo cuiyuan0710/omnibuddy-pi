@@ -6,6 +6,7 @@ import type {
   ModelProviderSettings,
   ModelProviderSettingsModel,
   ModelSettingsControls,
+  ModelSettingsSaveResult,
   ModelSettingsTarget,
   ModelUpstreamModelsInput,
   ModelUpstreamModelsResult,
@@ -32,12 +33,16 @@ import {
   Trash2,
   Wifi,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
 import { AnimatedRefreshIcon } from "@/components/ui/animated-refresh-icon";
 import { Button } from "@/components/ui/button";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -235,11 +240,11 @@ function isRemoteTarget(targetKey: string): boolean {
 }
 
 function modelSettingsSavedMessage(targetKey: string): string {
-  return isRemoteTarget(targetKey) ? "SSH 主机模型设置已保存" : "本机模型设置已保存";
+  return isRemoteTarget(targetKey) ? "SSH 主机模型设置已保存" : "模型设置已保存";
 }
 
 function modelSettingsSaveFailedMessage(targetKey: string): string {
-  return isRemoteTarget(targetKey) ? "SSH 主机模型设置保存失败" : "本机模型设置保存失败";
+  return isRemoteTarget(targetKey) ? "SSH 主机模型设置保存失败" : "模型设置保存失败";
 }
 
 function fetchModelsForTarget(
@@ -264,6 +269,15 @@ function providerDisplayName(provider: ModelProviderSettings): string {
   return provider.custom ? provider.id : provider.name;
 }
 
+function describeProviderChanges(previous: ModelProviderSettings, latest: ModelProviderSettings) {
+  const fields: string[] = [];
+  if (previous.baseUrl !== latest.baseUrl) fields.push("服务商地址");
+  if (previous.api !== latest.api) fields.push("API 格式");
+  if (previous.credentialSaved !== latest.credentialSaved || previous.apiKeySaved !== latest.apiKeySaved) fields.push("凭证状态");
+  if (JSON.stringify(previous.models) !== JSON.stringify(latest.models)) fields.push("模型目录或参数");
+  return fields.length ? `${fields.join("、")}已更新。` : "云端配置的版本已变化。";
+}
+
 function isConfiguredProvider(provider: ModelProviderSettings): boolean {
   return provider.configured
     || provider.custom
@@ -286,7 +300,7 @@ async function readCatalog(runtime: UiRuntime, key: string): Promise<Catalog> {
 
 export function ModelsPanel({ active, ...props }: ModelsPanelProps & { active: boolean }) {
   const { runtime, hosts } = props;
-  const { entries, load } = useSettingsCache<Catalog>();
+  const { entries, load, get } = useSettingsCache<Catalog>();
   const refreshTarget = useCallback((key: string, force = true) =>
     load(key, () => readCatalog(runtime, key), force), [runtime, load]);
   const loadTarget = useCallback((key: string) =>
@@ -301,13 +315,14 @@ export function ModelsPanel({ active, ...props }: ModelsPanelProps & { active: b
     }
   }, [active, hosts, loadTarget]);
 
-  return <ModelsView {...props} catalogs={entries} loadTarget={loadTarget} refreshTarget={refreshTarget} />;
+  return <ModelsView {...props} catalogs={entries} loadTarget={loadTarget} refreshTarget={refreshTarget} getCatalog={get} />;
 }
 
 const ModelsView = memo(function ModelsView({
-  runtime, hosts, targetKey, onTargetChange, onModelsChanged, catalogs, loadTarget, refreshTarget,
+  runtime, hosts, targetKey, onTargetChange, onModelsChanged, catalogs, loadTarget, refreshTarget, getCatalog,
 }: ModelsPanelProps & {
   catalogs: SettingsCache<Catalog>["entries"];
+  getCatalog: SettingsCache<Catalog>["get"];
   loadTarget: (key: string) => Promise<void>;
   refreshTarget: (key: string) => Promise<void>;
 }) {
@@ -317,23 +332,59 @@ const ModelsView = memo(function ModelsView({
   const [draft, setDraft] = useState<ModelProviderInput>(emptyProvider);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const refreshPending = useRef(false);
   const [testingKeys, setTestingKeys] = useState<Record<string, boolean>>({});
   const [pendingRemoval, setPendingRemoval] = useState<PendingRemoval | null>(null);
   const [editorRevision, setEditorRevision] = useState(0);
+  const [editing, setEditing] = useState<{ provider: ModelProviderSettings; key: string }>();
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const defaultTargetName = runtime.cloud ? "官方云端环境" : "本机";
 
   const providers = catalogs[targetKey]?.value?.providers ?? [];
   const apiOptions = catalogs[targetKey]?.value?.apis ?? [];
-  const selectedId = adding || selectionDismissed || providers.some((provider) => provider.id === chosenId)
+  const selectedId = editing?.provider.id ?? (adding || selectionDismissed || providers.some((provider) => provider.id === chosenId)
     ? chosenId
-    : providers.find(isConfiguredProvider)?.id ?? null;
-  const selectedProvider = providers.find((provider) => provider.id === selectedId);
-  const editorKey = `${targetKey}:${selectedId}:${editorRevision}:${Boolean(selectedProvider?.apiKeySaved)}`;
+    : providers.find(isConfiguredProvider)?.id ?? null);
+  const latest = providers.find((provider) => provider.id === selectedId);
+  const selectedProvider = editing?.provider ?? latest;
+  const conflict = Boolean(editing && latest?.revision !== editing.provider.revision);
+  const editorKey = editing?.key ?? `${targetKey}:${selectedId}:${editorRevision}:${selectedProvider?.revision ?? Boolean(selectedProvider?.apiKeySaved)}`;
+  const onDirtyChange = useCallback((dirty: boolean) => {
+    if (!runtime.cloud || !selectedProvider?.revision) return;
+    setEditing((previous) => dirty ? previous ?? { provider: selectedProvider, key: editorKey } : undefined);
+  }, [runtime.cloud, selectedProvider, editorKey]);
   const selectedHost = hosts.find((host) => hostTargetKey(host.id) === targetKey);
   const targetAvailable = targetKey === "local" || Boolean(selectedHost && isHostReady(selectedHost));
   const providerSearchItems = [...providers.map((provider) => provider.id), CUSTOM_PROVIDER_VALUE];
   const providerLabel = (value: string) => value === CUSTOM_PROVIDER_VALUE
     ? "自定义服务商"
     : providers.find((provider) => provider.id === value)?.name ?? value;
+
+  const reloadCloud = useCallback(() => {
+    void refreshTarget("local").catch((reason: unknown) => {
+      toast.error("云端模型配置刷新失败", { description: errorMessage(reason) });
+    });
+  }, [refreshTarget]);
+
+  useEffect(() => runtime.cloud?.subscribe((change) => {
+    if (change.type !== "snapshot" && !(change.type === "models" && !change.sessionId)) return;
+    // Our own change can arrive before its HTTP response. Coalesce it with the save refresh.
+    if (busyRef.current) refreshPending.current = true;
+    else reloadCloud();
+  }), [runtime.cloud, reloadCloud]);
+
+  useEffect(() => {
+    if (!conflict) {
+      setReviewOpen(false);
+      return;
+    }
+    if (busy) return;
+    const notice = toast.warning(latest ? "服务商的云端配置已更新，已保留你的草稿。" : "云端已删除该服务商，已保留你的草稿。", {
+      id: `model-conflict-${selectedId}`,
+      action: { label: "查看", onClick: () => setReviewOpen(true) },
+    });
+    return () => { toast.dismiss(notice); };
+  }, [conflict, busy, latest?.revision, selectedId]);
 
   useEffect(() => {
     if (!targetAvailable) {
@@ -345,6 +396,7 @@ const ModelsView = memo(function ModelsView({
 
   function openAdd(target: string): void {
     if (!controlsFor(runtime, target)) return;
+    setEditing(undefined);
     onTargetChange(target);
     setSelectionDismissed(false);
     setAdding(true);
@@ -354,6 +406,7 @@ const ModelsView = memo(function ModelsView({
   }
 
   function openProvider(target: string, providerId: string): void {
+    if (editing && providerId !== selectedId) setEditing(undefined);
     onTargetChange(target);
     setSelectionDismissed(false);
     setAdding(false);
@@ -362,8 +415,9 @@ const ModelsView = memo(function ModelsView({
 
   async function runForTarget(
     target: string,
-    operation: (controls: ModelSettingsControls) => Promise<void>,
+    operation: (controls: ModelSettingsControls) => Promise<ModelSettingsSaveResult>,
     after?: () => void,
+    mode: "save" | "model" | "remove" = "save",
   ): Promise<boolean> {
     const controls = controlsFor(runtime, target);
     if (!controls) {
@@ -371,6 +425,10 @@ const ModelsView = memo(function ModelsView({
       return false;
     }
 
+    if (conflict && mode !== "remove") {
+      setReviewOpen(true);
+      return false;
+    }
     if (busyRef.current) {
       toast.error("模型设置操作进行中", { description: "请稍后再保存。" });
       return false;
@@ -379,12 +437,20 @@ const ModelsView = memo(function ModelsView({
     setBusy(true);
     let operationSucceeded = false;
     try {
-      await operation(controls);
+      const saved = await operation(controls);
       operationSucceeded = true;
-      onModelsChanged();
+      if (!runtime.cloud) onModelsChanged();
+      refreshPending.current = false;
       await refreshTarget(target);
+      if (mode === "model" && editing && saved) {
+        // A second client may already have advanced the version again since our write.
+        const provider = getCatalog(target)?.providers.find((item) => item.id === editing.provider.id);
+        if (provider?.revision === saved.revision) {
+          setEditing((current) => current?.key === editing.key ? { ...current, provider } : current);
+        }
+      }
       after?.();
-      toast.success(modelSettingsSavedMessage(target));
+      if (mode !== "remove") toast.success(modelSettingsSavedMessage(target));
       return true;
     } catch (reason) {
       if (operationSucceeded) {
@@ -397,17 +463,24 @@ const ModelsView = memo(function ModelsView({
       toast.error(modelSettingsSaveFailedMessage(target), {
         description: errorMessage(reason),
       });
+      if (runtime.cloud) refreshPending.current = true;
       return false;
     } finally {
+      if (operationSucceeded && mode === "save") setEditing(undefined);
       busyRef.current = false;
       setBusy(false);
+      if (refreshPending.current) {
+        refreshPending.current = false;
+        reloadCloud();
+      }
     }
   }
 
   async function runModelForTarget(
     target: string,
-    operation: () => Promise<void>,
+    operation: () => Promise<ModelSettingsSaveResult>,
   ): Promise<boolean> {
+    if (runtime.cloud) return runForTarget(target, operation, undefined, "model");
     if (!controlsFor(runtime, target)) {
       toast.error("模型设置暂不可用。");
       return false;
@@ -502,24 +575,27 @@ const ModelsView = memo(function ModelsView({
     const removed = await runForTarget(
       removal.targetKey,
       (controls) => removal.kind === "provider"
-        ? controls.removeCustomProvider(removal.provider.id)
-        : controls.removeCredential(removal.provider.id),
+        ? controls.removeCustomProvider(removal.provider.id, removal.provider.revision)
+        : controls.removeCredential(removal.provider.id, removal.provider.revision),
       () => {
         if (targetKey === removal.targetKey && selectedId === removal.provider.id) {
+          setEditing(undefined);
           setSelectedId(null);
           setAdding(false);
         }
       },
+      "remove",
     );
     if (removed) {
       toast.success(removal.kind === "provider"
         ? `${providerDisplayName(removal.provider)}服务商已删除`
         : `${providerDisplayName(removal.provider)}凭证已移除`);
-      setPendingRemoval(null);
     }
+    if (removed || runtime.cloud) setPendingRemoval(null);
   }
 
   function selectProvider(value: string): void {
+    setEditing(undefined);
     setSelectionDismissed(false);
     setEditorRevision((revision) => revision + 1);
     if (value === CUSTOM_PROVIDER_VALUE) {
@@ -543,9 +619,9 @@ const ModelsView = memo(function ModelsView({
       <ScrollArea aria-label="模型服务商列表" className="h-full min-h-0 w-52 shrink-0">
         <div className="p-2">
           <ProviderGroup
-            title="本机"
+            title={defaultTargetName}
             targetKey="local"
-            icon={<Monitor aria-hidden="true" className="size-3.5" />}
+            icon={runtime.cloud ? <Server aria-hidden="true" className="size-3.5" /> : <Monitor aria-hidden="true" className="size-3.5" />}
             providers={catalogs.local?.value?.providers ?? []}
             loading={!catalogs.local}
             error={!catalogs.local?.value && catalogs.local?.failed}
@@ -560,7 +636,7 @@ const ModelsView = memo(function ModelsView({
             onDelete={(target, provider) => setPendingRemoval({
               kind: "provider",
               targetKey: target,
-              targetName: "本机",
+              targetName: defaultTargetName,
               provider,
             })}
           />
@@ -609,11 +685,16 @@ const ModelsView = memo(function ModelsView({
             正在加载服务商
           </div>
         ) : !catalogs[targetKey].value ? null : adding || selectedProvider ? (
-          <div className="space-y-4">
+          <div className="space-y-4" inert={Boolean(runtime.cloud && busy)}>
             <div className="space-y-2">
-              <label htmlFor={`model-provider-select-${targetKey}`} className="text-sm font-medium leading-none">
-                服务商
-              </label>
+              <div className="flex items-center justify-between">
+                <label htmlFor={`model-provider-select-${targetKey}`} className="text-sm font-medium leading-none">
+                  服务商
+                </label>
+                {conflict && !busy && (
+                  <Button type="button" variant="outline" size="xs" onClick={() => setReviewOpen(true)}>查看云端更新</Button>
+                )}
+              </div>
               <Combobox
                 items={providerSearchItems}
                 itemToStringLabel={providerLabel}
@@ -682,6 +763,7 @@ const ModelsView = memo(function ModelsView({
             ) : selectedProvider?.custom ? (
               <CustomProviderEditor
                 key={editorKey}
+                onDirtyChange={onDirtyChange}
                 busy={busy}
                 remoteTarget={isRemoteTarget(targetKey)}
                 provider={toInput(selectedProvider)}
@@ -693,7 +775,7 @@ const ModelsView = memo(function ModelsView({
                   async () => {
                     const controls = controlsFor(runtime, targetKey);
                     if (!controls) throw new Error("模型设置暂不可用。");
-                    await controls.setModelEnabled(providerId, modelId, enabled);
+                    return controls.setModelEnabled(providerId, modelId, enabled, selectedProvider.revision);
                   },
                 )}
                 onTestModel={(model) => void testModel(targetKey, selectedProvider, model)}
@@ -702,22 +784,24 @@ const ModelsView = memo(function ModelsView({
                 onRemoveCredential={() => setPendingRemoval({
                   kind: "credential",
                   targetKey,
-                  targetName: targetKey === "local" ? "本机" : selectedHost?.label ?? "远程主机",
+                  targetName: targetKey === "local" ? defaultTargetName : selectedHost?.label ?? "远程主机",
                   provider: selectedProvider,
                 })}
                 onCancel={() => {
+                  setEditing(undefined);
                   setAdding(false);
                   setSelectedId(null);
                   setSelectionDismissed(true);
                 }}
                 onSave={(input) => runForTarget(
                   targetKey,
-                  (controls) => controls.updateCustomProvider(input),
+                  (controls) => controls.updateCustomProvider(input, selectedProvider.revision),
                 )}
               />
             ) : selectedProvider ? (
               <BuiltinProviderEditor
-                key={`${editorKey}:${selectedProvider.baseUrl ?? ""}`}
+                key={selectedProvider.revision ? editorKey : `${editorKey}:${selectedProvider.baseUrl ?? ""}`}
+                onDirtyChange={onDirtyChange}
                 provider={selectedProvider}
                 controls={controlsFor(runtime, targetKey)}
                 busy={busy}
@@ -725,7 +809,7 @@ const ModelsView = memo(function ModelsView({
                 onRemove={() => setPendingRemoval({
                   kind: "credential",
                   targetKey,
-                  targetName: targetKey === "local" ? "本机" : selectedHost?.label ?? "远程主机",
+                  targetName: targetKey === "local" ? defaultTargetName : selectedHost?.label ?? "远程主机",
                   provider: selectedProvider,
                 })}
                 onRunSettings={(operation) => runForTarget(targetKey, () => operation())}
@@ -755,6 +839,32 @@ const ModelsView = memo(function ModelsView({
         </div>
       </ScrollArea>
 
+      <AlertDialog open={reviewOpen && conflict} onOpenChange={setReviewOpen}>
+        <AlertDialogContent className="corner-squircle rounded-[var(--dialog-radius)]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{latest ? "云端配置已更新" : "云端服务商已删除"}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {reviewOpen && latest && editing
+                ? `${describeProviderChanges(editing.provider, latest)}载入云端配置会放弃当前草稿。保留草稿后，再次保存会覆盖对应的云端配置。`
+                : "可以继续查看草稿，或放弃草稿并载入最新的服务商列表。"}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction variant="outline" onClick={() => {
+              setEditing(undefined);
+              setEditorRevision((value) => value + 1);
+              setReviewOpen(false);
+            }}>载入云端配置</AlertDialogAction>
+            {latest && editing && (
+              <AlertDialogAction onClick={() => {
+                setEditing({ ...editing, provider: latest });
+                setReviewOpen(false);
+              }}>保留草稿</AlertDialogAction>
+            )}
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <SettingsRemovalDialog
         open={Boolean(pendingRemoval)}
         busy={busy}
@@ -1058,6 +1168,7 @@ function ModelActionsMenu({ name, disabled, onEdit, onTest, showTest, testDisabl
 
 function BuiltinProviderEditor({
   provider,
+  onDirtyChange,
   controls,
   busy,
   remoteTarget,
@@ -1068,12 +1179,13 @@ function BuiltinProviderEditor({
   isModelTesting,
 }: {
   provider: ModelProviderSettings;
+  onDirtyChange: (dirty: boolean) => void;
   controls: ModelSettingsControls | undefined;
   busy: boolean;
   remoteTarget: boolean;
   onRemove: () => void;
-  onRunSettings: (operation: () => Promise<void>) => Promise<boolean>;
-  onRunModel: (operation: () => Promise<void>) => Promise<boolean>;
+  onRunSettings: (operation: () => Promise<ModelSettingsSaveResult>) => Promise<boolean>;
+  onRunModel: (operation: () => Promise<ModelSettingsSaveResult>) => Promise<boolean>;
   onTestModel: (model: ModelProviderModel) => void;
   isModelTesting: (modelId: string) => boolean;
 }) {
@@ -1083,6 +1195,9 @@ function BuiltinProviderEditor({
   const [changingApiKey, setChangingApiKey] = useState(!provider.apiKeySaved);
   const [showApiKey, setShowApiKey] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const dirty = baseUrl !== (provider.baseUrl ?? "") || apiKey !== "" || editingModel !== null
+    || (changingApiKey && provider.apiKeySaved);
+  useLayoutEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
 
   async function saveSettings(): Promise<void> {
     if (!controls) {
@@ -1097,7 +1212,7 @@ function BuiltinProviderEditor({
     });
     if (!validation.success) {
       setFieldErrors(zodFieldErrors(validation.error));
-      toast.error(remoteTarget ? "SSH 主机模型设置未保存" : "本机模型设置未保存", {
+      toast.error(remoteTarget ? "SSH 主机模型设置未保存" : "模型设置未保存", {
         description: "请检查标红字段后重试。",
       });
       return;
@@ -1107,6 +1222,7 @@ function BuiltinProviderEditor({
       provider.id,
       validation.data.baseUrl,
       validation.data.apiKey?.trim() || undefined,
+      provider.revision,
     ))) {
       setApiKey("");
       setShowApiKey(false);
@@ -1219,8 +1335,8 @@ function BuiltinProviderEditor({
         </div>
         <ModelCatalog
           models={provider.models}
-          onEnabledChange={controls ? (modelId, enabled) => {
-            void onRunModel(() => controls.setModelEnabled(provider.id, modelId, enabled));
+          onEnabledChange={controls && !busy ? (modelId, enabled) => {
+            void onRunModel(() => controls.setModelEnabled(provider.id, modelId, enabled, provider.revision));
           } : undefined}
           renderAction={(model) => (
             <ModelActionsMenu
@@ -1240,7 +1356,7 @@ function BuiltinProviderEditor({
             disabled={busy}
             remoteTarget={remoteTarget}
             onClose={() => setEditingModel(null)}
-            onSave={(limits) => onRunModel(() => controls.setBuiltinModelLimits(provider.id, editingModel.id, limits))}
+            onSave={(limits) => onRunModel(() => controls.setBuiltinModelLimits(provider.id, editingModel.id, limits, provider.revision))}
           />
         )}
       </div>
@@ -1392,7 +1508,7 @@ function BuiltinModelLimitsEditor({
     const validation = builtinModelLimitsSchema.safeParse(changedValues);
     if (!validation.success) {
       setFieldErrors(zodFieldErrors(validation.error));
-      toast.error(remoteTarget ? "SSH 主机模型设置未保存" : "本机模型设置未保存", {
+      toast.error(remoteTarget ? "SSH 主机模型设置未保存" : "模型设置未保存", {
         description: "请检查标红字段后重试。",
       });
       return;
@@ -1496,6 +1612,7 @@ function BuiltinModelLimitsEditor({
 
 function CustomProviderEditor({
   busy,
+  onDirtyChange,
   remoteTarget,
   provider,
   apiKeySaved = false,
@@ -1512,6 +1629,7 @@ function CustomProviderEditor({
   busy: boolean;
   remoteTarget: boolean;
   provider: ModelProviderInput;
+  onDirtyChange?: (dirty: boolean) => void;
   apiKeySaved?: boolean;
   apiOptions: ModelApiOption[];
   onFetchModels: (input: ModelUpstreamModelsInput) => Promise<ModelUpstreamModelsResult>;
@@ -1536,6 +1654,10 @@ function CustomProviderEditor({
   } | null>(null);
   const fetchGeneration = useRef(0);
   const savedModelIds = new Set(provider.models.map((model) => model.id));
+  const dirty = fetchingModels || modelDialog !== null || (changingApiKey && apiKeySaved) || form.baseUrl !== provider.baseUrl
+    || form.api !== provider.api || Boolean(form.apiKey)
+    || JSON.stringify(form.models) !== JSON.stringify(provider.models);
+  useLayoutEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
 
   useEffect(() => () => {
     fetchGeneration.current += 1;
@@ -1821,7 +1943,7 @@ function CustomProviderEditor({
             const validation = customProviderSchema.safeParse(form);
             if (!validation.success) {
               setFieldErrors(zodFieldErrors(validation.error));
-              toast.error(remoteTarget ? "SSH 主机模型设置未保存" : "本机模型设置未保存", {
+              toast.error(remoteTarget ? "SSH 主机模型设置未保存" : "模型设置未保存", {
                 description: "请检查标红字段后重试。",
               });
               return;

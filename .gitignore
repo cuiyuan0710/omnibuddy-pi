@@ -13,3 +13,10 @@ out/
 .workbuddy/
 apps/data/
 apps/authorized_keys
+deploy/cloud/.env
+deploy/cloud/data/
+deploy/cloud/.state/
+deploy/cloud/.env.*
+!deploy/cloud/.env.example
+deploy/cloud/compose.override.yaml
+omnibuddy-cloud*.tar.gz

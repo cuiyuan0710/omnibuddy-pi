@@ -1,3 +1,5 @@
+export { createCloudConnection, connectCloudHost } from "./cloud.js";
+
 export interface RemoteAgentTransportOptions {
   /** Gateway API origin or a base URL ending in a path prefix. */
   baseUrl: string | URL;

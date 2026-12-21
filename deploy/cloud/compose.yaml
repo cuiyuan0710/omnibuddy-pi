@@ -1,0 +1,109 @@
+name: omnibuddy-cloud
+
+services:
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.25
+    restart: unless-stopped
+    command:
+      - /usr/local/bin/etcd
+      - --name=default
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd:2379
+    volumes:
+      - etcd:/etcd-data
+    networks: [control]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/etcdctl", "endpoint", "health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  consul:
+    image: hashicorp/consul:1.22.5
+    restart: unless-stopped
+    environment:
+      CONSUL_BIND_INTERFACE: eth0
+    command: ["agent", "-server", "-bootstrap-expect=1", "-client=0.0.0.0", "-node=omnibuddy", "-data-dir=/consul/data"]
+    networks: [control]
+    volumes:
+      - consul:/consul/data
+    healthcheck:
+      test: ["CMD", "consul", "operator", "raft", "list-peers"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  apisix:
+    image: apache/apisix:3.21.0-debian
+    restart: unless-stopped
+    environment:
+      APISIX_ADMIN_KEY: ${APISIX_ADMIN_KEY:?Run bun run cloud:up to initialize the admin key}
+    depends_on:
+      etcd: { condition: service_healthy }
+      consul: { condition: service_healthy }
+    volumes:
+      - ./apisix/config.yaml:/usr/local/apisix/conf/config.yaml:ro
+    networks: [control]
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-9080}:9080"
+
+  web:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      apisix: { condition: service_started }
+    networks: [control]
+    volumes:
+      - ../../apps/web/dist:/srv:ro
+      - ./web/Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-5173}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/index.html"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  # Build only. The manager creates each runtime from this image via Docker Engine.
+  agent-server:
+    profiles: [images]
+    image: &agent-image ${AGENT_IMAGE:-${AGENT_REPOSITORY:-omnibuddy/agent-server}:${CLOUD_VERSION:-local}}
+    build:
+      context: ../..
+      dockerfile: apps/agent-server/Dockerfile
+
+  environment-manager:
+    image: omnibuddy/environment-manager:${CLOUD_VERSION:-local}
+    build:
+      context: ../..
+      dockerfile: apps/environment-manager/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      apisix: { condition: service_started }
+    networks: [control]
+    environment:
+      AGENT_IMAGE: *agent-image
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://127.0.0.1:${WEB_PORT:-5173}}
+      ENVIRONMENT_DISK_QUOTA: disabled
+      APISIX_ADMIN_KEY: ${APISIX_ADMIN_KEY:?Missing APISIX admin key}
+      CONSUL_HTTP_ADDR: http://consul:8500
+      APISIX_ADMIN_URL: http://apisix:9180
+      APISIX_GATEWAY_URL: http://apisix:9080
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${MANAGER_DIR:-manager}:/data/manager
+      - ${ENVIRONMENTS_DIR:-${DATA_ROOT:-~/.omnibuddy-dev/cloud}/environments}:/data/environments
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3200/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+
+networks:
+  control: {}
+
+volumes:
+  etcd: {}
+  consul: {}
+  manager: {}

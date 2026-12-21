@@ -1,7 +1,7 @@
 import { House, Layers, MessageSquare } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
-export type WorkspaceSection = "agent" | "capabilities" | "ui-showcase" | "about";
+export type WorkspaceSection = "agent" | "capabilities" | "ui-showcase";
 
 export interface RailNavItem {
   id: string;

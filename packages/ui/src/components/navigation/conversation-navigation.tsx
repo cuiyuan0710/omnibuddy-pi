@@ -12,7 +12,7 @@ import {
   SidebarMenu,
 } from "@/components/ui/sidebar";
 import { useShellStore } from "@/stores/shell-store";
-import { DAILY_CONVERSATION_GROUP, sameConversation, type ConversationLists } from "@/stores/conversation-lists";
+import { DAILY_CONVERSATION_GROUP, isConversationRunning, sameConversation, type ConversationLists } from "@/stores/conversation-lists";
 
 const EMPTY_PINNED_IDS: string[] = [];
 
@@ -33,6 +33,7 @@ export function ConversationNavigation({
   onConversationDeleted,
 }: ConversationNavigationProps) {
   const group = useStore(conversationLists.groups, (groups) => groups[DAILY_CONVERSATION_GROUP]);
+  const running = useStore(conversationLists.runningSessions);
   const conversations = group?.items ?? [];
   const loading = !group || group.status === "loading";
   const pinnedIds = useShellStore((state) => state.pinnedConversations[DAILY_CONVERSATION_GROUP] ?? EMPTY_PINNED_IDS);
@@ -40,7 +41,12 @@ export function ConversationNavigation({
 
   useEffect(() => {
     void conversationLists.load();
-  }, [conversationLists]);
+    return runtime.cloud?.subscribe((change) => {
+      if (change.type === "snapshot" || (change.type === "sessions" && !change.projectId)) {
+        void conversationLists.load();
+      }
+    });
+  }, [conversationLists, runtime.cloud]);
 
   return (
     <SidebarGroup className="group-data-[collapsible=icon]:px-1">
@@ -65,6 +71,7 @@ export function ConversationNavigation({
                   groupId={DAILY_CONVERSATION_GROUP}
                   isPinned={pinnedIds.includes(conversation.id)}
                   isActive={sameConversation(conversation, selectedConversation)}
+                  isRunning={isConversationRunning(running, conversation)}
                   className="pl-8"
                   onSelect={() => onSelectConversation(conversation)}
                   onDeleted={() => {

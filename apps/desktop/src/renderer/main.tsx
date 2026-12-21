@@ -7,6 +7,7 @@ import { initializeShellPreferences } from "@omnibuddy/ui";
 
 const runtime: UiRuntime = {
   appName: window.omniBuddy.appName,
+  environments: window.omniBuddy.environments,
   getAppInfo: () => window.omniBuddy.getAppInfo(),
   preferences: window.omniBuddy.preferences,
   updater: window.omniBuddy.updater,

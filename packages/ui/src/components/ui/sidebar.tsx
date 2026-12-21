@@ -261,26 +261,41 @@ function Sidebar({
 function SidebarTrigger({
   className,
   onClick,
+  tooltipSide,
   ...props
-}: React.ComponentProps<typeof Button>) {
-  const { toggleSidebar } = useSidebar()
+}: React.ComponentProps<typeof Button> & {
+  tooltipSide?: React.ComponentProps<typeof TooltipContent>["side"]
+}) {
+  const { isMobile, open, openMobile, toggleSidebar } = useSidebar()
+  const expanded = isMobile ? openMobile : open
+  const label = expanded ? "收起侧栏" : "展开侧栏"
 
-  return (
+  const trigger = (
     <Button
       data-sidebar="trigger"
       data-slot="sidebar-trigger"
       variant="ghost"
       size="icon-sm"
-      className={cn(className)}
+      aria-expanded={expanded}
+      aria-label={label}
+      className={cn("transition-none aria-expanded:bg-sidebar-active", className)}
       onClick={(event) => {
         onClick?.(event)
         toggleSidebar()
       }}
       {...props}
     >
-      <PanelLeftIcon />
-      <span className="sr-only">Toggle Sidebar</span>
+      <PanelLeftIcon aria-hidden="true" />
     </Button>
+  )
+
+  if (!tooltipSide) return trigger
+
+  return (
+    <Tooltip>
+      <TooltipTrigger render={trigger} />
+      <TooltipContent side={tooltipSide}>{label}</TooltipContent>
+    </Tooltip>
   )
 }
 

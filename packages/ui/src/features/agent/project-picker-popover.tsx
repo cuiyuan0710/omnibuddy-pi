@@ -26,13 +26,12 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
   const [hostNames, setHostNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [showKeyboardHighlight, setShowKeyboardHighlight] = useState(false);
-  const [error, setError] = useState("");
+  const projectLocation = runtime.cloud ? "云端" : "本机";
 
   useEffect(() => {
     if (!open || !runtime.projects) return;
     let active = true;
     setLoading(true);
-    setError("");
     void (async () => {
       try {
         const items = await runtime.projects!.list();
@@ -43,7 +42,7 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
         setProjects(items);
         setHostNames(Object.fromEntries(remoteHosts.map((host) => [host.id, host.label])));
       } catch (reason) {
-        if (active) setError(reason instanceof Error ? reason.message : "无法加载项目列表");
+        if (active) toast.error(reason instanceof Error ? reason.message : "无法加载项目列表");
       } finally {
         if (active) setLoading(false);
       }
@@ -56,7 +55,6 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
   }, [open]);
 
   async function selectProject(project: WorkspaceProject): Promise<void> {
-    setError("");
     try {
       const closePopover = await onSelectProject(project);
       if (closePopover) onOpenChange(false);
@@ -99,21 +97,19 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
             <div role="status" className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
               <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />正在加载项目
             </div>
-          ) : error ? (
-            <div role="alert" className="px-3 py-6 text-center text-sm text-destructive">{error}</div>
           ) : (
             <>
               <CommandEmpty>
                 {projects.length === 0 ? "还没有已保存的项目；可点击左侧项目旁的 + 添加。" : "没有匹配的项目。"}
               </CommandEmpty>
               {localProjects.length > 0 ? (
-                <CommandGroup heading="本机项目" className="p-0">
+                <CommandGroup heading={`${projectLocation}项目`} className="p-0">
                   {localProjects.map((project) => (
                     <Tooltip key={project.id}>
                       <TooltipTrigger
                         render={
                           <CommandItem
-                            value={`${project.name} ${project.path} 本机`}
+                            value={`${project.name} ${project.path} ${projectLocation}`}
                             showIndicator={false}
                             highlightSelected={showKeyboardHighlight}
                             className={itemClassName}

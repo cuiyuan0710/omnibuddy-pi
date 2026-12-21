@@ -1,4 +1,4 @@
-import { Copy, Minus, Square, X } from "lucide-react";
+import { Copy, Menu, Minus, Square, X } from "lucide-react";
 import type { HostPlatform, WindowControls } from "@omnibuddy/contracts";
 
 import { useWindowControls } from "@/hooks/use-window-controls";
@@ -7,23 +7,27 @@ import { AppIcon } from "./app-icon";
 import { ViewMenuItems } from "./view-menu-items";
 import { Button } from "@/components/ui/button";
 import { SidebarTrigger } from "@/components/ui/sidebar";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
 interface AppTitleBarProps {
   controls: WindowControls;
   platform?: HostPlatform;
+  aboutLabel: string;
+  onOpenAbout: () => void;
 }
 
-export function AppTitleBar({ controls, platform }: AppTitleBarProps) {
+const titleBarButtonClass = "rounded-lg text-muted-foreground transition-none hover:text-foreground focus-visible:text-foreground";
+
+export function AppTitleBar({ controls, platform, aboutLabel, onOpenAbout }: AppTitleBarProps) {
   const {
     maximized,
     windowChrome,
@@ -54,45 +58,41 @@ export function AppTitleBar({ controls, platform }: AppTitleBarProps) {
       }
     >
       <nav
-        aria-label="应用菜单"
+        aria-label="标题栏操作"
         className={cn(
-          "flex shrink-0 items-center px-2 [app-region:no-drag]",
+          "flex shrink-0 items-center gap-0.5 px-2 [app-region:no-drag]",
           usesHostWindowControls && "pl-0",
         )}
       >
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <SidebarTrigger
-                size="icon-sm"
-                aria-label="切换侧栏"
-                className="size-7 rounded-lg text-muted-foreground transition-none hover:text-foreground focus-visible:text-foreground"
-              />
-            }
-          />
-          <TooltipContent side="bottom">切换侧栏</TooltipContent>
-        </Tooltip>
-        <Button type="button" variant="ghost" className="h-6 rounded-lg px-2.5 text-[13px] text-muted-foreground transition-none hover:text-foreground focus-visible:text-foreground">
-          关于
-        </Button>
-        <Button type="button" variant="ghost" className="h-6 rounded-lg px-2.5 text-[13px] text-muted-foreground transition-none hover:text-foreground focus-visible:text-foreground">
-          编辑
-        </Button>
         <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <Button type="button" variant="ghost" className="h-6 rounded-lg px-2.5 text-[13px] text-muted-foreground transition-none hover:text-foreground focus-visible:text-foreground" />
-            }
-          >
-            视图
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" animated={false} className="min-w-48 text-xs">
-            <ViewMenuItems
-              actions={{ reload, toggleDevTools, zoomIn, zoomOut, resetZoom }}
-              devToolsAvailable={devToolsAvailable}
-            />
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <DropdownMenuTrigger
+                  render={<Button type="button" variant="ghost" size="icon-sm" aria-label="应用菜单" className={titleBarButtonClass} />}
+                />
+              }
+            >
+              <Menu aria-hidden="true" />
+            </TooltipTrigger>
+            <TooltipContent side="bottom">应用菜单</TooltipContent>
+          </Tooltip>
+          <DropdownMenuContent align="start" animated={false} className="corner-squircle w-max min-w-40 max-w-(--available-width)">
+            <DropdownMenuItem size="sm" className="px-2 text-xs" aria-haspopup="dialog" onClick={onOpenAbout}>
+              <span className="truncate">{aboutLabel}</span>
+            </DropdownMenuItem>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="h-7 px-2 text-xs">视图</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent animated={false} className="corner-squircle min-w-48 text-xs">
+                <ViewMenuItems
+                  actions={{ reload, toggleDevTools, zoomIn, zoomOut, resetZoom }}
+                  devToolsAvailable={devToolsAvailable}
+                />
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
           </DropdownMenuContent>
         </DropdownMenu>
+        <SidebarTrigger tooltipSide="bottom" className={titleBarButtonClass} />
       </nav>
       {error && <span role="alert" className="truncate px-2 text-xs text-destructive">{error}</span>}
       {usesHostWindowControls ? null : (

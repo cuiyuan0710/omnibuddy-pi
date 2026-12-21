@@ -1,0 +1,13 @@
+:80 {
+	encode gzip
+
+	handle /api/environments/* {
+		reverse_proxy apisix:9080
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

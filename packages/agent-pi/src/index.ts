@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, rmdir, unlink } from "node:fs/promises";
+import { mkdir, readdir, rmdir, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   createAgentSession,
@@ -7,7 +7,7 @@ import {
   type CreateAgentSessionResult,
   type SessionInfo,
 } from "@earendil-works/pi-coding-agent";
-import type { ConversationRun } from "@omnibuddy/contracts";
+import type { AgentModelSelection, ConversationRun } from "@omnibuddy/contracts";
 import { readPiRuns } from "./transcript.js";
 import { createOmniResourceLoader } from "../resources.mjs";
 
@@ -42,9 +42,11 @@ export interface PiAgentHostOptions {
   resourcesDir?: string;
   /** Read-only application-bundled Skills directory. */
   builtinSkillsDir?: string;
+  /** Hosts that publish empty sessions create their file up front and only resume existing IDs. */
+  persistEmptySessions?: boolean;
 }
 
-/** Lightweight metadata returned before Pi creates a transcript file. */
+/** Lightweight metadata returned when a host reserves a session. */
 export interface PiSessionRecord {
   id: string;
   cwd: string;
@@ -93,26 +95,46 @@ export async function createPiSession(options: PiAgentHostOptions): Promise<Crea
   });
 }
 
-/** Create a persisted blank Pi session without resolving models or credentials. */
-export async function createPiSessionRecord(options: PiAgentHostOptions, sessionId?: string): Promise<PiSessionRecord> {
+/** Reserve a Pi session without resolving models or credentials. */
+export async function createPiSessionRecord(
+  options: PiAgentHostOptions,
+  sessionId?: string,
+  initial?: { createdAt: number; model?: AgentModelSelection },
+): Promise<PiSessionRecord> {
   const sessionDir = getPiSessionDirectory(options);
   await Promise.all([
     mkdir(options.agentDir, { recursive: true }),
     mkdir(sessionDir, { recursive: true }),
   ]);
   const manager = SessionManager.create(options.cwd, sessionDir, sessionId ? { id: sessionId } : undefined);
-  manager.appendSessionInfo("新对话");
-  // Pi delays creating the JSONL file until a user or assistant message exists.
-  // Return its reserved ID now; PiAgentRunner will open/create that same ID on the first turn.
-  const now = new Date();
+  const header = manager.getHeader();
+  if (!header) throw new Error("无法创建 Pi 会话。");
+  const now = new Date(initial?.createdAt ?? header.timestamp);
+  if (options.persistEmptySessions) {
+    // Pi normally delays the first write until there is a message. Save its own
+    // header so other clients can discover the session without a synthetic turn.
+    const file = manager.getSessionFile();
+    if (!file) throw new Error("无法创建 Pi 会话文件。");
+    if (initial?.model) {
+      manager.appendModelChange(initial.model.providerId, initial.model.modelId);
+      manager.appendThinkingLevelChange(initial.model.thinkingLevel);
+    }
+    const entries = [{ ...header, timestamp: now.toISOString() }, ...manager.getEntries()];
+    await writeFile(file, entries.map((entry) => JSON.stringify(entry) + "\n").join(""), { flag: "wx" });
+  }
   return {
     id: manager.getSessionId(),
     cwd: manager.getCwd(),
-    name: manager.getSessionName(),
+    name: "新对话",
     created: now,
     modified: now,
     firstMessage: "",
   };
+}
+
+/** Resolve a single session by its Pi header, without loading other transcript bodies. */
+export function findPiSessionFile(options: PiAgentHostOptions, id: string) {
+  return SessionManager.findById(options.cwd, id, getPiSessionDirectory(options));
 }
 
 /** List the persisted sessions for a single working directory. */

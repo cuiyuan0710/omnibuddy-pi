@@ -4,20 +4,21 @@ import { cn } from "@/lib/utils";
 
 interface NavigationHoverCardProps {
   trigger: ReactElement;
-  heading: ReactNode;
+  heading?: ReactNode;
   children: ReactNode;
   className?: string;
+  align?: "start" | "end";
   disabled?: boolean;
 }
 
-export function NavigationHoverCard({ trigger, heading, children, className, disabled }: NavigationHoverCardProps) {
+export function NavigationHoverCard({ trigger, heading, children, className, align = "start", disabled }: NavigationHoverCardProps) {
   const [open, setOpen] = useState(false);
   return (
     <HoverCard open={open && !disabled} onOpenChange={(next) => setOpen(next && !disabled)}>
       <HoverCardTrigger delay={500} closeDelay={150} onPointerDown={() => setOpen(false)} render={trigger} />
       <HoverCardContent
         side="right"
-        align="start"
+        align={align}
         sideOffset={0}
         alignOffset={0}
         className={cn(
@@ -25,9 +26,11 @@ export function NavigationHoverCard({ trigger, heading, children, className, dis
           className,
         )}
       >
-        <div className="flex h-(--anchor-height) min-w-0 items-center gap-1.5 font-medium">
-          {heading}
-        </div>
+        {heading && (
+          <div className="flex h-(--anchor-height) min-w-0 items-center gap-1.5 font-medium">
+            {heading}
+          </div>
+        )}
         {children}
       </HoverCardContent>
     </HoverCard>

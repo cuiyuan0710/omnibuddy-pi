@@ -26,6 +26,10 @@ export interface ConversationStep {
 
 export interface ConversationRun {
   id: string;
+  /** Correlate an accepted cloud turn even if the HTTP acknowledgement was lost. */
+  requestId?: string;
+  /** Last event included in a live snapshot of this run. */
+  sequence?: number;
   prompt: string;
   skill?: string;
   startedAt: number;
@@ -35,7 +39,7 @@ export interface ConversationRun {
 }
 
 /** Send only the changing step during streaming, not the entire tool history. */
-export type ConversationEvent = { sessionId: string; hostId?: string; runId: string } & (
+export type ConversationEvent = { sessionId: string; hostId?: string; runId: string; sequence?: number } & (
   | { type: "run"; run: ConversationRun }
   | { type: "step"; index: number; step: ConversationStep }
   | { type: "context_changed" }

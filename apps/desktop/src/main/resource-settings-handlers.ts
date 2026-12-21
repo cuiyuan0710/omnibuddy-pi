@@ -17,7 +17,7 @@ import {
   setNarrationMode,
   setPluginEnabled,
 } from "@omnibuddy/agent-pi";
-import { ProjectDirectories } from "./project-directories.js";
+import type { ProjectDirectories } from "./project-directories.js";
 import {
   RESOURCE_SETTINGS_LIST_SKILLS_CHANNEL,
   RESOURCE_SETTINGS_READ_TOOLS_CHANNEL,
@@ -57,15 +57,13 @@ function targetOf(value: unknown): ModelSettingsTarget {
 export function registerResourceSettingsHandlers(
   resourcesDir: string,
   builtinSkillsDir: string,
-  projectFilePath: string,
+  projects: ProjectDirectories,
   remoteHosts: RemoteHostManager,
   invalidateLocalResources: () => void | Promise<void>,
 ): void {
-  const projects = new ProjectDirectories(projectFilePath);
-  const projectCwdFor = async (projectId: string | undefined, target: ModelSettingsTarget): Promise<string | undefined> => {
+  const projectCwdFor = (projectId: string | undefined, target: ModelSettingsTarget): string | undefined => {
     if (!projectId) return undefined;
-    const project = (await projects.list()).find((candidate) => candidate.id === projectId);
-    if (!project) throw new Error("项目不存在。");
+    const project = projects.get(projectId);
     if (target.kind === "local" && !project.hostId) return project.path;
     if (target.kind === "remote" && project.hostId === target.hostId) return project.path;
     throw new Error("当前资源目标与所选项目不匹配。");
@@ -88,13 +86,13 @@ export function registerResourceSettingsHandlers(
         await invalidateLocalResources();
       }),
       listSkills: async (projectId): Promise<AgentSkillsList> => {
-        const cwd = await projectCwdFor(projectId, target);
+        const cwd = projectCwdFor(projectId, target);
         return remote
           ? remote.listSkills(cwd)
           : listGlobalSkills(resourcesDir, { cwd, builtinSkillsDir });
       },
       setSkillEnabled: async (skillId, enabled, projectId) => {
-        const cwd = await projectCwdFor(projectId, target);
+        const cwd = projectCwdFor(projectId, target);
         if (remote) await remote.setSkillEnabled(skillId, enabled, cwd);
         else setGlobalSkillEnabled(resourcesDir, skillId, enabled, { cwd, builtinSkillsDir });
         if (!remote) await invalidateLocalResources();

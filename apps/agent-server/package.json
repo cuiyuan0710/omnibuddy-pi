@@ -1,0 +1,25 @@
+{
+  "name": "@omnibuddy/agent-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun run build.mjs",
+    "start": "node dist/index.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
+    "@omnibuddy/agent-pi": "workspace:*",
+    "@omnibuddy/agent-runtime": "workspace:*",
+    "@omnibuddy/contracts": "workspace:*",
+    "@omnibuddy/project-store": "workspace:*",
+    "ws": "^8.22.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.0",
+    "@types/ws": "^8.18.1",
+    "typescript": "^5.9.0"
+  }
+}

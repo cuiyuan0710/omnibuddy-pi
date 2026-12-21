@@ -5,13 +5,14 @@ import type {
   AgentThinkingLevel,
   AgentToolSettings,
   ContextUsageInfo,
+  ConversationEvent,
   ConversationRun,
   ConversationSummary,
   ThinkingLevelPreference,
   UiRuntime,
   WorkspaceProject,
 } from "@omnibuddy/contracts";
-import { agentThinkingLevelLabel } from "@omnibuddy/contracts";
+import { agentThinkingLevelLabel, newCloudRequestId } from "@omnibuddy/contracts";
 import { Check, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import type { StickToBottomContext } from "use-stick-to-bottom";
@@ -35,9 +36,11 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useShellStore } from "@/stores/shell-store";
+import { userFacingError } from "@/lib/user-facing-error";
 
 const RECENT_VIEW_LIMIT = 3;
 type ConversationView = { key: string; targetKey: string; sessionId?: string; runs: ConversationRun[] };
+type Draft = { text: string; restored?: { requestId: string; previous: string } };
 
 function conversationKey(hostId?: string, cwd?: string, sessionId?: string) {
   return JSON.stringify([hostId, cwd, sessionId]);
@@ -62,6 +65,9 @@ export function AgentWorkspacePanel({
   selectedHostId,
   selectedCwd,
   modelSettingsRevision,
+  cloudOnline,
+  snapshotRevision,
+  onOpenModelSettings,
   onSelectProject,
   onChooseRemoteHost,
   onConversationCreated,
@@ -76,10 +82,13 @@ export function AgentWorkspacePanel({
   selectedHostId?: string;
   selectedCwd?: string;
   modelSettingsRevision: number;
+  cloudOnline: boolean;
+  snapshotRevision: number;
+  onOpenModelSettings: () => void;
   onSelectProject: (project: WorkspaceProject) => Promise<boolean>;
   onChooseRemoteHost?: () => void;
   onConversationCreated: (conversation: ConversationSummary) => void;
-  onStartTurn: (conversation: ConversationSummary, prompt: string, model?: AgentModelSelection) => Promise<void>;
+  onStartTurn: (conversation: ConversationSummary, prompt: string, model?: AgentModelSelection, requestId?: string) => Promise<void>;
 }) {
   const assistantFontSize = useShellStore((state) => state.assistantFontSize);
   const defaultThinkingLevel = useShellStore((state) => state.defaultThinkingLevel);
@@ -89,8 +98,14 @@ export function AgentWorkspacePanel({
   useEffect(() => {
     const controls = runtime.resourceSettings?.forTarget(selectedHostId ? { kind: "remote", hostId: selectedHostId } : { kind: "local" });
     if (!controls) return;
-    void loadTools(targetKey, () => controls.readToolSettings()).catch(() => toast.error("智能体设置读取失败"));
-  }, [loadTools, runtime.resourceSettings, selectedHostId, targetKey]);
+    const refresh = (force: boolean) => {
+      void loadTools(targetKey, () => controls.readToolSettings(), force).catch(() => toast.error("智能体设置读取失败"));
+    };
+    refresh(false);
+    return runtime.cloud?.subscribe((change) => {
+      if (change.type === "resources" || change.type === "snapshot") refresh(true);
+    });
+  }, [loadTools, runtime.cloud, runtime.resourceSettings, selectedHostId, targetKey]);
   const [views, setViews] = useState<ConversationView[]>(() => [
     { key: contextKey, targetKey, sessionId: selectedConversation?.id, runs: [] },
   ]);
@@ -106,7 +121,29 @@ export function AgentWorkspacePanel({
   const lastRun = runs.at(-1);
   const status = lastRun?.status !== "running" ? "ready" : lastRun.id ? "streaming" : "submitted";
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
+  const historyEvents = useRef<ConversationEvent[] | undefined>(undefined);
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const submitting = useRef(new Map<string, string | undefined>());
+  const acknowledge = useCallback((key: string | undefined, accepted: ConversationRun[]) => {
+    for (const [source, id] of submitting.current) {
+      if (id && accepted.some((run) => run.requestId === id)) submitting.current.delete(source);
+    }
+    if (!key) return;
+    // An event or restored history can arrive after both HTTP attempts timed out.
+    // Undo only our automatic draft restoration. Editing the text clears this marker.
+    setDrafts((current) => {
+      const receipt = current[key]?.restored;
+      if (!receipt || !accepted.some((run) => run.requestId === receipt.requestId)) return current;
+      return { ...current, [key]: { text: receipt.previous } };
+    });
+  }, []);
+  const [stopping, setStopping] = useState<string>();
+  const [savingModel, setSavingModel] = useState<string>();
+  const [modelRefresh, setModelRefresh] = useState(0);
   const [modelOptions, setModelOptions] = useState<AgentModelOption[]>([]);
+  const [modelStatus, setModelStatus] = useState<"loading" | "ready" | "failed">("loading");
   const [baseSelection, setModelSelection] = useState<AgentModelSelection>();
   const [draftLevelOverride, setDraftLevelOverride] = useState<AgentThinkingLevel>();
   const currentModel = modelOptions.find((option) => option.providerId === baseSelection?.providerId && option.modelId === baseSelection?.modelId);
@@ -129,8 +166,19 @@ export function AgentWorkspacePanel({
   const workingDirectory = selectedCwd ?? selectedConversation?.cwd;
   const modelContextKey = `${selectedHostId ?? "local"}|${workingDirectory ?? ""}`;
   const modelSelectionContextKey = `${modelContextKey}|${selectedConversation?.id ?? "new"}`;
+  const cloudBusy = Boolean(runtime.cloud && (status !== "ready" || !cloudOnline || historyLoading || historyFailed));
+  const modelLocked = cloudBusy || savingModel === contextKey || Boolean(runtime.cloud && modelStatus !== "ready");
+  const sendBlocked = historyLoading || historyFailed || !cloudOnline || savingModel === contextKey
+    || Boolean(runtime.cloud && (modelStatus !== "ready" || !currentModel));
+  useEffect(() => { if (cloudBusy) setModelPickerOpen(false); }, [cloudBusy]);
+  const unavailableModel = runtime.cloud && modelSelection && !currentModel
+    ? `${modelSelection.providerId}/${modelSelection.modelId}` : undefined;
+  useEffect(() => {
+    if (unavailableModel) toast.warning("当前模型已停用或不可用，请重新选择模型。", { description: unavailableModel });
+  }, [unavailableModel]);
 
   useEffect(() => {
+    if (!cloudOnline) return;
     if (!selectedConversation || !workingDirectory || !runtime.conversations) {
       setContextUsage(null);
       return;
@@ -147,9 +195,11 @@ export function AgentWorkspacePanel({
       if (event.type === "context_changed" || (event.type === "run" && event.run.status !== "running")) refresh();
     });
     return () => { active = false; unsubscribe(); };
-  }, [runtime.conversations, selectedConversation?.id, selectedHostId, workingDirectory]);
+  }, [runtime.conversations, snapshotRevision, cloudOnline, modelSettingsRevision, selectedConversation?.id, selectedHostId, workingDirectory]);
 
   useEffect(() => {
+    if (!cloudOnline) return;
+    if (runtime.cloud) setModelStatus("loading");
     if (!runtime.conversations || (selectedHostId && !workingDirectory)) {
       setModelOptions([]);
       setModelSelection(undefined);
@@ -168,6 +218,7 @@ export function AgentWorkspacePanel({
     ]).then(([options, current]) => {
       if (!active) return;
       setModelOptions(options);
+      setModelStatus("ready");
       const pending = pendingNewSessionModelRef.current;
       const createdConversation = createdConversationModelRef.current;
       const createdConversationIsCurrent = Boolean(createdConversation && selectedConversation
@@ -176,7 +227,7 @@ export function AgentWorkspacePanel({
         && current?.providerId === createdConversation.selection.providerId
         && current.modelId === createdConversation.selection.modelId
         && current.thinkingLevel === createdConversation.selection.thinkingLevel);
-      const preservedCreatedSelection = createdConversation && selectedConversation
+      const preservedCreatedSelection = !runtime.cloud && createdConversation && selectedConversation
         && createdConversation.sessionId === selectedConversation.id
         && !currentMatchesCreatedSelection
         ? createdConversation.selection
@@ -188,7 +239,9 @@ export function AgentWorkspacePanel({
       const preservedOption = preserved
         ? options.find((option) => option.providerId === preserved.providerId && option.modelId === preserved.modelId)
         : undefined;
-      const initial = preserved && preservedOption
+      // A disabled model still belongs to this session. Require an explicit replacement.
+      const unavailable = runtime.cloud && preserved && !preservedOption;
+      const initial = unavailable ? preserved : preserved && preservedOption
         ? {
             ...preserved,
             thinkingLevel: preservedOption.supportedThinkingLevels.includes(preserved.thinkingLevel)
@@ -207,11 +260,14 @@ export function AgentWorkspacePanel({
       if (pending?.contextKey === modelContextKey) pendingNewSessionModelRef.current = undefined;
       if (createdConversation && currentMatchesCreatedSelection) createdConversationModelRef.current = undefined;
       setModelSelection(initial);
-    }).catch(() => {
-      if (active) toast.error("模型列表加载失败", { description: "请检查模型设置或远程主机连接。" });
+    }).catch((error: unknown) => {
+      if (!active) return;
+      setModelStatus("failed");
+      toast.error("模型列表加载失败", { description: userFacingError(error, "请检查模型设置或远程主机连接。") });
     });
     return () => { active = false; };
-  }, [runtime.conversations, workingDirectory, selectedConversation?.id, selectedHostId, modelContextKey, modelSelectionContextKey, modelSettingsRevision]);
+  }, [runtime.conversations, runtime.cloud, cloudOnline, workingDirectory, selectedConversation?.id, selectedHostId,
+    modelContextKey, modelSelectionContextKey, modelSettingsRevision, snapshotRevision, modelRefresh]);
 
   // Restore the existing transcript and its decoded diagrams before the first paint.
   // Only keep settled views; a live run needs a fresh snapshot after switching back.
@@ -233,9 +289,12 @@ export function AgentWorkspacePanel({
     return () => { pendingCreation.current = undefined; };
   }, [contextKey, selectedConversation?.id, targetKey]);
 
+  // Re-read persisted turns after reconnect. A turn may have finished while the client was offline.
   useEffect(() => {
     const conversation = selectedConversation;
-    if (!runtime.conversations || !conversation) {
+    setHistoryFailed(false);
+    if (!runtime.conversations || !conversation || !cloudOnline) {
+      if (!cloudOnline) skipHistoryForSession.current = undefined;
       setHistoryLoading(false);
       return;
     }
@@ -246,73 +305,140 @@ export function AgentWorkspacePanel({
     }
 
     let active = true;
+    const events: ConversationEvent[] = [];
+    if (runtime.cloud) historyEvents.current = events;
     setHistoryLoading(true);
     void runtime.conversations.history(conversation.id, conversation.cwd, selectedHostId).then((history) => {
       if (!active) return;
+      historyEvents.current = undefined;
+      const restored = events.reduce(updateTranscript, history);
+      if (runtime.cloud) acknowledge(contextKey, restored);
       setViews((previous) => {
         const [current, ...recent] = previous;
         if (current.key !== contextKey) return previous;
-        return [{ ...current, runs: history }, ...recent];
+        return [{ ...current, runs: restored }, ...recent];
       });
     }).catch((reason: unknown) => {
-      if (active) toast.error("无法加载对话历史", { description: reason instanceof Error ? reason.message : undefined });
+      if (!active) return;
+      if (runtime.cloud) setHistoryFailed(true);
+      toast.error("无法加载对话历史", {
+        description: userFacingError(reason, "请检查连接后重试。"),
+      });
     }).finally(() => {
-      if (active) setHistoryLoading(false);
+      if (active) {
+        historyEvents.current = undefined;
+        setHistoryLoading(false);
+      }
     });
-    return () => { active = false; };
-  }, [runtime.conversations, contextKey, selectedConversation?.id, selectedConversation?.cwd, selectedHostId]);
+    return () => { active = false; historyEvents.current = undefined; };
+  }, [runtime.cloud, runtime.conversations, contextKey, selectedConversation?.id, selectedConversation?.cwd,
+    selectedHostId, snapshotRevision, historyRefresh, cloudOnline, acknowledge]);
+
+  useEffect(() => runtime.cloud?.subscribe((change) => {
+    if (change.type !== "snapshot") return;
+    const live = change.active.find((item) => item.sessionId === activeSessionId.current);
+    if (!live) return;
+    const { sessionId, run } = live;
+    acknowledge(contextKey, [run]);
+    updateRuns((current) => updateTranscript(current, {
+      type: "run", sessionId, runId: run.id, run, sequence: run.sequence,
+    }));
+  }), [runtime.cloud, updateRuns, acknowledge, contextKey]);
 
   useEffect(() => {
     if (!runtime.conversations) return;
     return runtime.conversations.subscribe((event) => {
-      if (event.sessionId !== activeSessionId.current || event.hostId !== selectedHostId) return;
+      const current = event.sessionId === activeSessionId.current && event.hostId === selectedHostId;
+      if (event.type === "run" && event.run.requestId) acknowledge(current ? contextKey : undefined, [event.run]);
+      if (!current) return;
       if (event.type === "context_changed") return;
+      historyEvents.current?.push(event);
       updateRuns((current) => updateTranscript(current, event));
       if (event.type === "run" && event.run.status === "failed") {
         toast.error("本轮运行失败", { description: "请检查模型配置及运行日志。" });
       }
     });
-  }, [runtime.conversations, selectedHostId, updateRuns]);
+  }, [runtime.conversations, selectedHostId, updateRuns, acknowledge, contextKey]);
 
   async function submit(message: PromptInputMessage): Promise<void> {
     const prompt = message.text.trim();
-    if (!prompt || !runtime.conversations || historyLoading || status === "submitted" || status === "streaming") return;
+    if (!prompt || !runtime.conversations || sendBlocked || status !== "ready" || submitting.current.has(contextKey)) return;
+    const requestId = runtime.cloud ? newCloudRequestId() : undefined;
+    submitting.current.set(contextKey, requestId);
     const pending: ConversationRun = { id: "", prompt, status: "running", steps: [], startedAt: Date.now() };
+    let draftKey = contextKey;
+    let conversation = selectedConversation;
+    if (runtime.cloud) setDrafts((previous) => ({ ...previous, [contextKey]: { text: "" } }));
     updateRuns((current) => [...current, pending]);
     try {
-      let conversation = selectedConversation;
       if (!conversation) {
         pendingCreation.current = pending;
         conversation = await runtime.conversations.create(projectId, selectedHostId, selectedHostId ? selectedCwd : undefined);
         // A slow create (e.g. over SSH) must not take focus back from another view.
         if (pendingCreation.current === pending) {
-          if (modelSelection) {
+          if (modelSelection && !runtime.cloud) {
             createdConversationModelRef.current = { sessionId: conversation.id, selection: modelSelection };
           }
           activeSessionId.current = conversation.id;
           skipHistoryForSession.current = conversationKey(selectedHostId, conversation.cwd, conversation.id);
+          draftKey = skipHistoryForSession.current;
+          if (runtime.cloud) {
+            const key = draftKey;
+            setDrafts((previous) => previous[contextKey]?.text
+              ? { ...previous, [key]: previous[contextKey], [contextKey]: { text: "" } }
+              : previous);
+          }
           onConversationCreated(conversation);
         }
       }
-      await onStartTurn(conversation, prompt, selectedConversation ? undefined : modelSelection);
+      await onStartTurn(conversation, prompt, selectedConversation ? undefined : modelSelection, requestId);
+      if (requestId && submitting.current.get(contextKey) === requestId && activeSessionId.current === conversation.id) {
+        // A replayed acknowledgement may have no new event on this socket.
+        skipHistoryForSession.current = undefined;
+        setHistoryRefresh((value) => value + 1);
+      }
     } catch (reason) {
-      toast.error("发送消息失败", { description: reason instanceof Error ? reason.message : undefined });
+      if (requestId && submitting.current.get(contextKey) !== requestId) return;
+      toast.error("发送消息失败", { description: userFacingError(reason, "请稍后重试。") });
+      if (runtime.cloud) {
+        // Another device can win the race. Keep its run and return only our unsent prompt to this draft.
+        updateRuns((current) => current.filter((run) => run !== pending));
+        setDrafts((current) => {
+          const previous = current[draftKey]?.text ?? "";
+          return { ...current, [draftKey]: {
+            text: [message.text, previous].filter(Boolean).join("\n"),
+            restored: requestId && conversation ? { requestId, previous } : undefined,
+          } };
+        });
+        if (conversation && activeSessionId.current === conversation.id) {
+          skipHistoryForSession.current = undefined;
+          setHistoryRefresh((value) => value + 1);
+        }
+        setModelRefresh((value) => value + 1);
+        return;
+      }
       updateRuns((current) => current.map((run) => run === pending ? { ...run, id: `failed-${pending.startedAt}`, status: "failed" } : run));
+    } finally {
+      if (submitting.current.get(contextKey) === requestId) submitting.current.delete(contextKey);
     }
   }
 
   async function stop(): Promise<void> {
     if (!runtime.conversations) return;
     const runId = lastRun?.status === "running" ? lastRun.id : undefined;
-    if (!runId) return;
+    if (!runId || stopping === runId) return;
+    setStopping(runId);
     try {
       await runtime.conversations.abort(runId);
     } catch (reason) {
-      toast.error("停止任务失败", { description: reason instanceof Error ? reason.message : undefined });
+      toast.error("停止任务失败", { description: userFacingError(reason, "请稍后重试。") });
+    } finally {
+      setStopping((id) => id === runId ? undefined : id);
     }
   }
 
   async function updateModelSelection(next: AgentModelSelection): Promise<void> {
+    if (modelLocked) return;
     const previous = modelSelection;
     modelSelectionRef.current = next;
     modelSelectionContextRef.current = modelSelectionContextKey;
@@ -325,16 +451,20 @@ export function AgentWorkspacePanel({
     }
     setModelSelection(next);
     if (!selectedConversation || !workingDirectory || !runtime.conversations) return;
+    if (runtime.cloud) setSavingModel(contextKey);
     try {
       await runtime.conversations.setModelSettings(selectedConversation.id, workingDirectory, next, selectedHostId);
-    } catch {
-      if (previous) {
+    } catch (reason) {
+      if (previous && activeSessionId.current === selectedSessionId) {
         modelSelectionRef.current = previous;
         modelSelectionContextRef.current = modelSelectionContextKey;
         if (!selectedConversation) pendingNewSessionModelRef.current = { contextKey: modelContextKey, selection: previous };
         setModelSelection(previous);
       }
-      toast.error("模型设置未保存", { description: "请检查模型的登录状态后重试。" });
+      if (runtime.cloud) setModelRefresh((value) => value + 1);
+      toast.error("模型设置未保存", { description: userFacingError(reason, "请检查模型的登录状态后重试。") });
+    } finally {
+      if (runtime.cloud) setSavingModel((key) => key === contextKey ? undefined : key);
     }
   }
 
@@ -350,8 +480,8 @@ export function AgentWorkspacePanel({
     group.models.push(model);
     return groups;
   }, []);
-  const thinkingLevels = currentModel?.supportedThinkingLevels ?? ["off"];
-  const currentModelLabel = currentModel?.name || currentModel?.modelId || "选择模型";
+  const thinkingLevels: AgentThinkingLevel[] = currentModel?.supportedThinkingLevels ?? ["off"];
+  const currentModelLabel = currentModel?.name || currentModel?.modelId || "请重新选择模型";
   const composer = (
     <div className="w-full shrink-0 px-4 pb-2">
       <div className="relative mx-auto w-full max-w-4xl">
@@ -366,17 +496,40 @@ export function AgentWorkspacePanel({
         ) : null}
         <PromptInput className="relative w-full" maxFiles={0} onSubmit={(message: PromptInputMessage) => submit(message)}>
           <PromptInputTextarea
+            {...(runtime.cloud ? {
+              value: drafts[contextKey]?.text ?? "",
+              onKeyDown: (event) => {
+                if ((status !== "ready" || sendBlocked) && event.key === "Enter" && !event.shiftKey
+                  && !event.nativeEvent.isComposing) event.preventDefault();
+              },
+              onChange: (event) => {
+                const value = event.currentTarget.value;
+                setDrafts((previous) => ({ ...previous, [contextKey]: { text: value } }));
+              },
+            } : {})}
             className="chat-text leading-[30px]"
             placeholder={historyLoading && !runs.length ? "正在加载对话..." : "今天帮你做些什么？"}
           />
           <PromptInputFooter>
             <div className="ml-auto flex min-w-0 items-center gap-2">
-              {conversationStarted && runs.length > 0 && contextUsage?.percent != null
+              {conversationStarted && runs.length > 0 && contextUsage?.percent != null && (!runtime.cloud || currentModel)
                 ? <ContextUsageIndicator usage={contextUsage} />
                 : null}
+              {runtime.cloud && !cloudOnline ? (
+                <span role="status" className="text-xs text-muted-foreground">{snapshotRevision ? "云端重连中…" : "正在连接云端…"}</span>
+              ) : historyFailed ? (
+                <Button type="button" size="xs" variant="ghost" className="transition-none"
+                  onClick={() => setHistoryRefresh((value) => value + 1)}>重新加载对话</Button>
+              ) : runtime.cloud && modelStatus === "failed" ? (
+                <Button type="button" size="xs" variant="outline" className="transition-none"
+                  onClick={() => setModelRefresh((value) => value + 1)}>重新加载模型</Button>
+              ) : runtime.cloud && modelStatus === "ready" && modelOptions.length === 0 ? (
+                <Button type="button" size="xs" variant="outline" className="transition-none" onClick={onOpenModelSettings}>配置云端模型</Button>
+              ) : null}
               {modelSelection && modelOptions.length > 0 ? (
-                <Popover open={modelPickerOpen} onOpenChange={setModelPickerOpen}>
+                <Popover open={modelPickerOpen && !cloudBusy} onOpenChange={setModelPickerOpen}>
                   <PopoverTrigger
+                    disabled={modelLocked}
                     render={
                       <Button type="button" variant="ghost" size="xs" className="h-8 max-w-56 gap-1.5 self-center px-2 text-sm text-foreground" />
                     }
@@ -398,6 +551,7 @@ export function AgentWorkspacePanel({
                                 return (
                                   <CommandItem
                                     key={`${model.providerId}/${model.modelId}`}
+                                    disabled={modelLocked}
                                     value={`${group.providerName} ${group.providerId} ${model.name} ${model.modelId}`}
                                     onSelect={() => {
                                       if (!selected) void updateModelSelection({
@@ -422,26 +576,24 @@ export function AgentWorkspacePanel({
                       </ScrollArea>
                     </Command>
                     {thinkingLevels.length > 1 ? (
-                      <div className="border-t border-border/70 px-2.5 pt-2.5 pb-1">
-                        <div className="mb-2 flex items-center justify-between text-xs">
-                          <span className="text-muted-foreground">思考强度</span>
-                          <span className="font-medium text-foreground">{thinkingLevelLabel(modelSelection.thinkingLevel)}</span>
-                        </div>
-                        <ThinkingLevelSlider
-                          levels={thinkingLevels}
-                          value={modelSelection.thinkingLevel}
-                          onChange={(level) => {
-                            if (selectedConversation) void updateModelSelection({ ...modelSelection, thinkingLevel: level });
-                            else setDraftLevelOverride(level);
-                          }}
-                        />
-                      </div>
+                      <ThinkingLevelSlider
+                        key={`${contextKey}:${modelSelection.providerId}:${modelSelection.modelId}`}
+                        levels={thinkingLevels}
+                        value={modelSelection.thinkingLevel}
+                        disabled={modelLocked}
+                        commitOnRelease={Boolean(runtime.cloud && selectedConversation)}
+                        onChange={(level) => {
+                          if (selectedConversation) void updateModelSelection({ ...modelSelection, thinkingLevel: level });
+                          else setDraftLevelOverride(level);
+                        }}
+                      />
                     ) : null}
                   </PopoverContent>
                 </Popover>
               ) : null}
               <div className="flex min-w-0 items-center gap-1">
-              <PromptInputSubmit aria-label={status === "streaming" ? "停止任务" : "发送消息"} status={status} onStop={() => void stop()} disabled={status === "submitted" || (historyLoading && status === "ready")} />
+              <PromptInputSubmit aria-label={status === "streaming" ? "停止任务" : "发送消息"} status={status} onStop={() => void stop()}
+                disabled={status === "submitted" || (status === "ready" ? sendBlocked : !cloudOnline || stopping === lastRun?.id)} />
               </div>
             </div>
           </PromptInputFooter>
@@ -501,45 +653,71 @@ export function AgentWorkspacePanel({
 function ThinkingLevelSlider({
   levels,
   value,
+  disabled,
+  commitOnRelease,
   onChange,
 }: {
-  levels: string[];
-  value: string;
-  onChange: (level: AgentModelSelection["thinkingLevel"]) => void;
+  levels: AgentThinkingLevel[];
+  value: AgentThinkingLevel;
+  disabled: boolean;
+  commitOnRelease: boolean;
+  onChange: (level: AgentThinkingLevel) => void;
 }) {
-  const selectedIndex = Math.max(0, levels.indexOf(value));
+  const [preview, setPreview] = useState<AgentThinkingLevel>();
+  const display = preview ?? value;
+  const selectedIndex = Math.max(0, levels.indexOf(display));
   const position = selectedIndex / (levels.length - 1);
   const sliderStyle = {
     "--thinking-fill-width": selectedIndex === 0 ? "0px" : `calc((100% - 18px) * ${position} + 9px)`,
   } as CSSProperties;
 
   return (
-    <div className="model-thinking-slider" style={sliderStyle}>
-      <div aria-hidden="true" className="model-thinking-slider-track" />
-      <div aria-hidden="true" className="model-thinking-slider-fill" />
-      {levels.map((level, index) => (
-        <span
-          key={level}
-          aria-hidden="true"
-          className="model-thinking-slider-tick"
-          data-passed={index <= selectedIndex}
-          style={{ left: `calc((100% - 18px) * ${index / (levels.length - 1)} + 9px)` }}
+    <div className="border-t border-border/70 px-2.5 pt-2.5 pb-1">
+      <div className="mb-2 flex items-center justify-between text-xs">
+        <span className="text-muted-foreground">思考强度</span>
+        <span className="font-medium text-foreground">{thinkingLevelLabel(display)}</span>
+      </div>
+      <div className="model-thinking-slider" style={sliderStyle}>
+        <div aria-hidden="true" className="model-thinking-slider-track" />
+        <div aria-hidden="true" className="model-thinking-slider-fill" />
+        {levels.map((level, index) => (
+          <span
+            key={level}
+            aria-hidden="true"
+            className="model-thinking-slider-tick"
+            data-passed={index <= selectedIndex}
+            style={{ left: `calc((100% - 18px) * ${index / (levels.length - 1)} + 9px)` }}
+          />
+        ))}
+        <input
+          type="range"
+          min={0}
+          max={levels.length - 1}
+          step={1}
+          value={selectedIndex}
+          aria-label="思考强度"
+          aria-valuetext={thinkingLevelLabel(display)}
+          disabled={disabled}
+          className="model-thinking-slider-input"
+          onPointerDown={(event) => {
+            if (!commitOnRelease) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            setPreview(value);
+          }}
+          onPointerUp={(event) => {
+            if (preview === undefined) return;
+            const next = levels[Number(event.currentTarget.value)];
+            setPreview(undefined);
+            if (next && next !== value && !disabled) onChange(next);
+          }}
+          onLostPointerCapture={() => setPreview(undefined)}
+          onChange={(event) => {
+            const level = levels[Number(event.currentTarget.value)];
+            if (preview !== undefined) setPreview(level);
+            else if (level) onChange(level);
+          }}
         />
-      ))}
-      <input
-        type="range"
-        min={0}
-        max={levels.length - 1}
-        step={1}
-        value={selectedIndex}
-        aria-label="思考强度"
-        aria-valuetext={thinkingLevelLabel(value)}
-        className="model-thinking-slider-input"
-        onChange={(event) => {
-          const level = levels[Number(event.currentTarget.value)];
-          if (level) onChange(level as AgentModelSelection["thinkingLevel"]);
-        }}
-      />
+      </div>
     </div>
   );
 }

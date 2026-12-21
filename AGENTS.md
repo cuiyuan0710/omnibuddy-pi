@@ -1,3 +1,5 @@
+- At present, the project is not in the development stage, and there is no need to be compatible with historical data when encountering historical issues. You can directly modify it. If there are destructive modifications, please inform me
+
 # Workspace instructions
 
 - Do not stage or commit changes unless asked.

@@ -1,0 +1,32 @@
+apisix:
+  node_listen: 9080
+  enable_ipv6: false
+  dns_resolver:
+    - 127.0.0.11
+
+deployment:
+  role: traditional
+  role_traditional:
+    config_provider: etcd
+  etcd:
+    host:
+      - http://etcd:2379
+    prefix: /apisix
+  admin:
+    enable_admin_ui: false
+    admin_listen:
+      ip: 0.0.0.0
+      port: 9180
+    allow_admin:
+      - 172.16.0.0/12
+      - 10.0.0.0/8
+      - 192.168.0.0/16
+    admin_key:
+      - name: environment-manager
+        key: "${{APISIX_ADMIN_KEY}}"
+        role: admin
+
+discovery:
+  consul:
+    servers:
+      - http://consul:8500

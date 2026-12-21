@@ -3,6 +3,7 @@ import type { AgentResourceSettingsCapability, AppInfo, AppUpdater, Conversation
 declare global {
   interface Window {
     omniBuddy: {
+      environments: import("@omnibuddy/contracts").EnvironmentAccess;
       appName: string;
       platform: HostPlatform;
       getAppInfo(): Promise<AppInfo>;

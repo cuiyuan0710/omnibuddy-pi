@@ -1,6 +1,6 @@
 import { BrowserWindow, dialog, ipcMain } from "electron";
 import type { IpcMainInvokeEvent } from "electron";
-import { ProjectDirectories } from "./project-directories";
+import type { ProjectDirectories } from "./project-directories";
 import {
   PROJECT_ADD_REMOTE_CHANNEL, PROJECT_CHOOSE_CHANNEL, PROJECT_LIST_CHANNEL,
   PROJECT_REMOVE_CHANNEL, PROJECT_RENAME_CHANNEL,
@@ -20,8 +20,7 @@ function requiredString(value: unknown): string {
 }
 
 /** Whitelisted project-directory IPC owned by the Desktop host. */
-export function registerProjectHandlers(projectFilePath: string): void {
-  const projects = new ProjectDirectories(projectFilePath);
+export function registerProjectHandlers(projects: ProjectDirectories): void {
   ipcMain.handle(PROJECT_LIST_CHANNEL, (event) => { owningWindow(event); return projects.list(); });
   ipcMain.handle(PROJECT_CHOOSE_CHANNEL, async (event) => {
     const window = owningWindow(event);

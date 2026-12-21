@@ -1,0 +1,13 @@
+table inet omnibuddy {
+  chain outbound {
+    type filter hook output priority filter; policy accept;
+    oifname "lo" accept
+    ct direction reply ct state established accept
+    # Only replies to the gateway, health probes and manager are allowed.
+    # Keep Docker's loopback resolver and public IPv4 model endpoints working.
+    meta nfproto ipv6 reject
+    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
+               169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16,
+               198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } reject
+  }
+}

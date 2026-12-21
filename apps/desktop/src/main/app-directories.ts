@@ -8,7 +8,6 @@ export interface AppDirectories {
   piAgentDir: string;
   piSessionsDir: string;
   resourceAgentDir: string;
-  projectFilePath: string;
 }
 
 /** Resolve app data paths and the corresponding global resource directory. */
@@ -24,7 +23,6 @@ export function resolveAppDirectories(userHome: string, isPackaged: boolean): Ap
     piAgentDir,
     piSessionsDir: join(piAgentDir, "sessions"),
     resourceAgentDir: piAgentDir,
-    projectFilePath: join(home, "projects.json"),
   };
 }
 

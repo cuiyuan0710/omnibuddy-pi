@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { createAgentSession, SessionManager, type AgentSession } from "@earendil-works/pi-coding-agent";
+import { isAgentThinkingLevel } from "@omnibuddy/contracts";
 import type {
   AgentEventEnvelope,
   AgentRunHandle,
@@ -12,10 +13,12 @@ import type {
   ContextUsageInfo,
 } from "@omnibuddy/contracts";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
-import { getPiSessionDirectory, listPiSessions, normalizeSessionCwd, removePiSession, type PiAgentHostOptions } from "./index.js";
+import {
+  findPiSessionFile, getPiSessionDirectory, listPiSessions, normalizeSessionCwd, removePiSession, type PiAgentHostOptions,
+} from "./index.js";
 import { createAgentModelRuntime } from "../model-settings.mjs";
 import { createOmniResourceLoader } from "../resources.mjs";
-import { runPiPrompt } from "./transcript.js";
+import { readPiRuns, RUN_START, runPiPrompt } from "./transcript.js";
 
 export type PiAgentOptionsResolver = (sessionId: string, cwd: string) => PiAgentHostOptions | Promise<PiAgentHostOptions>;
 
@@ -29,6 +32,34 @@ interface PendingPiSession {
   promise: Promise<AgentSession>;
 }
 
+function storedSession(options: PiAgentHostOptions, id: string) {
+  const file = findPiSessionFile(options, id);
+  if (!file) throw new Error("会话不存在或与工作目录不匹配。");
+  return {
+    open(cached?: AgentSession) {
+      if (cached?.sessionFile === file) return cached.sessionManager;
+      const manager = SessionManager.open(file, getPiSessionDirectory(options), options.cwd);
+      if (manager.getSessionId() !== id || manager.getHeader()?.cwd !== options.cwd) {
+        throw new Error("会话不存在或与工作目录不匹配。");
+      }
+      return manager;
+    },
+  };
+}
+
+function hasMessages(manager: SessionManager) {
+  return manager.getBranch().some((entry) => entry.type === "message");
+}
+
+/** A provider can disappear or route requests to another model. Prefer the explicit Pi choice. */
+function recordedSelection(manager: SessionManager): AgentModelSelection | undefined {
+  const branch = manager.getBranch().reverse();
+  const model = branch.find((entry) => entry.type === "model_change") ?? manager.buildSessionContext().model;
+  const level = branch.find((entry) => entry.type === "thinking_level_change")?.thinkingLevel ?? "off";
+  if (!model || !isAgentThinkingLevel(level)) return;
+  return { providerId: model.provider, modelId: model.modelId, thinkingLevel: level };
+}
+
 /** Runs Pi SDK turns in the Node host while keeping sessions on disk between turns. */
 export class PiAgentRunner implements AgentRunner {
   private readonly sessions = new Map<string, CachedPiSession>();
@@ -40,6 +71,18 @@ export class PiAgentRunner implements AgentRunner {
   private readonly deletingSessions = new Set<string>();
 
   constructor(private readonly resolveOptions: PiAgentOptionsResolver) {}
+
+  /** Check ownership by header. Read the active branch without starting a new model or loading extensions. */
+  async inspectSession(sessionId: string, cwd: string) {
+    const stored = storedSession(await this.resolveOptions(sessionId, cwd), sessionId);
+    const read = () => stored.open(this.sessions.get(sessionId)?.session);
+    return {
+      history: () => readPiRuns(read().getBranch()),
+      recordRunStart: (runId: string, requestId: string) => read().appendCustomEntry(RUN_START, { runId, requestId }),
+      selection: () => recordedSelection(read()),
+      hasMessages: () => hasMessages(read()),
+    };
+  }
 
   async listModels(cwd: string): Promise<AgentModelOption[]> {
     const options = await this.resolveOptions("", cwd);
@@ -68,6 +111,11 @@ export class PiAgentRunner implements AgentRunner {
     if (!model) throw new Error("所选模型不可用，请检查模型配置和登录状态。");
     await session.setModel(model);
     session.setThinkingLevel(settings.thinkingLevel);
+    // After a provider disappears Pi can already be running at the new level.
+    // In that case setThinkingLevel is a no-op even if the branch still records the old one.
+    if (options.persistEmptySessions && recordedSelection(session.sessionManager)?.thinkingLevel !== session.thinkingLevel) {
+      session.sessionManager.appendThinkingLevelChange(session.thinkingLevel);
+    }
   }
 
   async getContextUsage(sessionId: string, cwd: string): Promise<ContextUsageInfo | null> {
@@ -233,10 +281,22 @@ export class PiAgentRunner implements AgentRunner {
     ]);
 
     const sessionDir = getPiSessionDirectory(options);
-    const existing = (await listPiSessions(options)).find((session) => session.id === sessionId);
-    const sessionManager = existing
-      ? SessionManager.open(existing.path, sessionDir, options.cwd)
-      : SessionManager.create(options.cwd, sessionDir, { id: sessionId });
+    let sessionManager: SessionManager;
+    let includeDisabled: boolean;
+    let initial: AgentModelSelection | undefined;
+    if (options.persistEmptySessions) {
+      sessionManager = storedSession(options, sessionId).open();
+      // Pi resumes settings automatically only after the first message.
+      const started = hasMessages(sessionManager);
+      if (!started) initial = recordedSelection(sessionManager);
+      includeDisabled = started || Boolean(initial);
+    } else {
+      const existing = (await listPiSessions(options)).find((session) => session.id === sessionId);
+      sessionManager = existing
+        ? SessionManager.open(existing.path, sessionDir, options.cwd)
+        : SessionManager.create(options.cwd, sessionDir, { id: sessionId });
+      includeDisabled = Boolean(existing);
+    }
     process.env.PI_CODING_AGENT_DIR = options.resourcesDir ?? options.agentDir;
     const resources = await createOmniResourceLoader({
       cwd: options.cwd,
@@ -244,12 +304,15 @@ export class PiAgentRunner implements AgentRunner {
       resourcesDir: options.resourcesDir ?? options.agentDir,
       builtinSkillsDir: options.builtinSkillsDir,
     });
+    const modelRuntime = await createAgentModelRuntime(options.agentDir, { includeDisabled });
+    const model = initial && modelRuntime.getModel(initial.providerId, initial.modelId);
     const { session } = await createAgentSession({
       cwd: options.cwd,
       agentDir: options.agentDir,
       sessionManager,
       ...resources,
-      modelRuntime: await createAgentModelRuntime(options.agentDir, { includeDisabled: Boolean(existing) }),
+      modelRuntime,
+      ...(model && initial ? { model, thinkingLevel: initial.thinkingLevel } : {}),
     });
     if (session.sessionId !== sessionId) {
       session.dispose();

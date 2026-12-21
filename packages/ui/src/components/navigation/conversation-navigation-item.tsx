@@ -36,19 +36,20 @@ interface ConversationNavigationItemProps {
   groupId: string;
   isPinned: boolean;
   isActive: boolean;
+  isRunning: boolean;
   className?: string;
   onSelect: () => void;
   onDeleted: () => void;
 }
 
-function ConversationPreviewHeading({ conversation }: { conversation: ConversationSummary }) {
-  const Device = conversation.hostId ? Server : Laptop;
+function ConversationPreviewHeading({ conversation, cloud }: { conversation: ConversationSummary; cloud: boolean }) {
+  const Device = cloud || conversation.hostId ? Server : Laptop;
   const { modifiedAt } = conversation;
   return (
     <>
       <span className="truncate font-semibold">{conversation.title}</span>
       <Device
-        aria-label={conversation.hostId ? "远程主机" : "本机"}
+        aria-label={cloud ? "官方云端环境" : conversation.hostId ? "远程主机" : "本机"}
         className="size-3.5 shrink-0 text-muted-foreground"
         strokeWidth={1.5}
       />
@@ -71,6 +72,7 @@ export function ConversationNavigationItem({
   groupId,
   isPinned,
   isActive,
+  isRunning,
   className,
   onSelect,
   onDeleted,
@@ -124,10 +126,11 @@ export function ConversationNavigationItem({
                 }
               >
                 <span className="min-w-0 flex-1 truncate">{conversation.title}</span>
+                {isRunning && <span className="shrink-0 text-[11px] text-muted-foreground">运行中</span>}
                 {isPinned ? <Pin aria-label="已置顶" className="absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" /> : null}
               </ContextMenuTrigger>
             }
-            heading={<ConversationPreviewHeading conversation={conversation} />}
+            heading={<ConversationPreviewHeading conversation={conversation} cloud={Boolean(runtime.cloud)} />}
           >
             <div className="flex min-w-0 items-center gap-1.5 text-popover-foreground/80">
               <Folder aria-hidden className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.5} />

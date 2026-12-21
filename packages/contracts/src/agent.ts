@@ -197,6 +197,8 @@ export type ModelSettingsTarget =
 
 export interface ModelProviderSettings {
   id: string;
+  /** Opaque version of this provider's saved settings, including credential changes. */
+  revision?: string;
   name: string;
   custom: boolean;
   configured: boolean;
@@ -248,20 +250,23 @@ export interface ModelRequestTestResult {
   elapsedMs: number;
 }
 
+/** Cloud writes return the exact saved version so other open fields can stay editable. */
+export type ModelSettingsSaveResult = { revision: string } | void;
+
 /** Model configuration operations implemented by the host that owns the Pi runtime. */
 export interface ModelSettingsControls {
   listProviders(): Promise<ModelProviderSettings[]>;
   listApis(): Promise<ModelApiOption[]>;
   listUpstreamModels(input: ModelUpstreamModelsInput): Promise<ModelUpstreamModelsResult>;
-  setBuiltinModelLimits(providerId: string, modelId: string, limits: BuiltinModelLimitsPatch): Promise<void>;
-  setModelEnabled(providerId: string, modelId: string, enabled: boolean): Promise<void>;
+  setBuiltinModelLimits(providerId: string, modelId: string, limits: BuiltinModelLimitsPatch, revision?: string): Promise<ModelSettingsSaveResult>;
+  setModelEnabled(providerId: string, modelId: string, enabled: boolean, revision?: string): Promise<ModelSettingsSaveResult>;
   testNetwork(providerId: string): Promise<ModelNetworkTestResult>;
   testModel(providerId: string, modelId: string): Promise<ModelRequestTestResult>;
-  removeCredential(providerId: string): Promise<void>;
-  saveProviderSettings(providerId: string, baseUrl: string, apiKey?: string): Promise<void>;
-  addCustomProvider(input: ModelProviderInput): Promise<void>;
-  updateCustomProvider(input: ModelProviderInput): Promise<void>;
-  removeCustomProvider(providerId: string): Promise<void>;
+  removeCredential(providerId: string, revision?: string): Promise<ModelSettingsSaveResult>;
+  saveProviderSettings(providerId: string, baseUrl: string, apiKey?: string, revision?: string): Promise<ModelSettingsSaveResult>;
+  addCustomProvider(input: ModelProviderInput): Promise<ModelSettingsSaveResult>;
+  updateCustomProvider(input: ModelProviderInput, revision?: string): Promise<ModelSettingsSaveResult>;
+  removeCustomProvider(providerId: string, revision?: string): Promise<ModelSettingsSaveResult>;
 }
 
 /** Selects the host for each model-settings operation. */

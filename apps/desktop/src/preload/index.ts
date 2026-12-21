@@ -1,8 +1,11 @@
 import { contextBridge, ipcRenderer } from "electron";
+import { normalizeRecentEnvironmentIds, type CloudConnection, type CloudEvent, type EnvironmentAccess } from "@omnibuddy/contracts";
+import { connectCloudHost } from "@omnibuddy/remote";
 import type { AgentResourceSettingsCapability, AppInfo, AppUpdater, AppUpdateState, BuiltinModelLimitsPatch, ConversationControls, ConversationEvent, HostPlatform, ModelProviderInput, ModelSettingsCapability, ModelSettingsControls, ModelSettingsTarget, ModelUpstreamModelsInput, RemoteHostControls, RemoteRuntimeInstallProgressEvent, RemoteWorkspaceSummary, UiPreferencesControls, WindowControls, WindowState } from "@omnibuddy/contracts";
 import { appConfig } from "../../../../app.config.js";
 import {
   APP_INFO_CHANNEL,
+  CLOUD_EVENT_CHANNEL, CLOUD_INFO_CHANNEL, CLOUD_LISTEN_CHANNEL, CLOUD_REQUEST_CHANNEL, CLOUD_USAGE_CHANNEL,
   UI_PREFERENCES_LOAD_CHANNEL, UI_PREFERENCES_SAVE_CHANNEL,
   WINDOW_STATE_CHANNEL, WINDOW_STATE_CHANGED_CHANNEL, WINDOW_MINIMIZE_CHANNEL,
   WINDOW_DEVTOOLS_AVAILABLE_CHANNEL, WINDOW_TOGGLE_MAXIMIZE_CHANNEL,
@@ -81,7 +84,55 @@ const resourceSettings: AgentResourceSettingsCapability = {
     reloadResources: () => ipcRenderer.invoke(RESOURCE_SETTINGS_RELOAD_CHANNEL, target),
   }),
 };
+
+// Only the shortcuts survive an app restart. The active environment belongs to this window.
+const environmentKey = "omnibuddy.cloud-environment";
+const recentEnvironmentsKey = "omnibuddy.recent-cloud-environments";
+let sessionEnvironmentId: string | undefined;
+try { sessionEnvironmentId = sessionStorage.getItem(environmentKey) ?? undefined; } catch { /* Storage is optional. */ }
+
+function loadRecentEnvironmentIds(): string[] {
+  try {
+    return normalizeRecentEnvironmentIds(JSON.parse(localStorage.getItem(recentEnvironmentsKey) ?? "[]"));
+  } catch {
+    return [];
+  }
+}
+
+const environments: EnvironmentAccess = {
+  initialId: sessionEnvironmentId,
+  recentIds: loadRecentEnvironmentIds(),
+  saveRecentIds(ids) {
+    localStorage.setItem(recentEnvironmentsKey, JSON.stringify(normalizeRecentEnvironmentIds(ids)));
+  },
+  async connect(id) {
+    const connection: CloudConnection = {
+      info: () => ipcRenderer.invoke(CLOUD_INFO_CHANNEL, id),
+      getUsage: () => ipcRenderer.invoke(CLOUD_USAGE_CHANNEL, id),
+      request: (group, method, args) => ipcRenderer.invoke(CLOUD_REQUEST_CHANNEL, id, group, method, args),
+      subscribe(handler) {
+        const listener = (_event: Electron.IpcRendererEvent, source: string, message: CloudEvent) => {
+          if (source === id) handler(message);
+        };
+        ipcRenderer.on(CLOUD_EVENT_CHANNEL, listener);
+        ipcRenderer.send(CLOUD_LISTEN_CHANNEL, id, true);
+        return () => {
+          ipcRenderer.removeListener(CLOUD_EVENT_CHANNEL, listener);
+          ipcRenderer.send(CLOUD_LISTEN_CHANNEL, id, false);
+        };
+      },
+    };
+    const host = await connectCloudHost(id, connection);
+    try { sessionStorage.setItem(environmentKey, id); } catch { /* Storage is optional. */ }
+    return host;
+  },
+  forget() {
+    try { sessionStorage.removeItem(environmentKey); } catch { /* Storage is optional. */ }
+  },
+};
+
 contextBridge.exposeInMainWorld("omniBuddy", {
+  environments,
   appName: appConfig.displayName,
   /** 同步平台标识，供 UI 首帧决定窗口 chrome 布局，避免异步查询造成跳动。 */
   platform: process.platform as HostPlatform,

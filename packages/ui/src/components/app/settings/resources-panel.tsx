@@ -45,7 +45,7 @@ interface ResourceSettingsPanelProps {
 type McpEditor = { targetKey: string; serverName?: string };
 
 const RESOURCE_LABELS = {
-  tools: { name: "智能体", suffix: "" },
+  tools: { name: "智能体", suffix: "Agent" },
   plugins: { name: "图表与图示", suffix: "" },
   skills: { name: "技能", suffix: "Skills" },
   mcp: { name: "连接器", suffix: "MCP" },
@@ -915,7 +915,7 @@ export function ResourceSettingsPanel({ active, project, ...props }: ResourceSet
       setMcpEditor={setMcpEditor}
       enqueueForTarget={enqueueForTarget}
       activeControls={activeControls}
-      targetTitle={targetKey === "local" ? "本机" : selectedHost?.label ?? "远程主机"}
+      targetTitle={targetKey === "local" ? runtime.cloud ? "官方云端环境" : "本机" : selectedHost?.label ?? "远程主机"}
       targetAvailable={targetAvailable}
       skillKey={skillKey}
       skillProjectId={skillProjectId}
@@ -927,7 +927,7 @@ export function ResourceSettingsPanel({ active, project, ...props }: ResourceSet
 }
 
 const ResourceSettingsView = memo(function ResourceSettingsView({
-  resourceType, hosts, hostsLoading, targetKey, onTargetChange, activeControls, targetTitle, targetAvailable,
+  runtime, resourceType, hosts, hostsLoading, targetKey, onTargetChange, activeControls, targetTitle, targetAvailable,
   skillKey, skillProjectId, skillCache, toolCache, mcpCache, mcpEditor, setMcpEditor, enqueueForTarget, refresh,
 }: ResourceSettingsPanelProps & {
   activeControls?: AgentResourceSettingsControls;
@@ -975,9 +975,9 @@ const ResourceSettingsView = memo(function ResourceSettingsView({
   );
   const skillRoots = skills?.roots?.length ? skills.roots : skills?.root ? [skills.root] : [];
   const targets = useMemo(() => [
-    { key: "local", label: "本机", ready: true },
+    { key: "local", label: runtime.cloud ? "官方云端环境" : "本机", ready: true },
     ...hosts.map((host) => ({ key: `remote:${host.id}`, label: host.label, ready: isHostReady(host) })),
-  ], [hosts]);
+  ], [hosts, runtime.cloud]);
 
   async function refreshResources(action: "refresh" | "retry"): Promise<void> {
     if (!activeControls || refreshAction) return;

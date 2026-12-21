@@ -1,0 +1,7 @@
+# Applied only when the operator requests kernel project quotas.
+services:
+  environment-manager:
+    environment:
+      ENVIRONMENT_DISK_QUOTA: required
+    cap_add:
+      - SYS_ADMIN

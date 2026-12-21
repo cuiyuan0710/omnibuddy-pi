@@ -1,4 +1,4 @@
-import { Blocks, Bot, Box, ChartNoAxesCombined, Plug, Server, Settings, Settings2 } from "lucide-react";
+import { Blocks, Bot, Box, ChartNoAxesCombined, Cloud, Info, Plug, Server, Settings, Settings2 } from "lucide-react";
 import type { AgentToolSettings, RemoteHostSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -9,11 +9,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { AppearancePanel } from "@/components/app/settings/appearance-panel";
 import { GeneralPanel } from "@/components/app/settings/general-panel";
 import { ModelsPanel } from "@/components/app/settings/models-panel";
 import { ResourceLabel, ResourceSettingsPanel } from "@/components/app/settings/resources-panel";
 import { useSettingsCache, type SettingsCache } from "@/components/app/settings/use-settings-cache";
+import { AppInfoPanel } from "@/features/about/app-info-panel";
 import { RemoteHostSettingsPanel } from "@/features/agent/remote-host-dialog";
 
 const RESOURCE_PAGES = [
@@ -22,15 +24,18 @@ const RESOURCE_PAGES = [
   { type: "skills", icon: Blocks },
   { type: "mcp", icon: Plug },
 ] as const;
-type SettingsSection = "general" | "appearance" | "models" | (typeof RESOURCE_PAGES)[number]["type"] | "ssh-hosts";
+export type SettingsEntry = "general" | "models" | "about" | "ssh-hosts" | "cloud";
+type SettingsSection = SettingsEntry | "appearance" | (typeof RESOURCE_PAGES)[number]["type"];
 const EMPTY_HOSTS: RemoteHostSummary[] = [];
 
 interface SettingsDialogProps {
   runtime: UiRuntime;
+  aboutLabel: string;
+  environmentForm?: ReactNode;
   toolCache: SettingsCache<AgentToolSettings>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  initialSection: "general" | "ssh-hosts";
+  initialSection: SettingsEntry;
   onModelsChanged: () => void;
   skillProject?: WorkspaceProject;
 }
@@ -66,14 +71,28 @@ function SettingsPage({ active, children }: { active: boolean; children: ReactNo
 }
 
 function SettingsPages({
-  runtime, toolCache, open, initialSection, onModelsChanged, skillProject,
+  runtime, aboutLabel, environmentForm, toolCache, open, initialSection, onModelsChanged, skillProject,
 }: Omit<SettingsDialogProps, "onOpenChange">) {
   const [section, onSectionChange] = useState<SettingsSection>(initialSection);
+  const navRef = useRef<HTMLElement>(null);
   const [modelTargetKey, setModelTargetKey] = useState("local");
   const [resourceTargetKey, setResourceTargetKey] = useState(() => skillProject?.hostId ? `remote:${skillProject.hostId}` : "local");
   const { entries, load } = useSettingsCache<RemoteHostSummary[]>();
   const hosts = entries.hosts?.value ?? EMPTY_HOSTS;
   const hostsChanged = useRef(false);
+  const generalPages = [
+    { type: "general", label: "常规", icon: Settings, visible: true },
+    { type: "appearance", label: "外观", icon: Settings2, visible: true },
+    { type: "models", label: "模型设置", icon: Box, visible: Boolean(runtime.modelSettings) },
+  ] as const;
+  const remotePages = [
+    { type: "ssh-hosts", label: "SSH 主机", icon: Server, visible: Boolean(runtime.remoteHosts) },
+    { type: "cloud", label: "官方云端环境", icon: Cloud, visible: Boolean(environmentForm) },
+  ] as const;
+
+  useEffect(() => {
+    if (open) navRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
+  }, [open, section]);
 
   useEffect(() => {
     const controls = runtime.remoteHosts;
@@ -82,7 +101,7 @@ function SettingsPages({
       hostsChanged.current = true;
       return;
     }
-    if (section === "general" || section === "appearance") return;
+    if (section !== "models" && !RESOURCE_PAGES.some((page) => page.type === section)) return;
     void load("hosts", () => controls.list(), hostsChanged.current).catch((reason: unknown) => {
       toast.error("远程主机列表加载失败", { description: String(reason) });
     });
@@ -95,57 +114,19 @@ function SettingsPages({
 
   return (
     <div className="flex min-h-0 flex-1">
-      <nav
-        aria-label="设置分类"
-        className="settings-nav-divider w-44 shrink-0 overflow-y-auto p-2"
+      <ScrollArea
+        className="settings-nav-divider h-full min-h-0 w-44 shrink-0"
+        viewportClassName="scroll-py-2"
       >
-        <div role="group" aria-labelledby="settings-general-group">
-          <h2
-            id="settings-general-group"
-            className="px-3 pb-1.5 pt-2 text-xs font-medium text-muted-foreground"
-          >
-            通用
-          </h2>
-          <button
-            type="button"
-            aria-current={section === "general" ? "page" : undefined}
-            className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${section === "general" ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"}`}
-            onClick={() => onSectionChange("general")}
-          >
-            <Settings aria-hidden="true" className="size-4 shrink-0" />
-            <span>常规</span>
-          </button>
-          <button
-            type="button"
-            aria-current={section === "appearance" ? "page" : undefined}
-            className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${section === "appearance" ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"}`}
-            onClick={() => onSectionChange("appearance")}
-          >
-            <Settings2 aria-hidden="true" className="size-4 shrink-0" />
-            <span>外观</span>
-          </button>
-          {runtime.modelSettings ? (
-            <button
-              type="button"
-              aria-current={section === "models" ? "page" : undefined}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${section === "models" ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"}`}
-              onClick={() => onSectionChange("models")}
-            >
-              <Box aria-hidden="true" className="size-4 shrink-0" />
-              <span>模型设置</span>
-            </button>
-          ) : null}
-        </div>
-
-        {runtime.resourceSettings ? (
-          <div role="group" aria-labelledby="settings-agent-group" className="mt-3">
+        <nav ref={navRef} aria-label="设置分类" className="p-2">
+          <div role="group" aria-labelledby="settings-general-group">
             <h2
-              id="settings-agent-group"
+              id="settings-general-group"
               className="px-3 pb-1.5 pt-2 text-xs font-medium text-muted-foreground"
             >
-              AI 能力
+              通用
             </h2>
-            {RESOURCE_PAGES.map(({ type, icon: Icon }) => (
+            {generalPages.map(({ type, label, icon: Icon, visible }) => visible && (
               <button
                 key={type}
                 type="button"
@@ -154,35 +135,80 @@ function SettingsPages({
                 onClick={() => onSectionChange(type)}
               >
                 <Icon aria-hidden="true" className="size-4 shrink-0" />
-                <ResourceLabel type={type} />
+                <span className="truncate" title={label}>{label}</span>
               </button>
             ))}
           </div>
-        ) : null}
 
-        {runtime.remoteHosts ? (
-          <div role="group" aria-labelledby="settings-remote-group" className="mt-3">
+          {runtime.resourceSettings ? (
+            <div role="group" aria-labelledby="settings-agent-group" className="mt-3">
+              <h2
+                id="settings-agent-group"
+                className="px-3 pb-1.5 pt-2 text-xs font-medium text-muted-foreground"
+              >
+                AI 能力
+              </h2>
+              {RESOURCE_PAGES.map(({ type, icon: Icon }) => (
+                <button
+                  key={type}
+                  type="button"
+                  aria-current={section === type ? "page" : undefined}
+                  className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${section === type ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"}`}
+                  onClick={() => onSectionChange(type)}
+                >
+                  <Icon aria-hidden="true" className="size-4 shrink-0" />
+                  <ResourceLabel type={type} />
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          {remotePages.some((page) => page.visible) ? (
+            <div role="group" aria-labelledby="settings-remote-group" className="mt-3">
+              <h2
+                id="settings-remote-group"
+                className="px-3 pb-1.5 pt-2 text-xs font-medium text-muted-foreground"
+              >
+                远程主机
+              </h2>
+              {remotePages.map(({ type, label, icon: Icon, visible }) => visible && (
+                <button
+                  key={type}
+                  type="button"
+                  aria-current={section === type ? "page" : undefined}
+                  className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${section === type ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"}`}
+                  onClick={() => onSectionChange(type)}
+                >
+                  <Icon aria-hidden="true" className="size-4 shrink-0" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          <div role="group" aria-labelledby="settings-other-group" className="mt-3">
             <h2
-              id="settings-remote-group"
+              id="settings-other-group"
               className="px-3 pb-1.5 pt-2 text-xs font-medium text-muted-foreground"
             >
-              远程主机
+              其他
             </h2>
             <button
               type="button"
-              aria-current={section === "ssh-hosts" ? "page" : undefined}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${section === "ssh-hosts" ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"}`}
-              onClick={() => onSectionChange("ssh-hosts")}
+              aria-current={section === "about" ? "page" : undefined}
+              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${section === "about" ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"}`}
+              onClick={() => onSectionChange("about")}
             >
-              <Server aria-hidden="true" className="size-4 shrink-0" />
-              <span>SSH 主机</span>
+              <Info aria-hidden="true" className="size-4 shrink-0" />
+              <span className="truncate" title={aboutLabel}>{aboutLabel}</span>
             </button>
           </div>
-        ) : null}
-      </nav>
+        </nav>
+      </ScrollArea>
 
       {section === "general" && <GeneralPanel />}
       {section === "appearance" && <AppearancePanel />}
+      {section === "about" && <AppInfoPanel runtime={runtime} />}
       {runtime.modelSettings && (
         <SettingsPage active={section === "models"}>
           <ModelsPanel
@@ -211,6 +237,19 @@ function SettingsPages({
         </SettingsPage>
       ))}
       {section === "ssh-hosts" && <RemoteHostSettingsPanel runtime={runtime} open={open} />}
+      {section === "cloud" && environmentForm && (
+        <section aria-label="官方云端环境" className="min-w-0 flex-1 space-y-6 overflow-y-auto px-4 py-2 sm:px-6">
+          <div>
+            <h3 className="text-sm font-medium">官方云端环境</h3>
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+              {runtime.cloud
+                ? "切换或断开连接后，已提交的任务会在原环境中继续运行。"
+                : "输入环境 ID 即可使用云端的项目、对话和模型。返回本机后可继续使用本机和 SSH 主机。"}
+            </p>
+          </div>
+          {environmentForm}
+        </section>
+      )}
     </div>
   );
 }

@@ -14,6 +14,7 @@ import type {
 
 export * from "./agent.js";
 export * from "./conversation.js";
+export * from "./cloud.js";
 
 export {
   resolveTrafficLightPosition,
@@ -135,12 +136,13 @@ export interface UiPreferencesControls {
   save(patch: UiPreferencesPatch): Promise<void>;
 }
 
-/** Desktop persists user-selected local and remote workspace bookmarks. */
+/** Project bookmarks belong to the selected host. */
 export interface WorkspaceProject { id: string; name: string; path: string; hostId?: string }
 export interface ProjectControls {
   list(): Promise<WorkspaceProject[]>;
-  choose(): Promise<WorkspaceProject | null>;
-  addRemoteWorkspace(hostId: string, workspace: RemoteWorkspaceSummary): Promise<WorkspaceProject>;
+  choose?(): Promise<WorkspaceProject | null>;
+  addRemoteWorkspace?(hostId: string, workspace: RemoteWorkspaceSummary): Promise<WorkspaceProject>;
+  openWorkspace?(name: string): Promise<WorkspaceProject>;
   rename(projectId: string, name: string): Promise<void>;
   remove(projectId: string): Promise<void>;
 }
@@ -155,7 +157,7 @@ export interface ConversationSummary {
   modifiedAt: number;
 }
 
-/** Local Pi session operations, grouped by the selected working directory. */
+/** Session operations, grouped by the selected working directory. */
 export interface ConversationControls {
   list(projectId?: string, hostId?: string, cwd?: string): Promise<ConversationSummary[]>;
   create(projectId?: string, hostId?: string, cwd?: string): Promise<ConversationSummary>;
@@ -167,6 +169,7 @@ export interface ConversationControls {
   getContextUsage(sessionId: string, cwd: string, hostId?: string): Promise<ContextUsageInfo | null>;
   startTurn(request: {
     sessionId: string;
+    requestId?: string;
     cwd: string;
     prompt: string;
     hostId?: string;
@@ -245,11 +248,11 @@ export interface UiRuntime {
   windowControls?: WindowControls;
   /** Missing platform means the host is a browser. */
   platform?: HostPlatform;
-  /** Local project-directory operations are available only in Desktop. */
+  environments?: import("./cloud.js").EnvironmentAccess;
+  /** Only available while using an official managed environment. */
+  cloud?: import("./cloud.js").CloudEnvironmentControls;
   projects?: ProjectControls;
-  /** Local Pi session operations are available only in Desktop. */
   conversations?: ConversationControls;
-  /** Local Pi model configuration is available only in Desktop. */
   modelSettings?: ModelSettingsCapability;
   /** Tool settings, Skills, and MCP configuration on local and remote Agent hosts. */
   resourceSettings?: AgentResourceSettingsCapability;

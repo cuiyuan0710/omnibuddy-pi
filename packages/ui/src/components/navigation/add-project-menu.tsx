@@ -31,6 +31,7 @@ import { userFacingError } from "@/lib/user-facing-error";
 interface AddProjectMenuProps {
   runtime: UiRuntime;
   onAddLocalProject: () => Promise<void>;
+  onOpenWorkspace: (name: string) => Promise<void>;
   onSelectRemoteWorkspace: (hostId: string, workspace: RemoteWorkspaceSummary) => Promise<void>;
   onOpenSshSettings: () => void;
 }
@@ -43,6 +44,7 @@ type WorkspaceMenuState =
 export function AddProjectMenu({
   runtime,
   onAddLocalProject,
+  onOpenWorkspace,
   onSelectRemoteWorkspace,
   onOpenSshSettings,
 }: AddProjectMenuProps) {
@@ -52,9 +54,9 @@ export function AddProjectMenu({
   const [hostsError, setHostsError] = useState("");
   const [workspaceStates, setWorkspaceStates] = useState<Record<string, WorkspaceMenuState>>({});
   const [createHost, setCreateHost] = useState<RemoteHostSummary>();
+  const [openCloud, setOpenCloud] = useState(false);
   const [workspaceName, setWorkspaceName] = useState("");
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
-  const [createError, setCreateError] = useState("");
 
   async function loadHosts(): Promise<void> {
     const controls = runtime.remoteHosts;
@@ -120,30 +122,33 @@ export function AddProjectMenu({
 
   function openCreateDialog(host: RemoteHostSummary): void {
     setWorkspaceName("");
-    setCreateError("");
     setCreateHost(host);
   }
 
   async function createWorkspace(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (!runtime.remoteHosts || !createHost || creatingWorkspace) return;
+    if (creatingWorkspace) return;
 
     const name = workspaceName.trim();
     if (!name) {
-      setCreateError("请输入目录名");
+      toast.error("请输入目录名");
       return;
     }
     if (name === "." || name === ".." || /[\\/\0-\x1f\x7f]/u.test(name) || new TextEncoder().encode(name).length > 255) {
-      setCreateError("请输入一个有效的目录名，不能包含路径分隔符，且不能超过 255 字节");
+      toast.error("请输入一个有效的目录名，不能包含路径分隔符，且不能超过 255 字节");
       return;
     }
 
     setCreatingWorkspace(true);
-    setCreateError("");
     try {
-      const workspace = await runtime.remoteHosts.createWorkspace(createHost.id, name);
-      await onSelectRemoteWorkspace(createHost.id, workspace);
-      setCreateHost(undefined);
+      if (openCloud) {
+        await onOpenWorkspace(name);
+        setOpenCloud(false);
+      } else if (runtime.remoteHosts && createHost) {
+        const workspace = await runtime.remoteHosts.createWorkspace(createHost.id, name);
+        await onSelectRemoteWorkspace(createHost.id, workspace);
+        setCreateHost(undefined);
+      }
     } catch (reason) {
       toast.error(errorMessage(reason, "无法创建远程目录"));
     } finally {
@@ -168,7 +173,16 @@ export function AddProjectMenu({
           <Plus aria-hidden="true" />
         </DropdownMenuTrigger>
         <DropdownMenuContent side="right" align="start" animated={false} className="w-52 p-1 border-0 ring-0">
-          {runtime.projects ? (
+          {runtime.projects?.openWorkspace ? (
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>官方云端环境</DropdownMenuLabel>
+              <DropdownMenuItem onClick={() => { setWorkspaceName(""); setOpenCloud(true); }} className="p-2">
+                <FolderPlus aria-hidden="true" />
+                <span>新建或打开工作区</span>
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+          ) : null}
+          {runtime.projects?.choose ? (
             <DropdownMenuGroup>
               <DropdownMenuLabel>本机</DropdownMenuLabel>
               <DropdownMenuItem onClick={() => void onAddLocalProject()} className="p-2">
@@ -309,9 +323,9 @@ export function AddProjectMenu({
       </DropdownMenu>
 
       <Dialog
-        open={Boolean(createHost)}
+        open={Boolean(createHost) || openCloud}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen && !creatingWorkspace) setCreateHost(undefined);
+          if (!nextOpen && !creatingWorkspace) { setCreateHost(undefined); setOpenCloud(false); }
         }}
       >
         <DialogContent
@@ -320,9 +334,9 @@ export function AddProjectMenu({
         >
           <form className="grid gap-4" onSubmit={(event) => void createWorkspace(event)}>
             <DialogHeader className="gap-1">
-              <DialogTitle className="text-sm font-semibold">新建远程目录</DialogTitle>
+              <DialogTitle className="text-sm font-semibold">{openCloud ? "添加云端工作区" : "新建远程目录"}</DialogTitle>
               <DialogDescription>
-                将在所选远程主机的工作目录下新建目录，并自动添加到项目列表。
+                {openCloud ? "输入 /workspace 下的目录名。已有目录会直接打开，新目录会自动创建。" : "将在所选远程主机的工作目录下新建目录，并自动添加到项目列表。"}
               </DialogDescription>
             </DialogHeader>
             <div className="grid gap-2">
@@ -337,22 +351,17 @@ export function AddProjectMenu({
                   required
                   maxLength={255}
                   value={workspaceName}
-                  aria-invalid={Boolean(createError)}
                   placeholder="my-project"
-                  onChange={(event) => {
-                    setWorkspaceName(event.target.value);
-                    setCreateError("");
-                  }}
+                  onChange={(event) => setWorkspaceName(event.target.value)}
                 />
               </InputGroup>
-              {createError ? <p role="alert" className="text-xs text-destructive">{createError}</p> : null}
             </div>
             <DialogFooter className="border-0 bg-transparent pt-0">
-              <Button type="button" variant="outline" disabled={creatingWorkspace} onClick={() => setCreateHost(undefined)}>
+              <Button type="button" variant="outline" disabled={creatingWorkspace} onClick={() => { setCreateHost(undefined); setOpenCloud(false); }}>
                 取消
               </Button>
               <Button type="submit" disabled={creatingWorkspace}>
-                {creatingWorkspace ? "创建中…" : "创建"}
+                {creatingWorkspace ? "添加中…" : openCloud ? "添加" : "创建"}
               </Button>
             </DialogFooter>
           </form>
