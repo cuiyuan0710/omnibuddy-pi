@@ -10,15 +10,49 @@
 @source "../node_modules/streamdown/dist/*.js";
 @source "../node_modules/@streamdown/*/dist/*.js";
 
-::highlight(conversation-match) {
+/* VS Code Git decorations, light and dark defaults. */
+:root {
+  --file-git-M: #895503;
+  --file-git-A: #587c0c;
+  --file-git-D: #ad0707;
+  --file-git-R: #007100;
+  --file-git-U: #007100;
+  --file-git-I: #8e8e90;
+  --file-git-C: #ad0707;
+}
+.dark {
+  --file-git-M: #e2c08d;
+  --file-git-A: #81b88b;
+  --file-git-D: #c74e39;
+  --file-git-R: #73c991;
+  --file-git-U: #73c991;
+  --file-git-I: #8c8c8c;
+  --file-git-C: #e4676b;
+}
+
+.file-image-transparency {
+  background: repeating-conic-gradient(color-mix(in oklab, var(--foreground) 9%, var(--background)) 0 25%, var(--background) 0 50%) 0 0 / 16px 16px;
+}
+
+/* Keep scrolling on the file viewport so tall fractions and radicals can overflow freely. */
+.file-markdown .katex-display,
+.file-markdown .katex-display > .katex {
+  text-align: left;
+}
+
+::highlight(conversation-match), ::highlight(file-match) {
   background-color: #fce588;
   color: #302608;
 }
 
-::highlight(conversation-current) {
+::highlight(conversation-current), ::highlight(file-current) {
   background-color: #ff9f45;
   color: #281405;
 }
+
+/* Keep the original glyphs visible through the PDF text layer. */
+::highlight(pdf-match) { background-color: rgb(255 214 0 / 40%); }
+::highlight(pdf-current) { background-color: rgb(255 126 0 / 58%); }
 
 /* Expand toward the preview while keeping each turn's hit area fixed. */
 .conversation-minimap {

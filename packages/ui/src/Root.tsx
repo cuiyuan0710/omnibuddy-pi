@@ -37,7 +37,7 @@ const SIDEBAR_WIDTH_STYLE = {
 export function Root({ runtime }: RootProps) {
   const { theme } = useTheme();
   const { host, pendingId, retryId, recentIds, connect, disconnect } = useCloudEnvironment(runtime);
-  const selected = useMemo(() => host ? { ...runtime, ...host, remoteHosts: undefined } : runtime, [host, runtime]);
+  const selected = useMemo(() => host ? { ...runtime, ...host, remoteHosts: undefined, files: host.files } : runtime, [host, runtime]);
   const environment = runtime.environments && {
     currentId: host?.cloud.environmentId,
     initialId: pendingId ?? retryId,
@@ -238,7 +238,7 @@ function Workspace({ runtime, environment }: RootProps & { environment?: Environ
                     toolCache={toolCache}
                     appName={runtime.appName}
                     projectName={selectedProject?.name}
-                    projectId={selectedProject?.hostId ? undefined : selectedProject?.id}
+                    projectId={selectedProject?.id}
                     selectedConversation={selectedConversation}
                     selectedHostId={selectedRemote?.hostId ?? selectedConversation?.hostId}
                     selectedCwd={selectedRemote?.cwd ?? selectedProject?.path ?? selectedConversation?.cwd}

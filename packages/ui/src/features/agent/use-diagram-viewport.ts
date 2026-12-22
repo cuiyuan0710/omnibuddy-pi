@@ -3,10 +3,16 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type Poin
 const PADDING = 16;
 const MAX_ZOOM = 5;
 
-export function useDiagramViewport(image: HTMLImageElement | undefined, fullscreen: boolean) {
+type Zoom = number | "auto" | "fit";
+
+export function useDiagramViewport(
+  image: Pick<HTMLImageElement, "naturalWidth" | "naturalHeight"> | undefined,
+  mode: "inline" | "fullscreen" | "file" | "pdf",
+  position?: { top: number; left: number; zoom?: Zoom },
+) {
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
-  const [zoom, setZoom] = useState<number | "auto" | "fit">(fullscreen ? "fit" : "auto");
+  const [zoom, setZoom] = useState<Zoom>(position?.zoom ?? (mode === "fullscreen" ? "fit" : "auto"));
   const drag = useRef({ x: 0, y: 0 });
   const anchor = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const width = image?.naturalWidth ?? 0;
@@ -16,7 +22,7 @@ export function useDiagramViewport(image: HTMLImageElement | undefined, fullscre
     if (!viewport) return;
     const measure = () => {
       if (viewport.clientWidth && viewport.clientHeight) {
-        setSize({ width: viewport.clientWidth - 2 * PADDING, height: viewport.clientHeight - 2 * PADDING });
+        setSize({ width: Math.max(1, viewport.clientWidth - 2 * PADDING), height: Math.max(1, viewport.clientHeight - 2 * PADDING) });
       }
     };
     measure();
@@ -25,18 +31,41 @@ export function useDiagramViewport(image: HTMLImageElement | undefined, fullscre
     return () => observer.disconnect();
   }, [viewport]);
 
+  const pdf = mode === "pdf";
+  const maxZoom = pdf ? 4 : MAX_ZOOM;
   const fit = width && height && size.width && size.height
-    ? Math.min(size.width / width, size.height / height, fullscreen ? MAX_ZOOM : 1)
+    ? Math.min(size.width / width, pdf ? Infinity : size.height / height, mode === "inline" ? 1 : maxZoom)
     : 1;
   // Keep wide diagrams legible until the user explicitly asks to see the whole chart.
-  const scale = typeof zoom === "number" ? zoom : zoom === "fit" ? fit : Math.max(0.8, fit);
-  const minZoom = Math.min(0.1, fit);
+  const initialScale = pdf ? fit : mode === "file" ? Math.min(1, fit) : Math.max(0.8, fit);
+  const scale = typeof zoom === "number" ? zoom : zoom === "fit" ? fit : initialScale;
+  const minZoom = Math.min(pdf ? 0.25 : 0.1, fit);
   const canDrag = width * scale > size.width + 1 || height * scale > size.height + 1;
+
+  useLayoutEffect(() => {
+    if (position) position.zoom = zoom;
+  }, [position, zoom]);
+
+  useLayoutEffect(() => {
+    if (!viewport || !position || !image) return;
+    viewport.scrollLeft = position.left;
+    viewport.scrollTop = position.top;
+    const save = () => {
+      if (!viewport.clientHeight) return;
+      position.left = viewport.scrollLeft;
+      position.top = viewport.scrollTop;
+    };
+    viewport.addEventListener("scroll", save);
+    return () => viewport.removeEventListener("scroll", save);
+  }, [viewport, image, position]);
 
   function zoomTo(next: number, event?: WheelEvent) {
     if (!viewport) return;
-    const target = Math.min(MAX_ZOOM, Math.max(minZoom, next));
-    if (target === scale) return;
+    const target = Math.min(maxZoom, Math.max(minZoom, next));
+    if (target === scale) {
+      setZoom(target);
+      return;
+    }
     const rect = viewport.getBoundingClientRect();
     const x = event ? event.clientX - rect.left - PADDING : size.width / 2;
     const y = event ? event.clientY - rect.top - PADDING : size.height / 2;
@@ -58,7 +87,7 @@ export function useDiagramViewport(image: HTMLImageElement | undefined, fullscre
   }, [viewport, scale]);
 
   const wheel = useEffectEvent((event: WheelEvent) => {
-    if (!fullscreen && !event.ctrlKey && !event.metaKey) return;
+    if (!image || !event.deltaY || ((pdf || mode === "inline") && !event.ctrlKey && !event.metaKey)) return;
     event.preventDefault();
     zoomTo(scale * (event.deltaY < 0 ? 1.1 : 1 / 1.1), event);
   });
@@ -82,8 +111,9 @@ export function useDiagramViewport(image: HTMLImageElement | undefined, fullscre
 
   return {
     setViewport, scale, canDrag, onPointerDown, onPointerMove, padding: PADDING,
-    canZoomIn: scale < MAX_ZOOM, canZoomOut: scale > minZoom,
-    zoomIn: () => zoomTo(scale * 1.25), zoomOut: () => zoomTo(scale / 1.25),
+    canZoomIn: scale < maxZoom, canZoomOut: scale > minZoom,
+    zoomIn: () => zoomTo(pdf ? scale + 0.25 : scale * 1.25),
+    zoomOut: () => zoomTo(pdf ? scale - 0.25 : scale / 1.25),
     actualSize: () => zoomTo(1), fit: () => setZoom("fit"),
   };
 }

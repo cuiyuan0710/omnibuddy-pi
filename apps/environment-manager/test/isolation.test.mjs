@@ -1,11 +1,41 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { reconcile } from "../src/lifecycle.ts";
+import { createGateway } from "../src/gateway.ts";
+import { reconcile, watchEnvironments } from "../src/lifecycle.ts";
 import { environmentStorage, parseDiskUsage } from "../src/storage.ts";
 import { openStore } from "../src/store.ts";
 import { createUsageServer } from "../src/usage.ts";
 
 const origin = "http://127.0.0.1:5173";
+
+test("upgrade waits for a transient gateway failure without replacing the running Agent", async (t) => {
+  const store = openStore(":memory:", origin);
+  const env = store.create("test", "one", "agent:old");
+  store.observed(env, "ready", "before", null, "sha256:old");
+  const docker = {
+    image: "agent:new", webOrigin: origin,
+    inspect: async () => ({ id: "before", running: true, generation: 1, imageId: "sha256:old", address: "172.19.0.5" }),
+    networks: { ensure() {} }, storage: { verify() {} },
+  };
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    if (++calls === 1) throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
+    return Response.json({ environmentId: env.id, instanceId: "one" });
+  });
+  const gateway = createGateway("http://consul", "http://admin", "http://apisix", "test");
+  const watcher = watchEnvironments(store, docker, { ...gateway, healthyInstance: () => "one" });
+  t.after(async () => { await watcher.stop(); store.close(); });
+  const checked = watcher.waitForUpgradeCheck(env.id);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(store.get(env.id).error, /APISIX .*ECONNREFUSED/);
+  assert.equal(await checked, true);
+  const current = store.get(env.id);
+  assert.equal(current.status, "ready");
+  assert.equal(current.error, null);
+  assert.equal(current.generation, 1);
+  assert.equal(current.image, "agent:old");
+  assert.equal(calls, 2);
+});
 
 test("disabled storage never requests kernel quota checks or allocates a project", async () => {
   const store = { quotaProject: () => assert.fail("Unexpected project allocation") };

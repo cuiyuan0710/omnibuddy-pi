@@ -9,6 +9,7 @@ import {
 } from "@omnibuddy/contracts";
 import { createAgent } from "./agent.ts";
 import { RequestConflict } from "./requests.ts";
+import { serveMedia } from "./media.ts";
 
 const environmentId = process.env.ENVIRONMENT_ID;
 if (!environmentId || !isCloudEnvironmentId(environmentId)) {
@@ -99,6 +100,7 @@ const server = createServer(async (req, res) => {
   if (!url.pathname.startsWith(base)) return send(404, { error: "Not found" });
   if (!allowedOrigin(req)) return send(403, { error: "Origin not allowed" });
   const path = url.pathname.slice(base.length);
+  if (path.startsWith("media/")) return serveMedia(path.slice(6), req, res);
   if (req.method === "GET" && path === "info") return send(200, info);
   const [group, method, extra] = path.split("/");
   if (req.method !== "POST" || extra !== undefined || !isCloudMethod(group, method)) {

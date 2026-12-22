@@ -1,11 +1,14 @@
-export function userFacingError(error: unknown, fallback: string): string {
-  let message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  message = message
+export function errorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return message
     .replace(/^Error invoking remote method ["'][^"']+["']:\s*/iu, "")
     .replace(/^(?:(?:Error|TypeError):\s*)+/u, "")
     .split(/\r?\n/u, 1)[0]
     ?.trim() ?? "";
+}
 
+export function userFacingError(error: unknown, fallback: string): string {
+  const message = errorMessage(error);
   const statusCode = message.match(/\bHTTP\s+(\d{3})\b/iu)?.[1];
   if (statusCode === "401") return "访问密钥无效或未配置，请检查后重试。";
   if (statusCode === "403") return "访问密钥没有调用权限，请检查服务商的权限设置。";

@@ -1,6 +1,6 @@
 FROM node:22-bookworm-slim
 
-ARG OMNIBUDDY_WORKER_VERSION=0.2.17
+ARG OMNIBUDDY_WORKER_VERSION=0.2.20
 
 ENV NODE_ENV=production \
     OMNIBUDDY_WORKER_VERSION=${OMNIBUDDY_WORKER_VERSION} \
@@ -21,6 +21,7 @@ WORKDIR /opt/omnibuddy
 COPY apps/remote-worker/package.json ./package.json
 RUN npm install --omit=dev --no-audit --no-fund
 COPY apps/remote-worker/worker.mjs ./worker.mjs
+COPY packages/project-store/src/workspace-files.ts ./workspace-files.ts
 COPY packages/agent-pi/resources.mjs ./resources.mjs
 COPY packages/agent-pi/plugins ./plugins
 COPY packages/agent-pi/src/narration.ts ./src/narration.ts

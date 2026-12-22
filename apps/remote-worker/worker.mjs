@@ -8,7 +8,7 @@ import { format } from "node:util";
 // Keep the runtime version available without starting a Pi session.  The
 // desktop client uses this lightweight command to distinguish a preinstalled
 // worker from a container that still needs the OmniBuddy runtime.
-const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.17";
+const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.20";
 if (process.argv.includes("--version")) {
   process.stdout.write(`${JSON.stringify({
     name: "omnibuddy-remote-worker",
@@ -28,6 +28,7 @@ process.env.PI_CODING_AGENT_DIR = agentDir;
 await mkdir(agentDir, { recursive: true });
 const { readPiRuns, runPiPrompt } = await import("./transcript.ts");
 const resourceSettings = await import("./resources.mjs");
+const { workspaceFiles } = await import("./workspace-files.ts");
 
 // stdout is the machine-readable SSH protocol; keep library diagnostics on stderr.
 for (const method of ["log", "info", "debug", "warn", "error"]) {
@@ -40,6 +41,8 @@ const activeRuns = new Map();
 const activeBySession = new Map();
 const staleSessions = new Set();
 const deletingSessions = new Set();
+const fileWatches = new Map();
+const fileSearches = new Map();
 let sequence = 0;
 const disposePiSession = async (session) => {
   try {
@@ -195,6 +198,13 @@ async function resolveExistingWorkspace(cwd) {
     throw new Error("Choose an existing project folder inside /workspaces.");
   }
   return actual;
+}
+
+async function projectFiles(cwd) {
+  const root = await resolveExistingWorkspace(cwd);
+  // Only the exact registered directory is a valid root, including after a rename.
+  if (root !== cwd || dirname(root) !== workspaceRoot) throw new Error("Invalid project directory.");
+  return workspaceFiles(root);
 }
 
 function sessionDirectory(cwd) {
@@ -393,6 +403,41 @@ async function handleRequest(request) {
   }
 
   switch (request.command) {
+    case "file-list":
+      return (await projectFiles(request.cwd)).listDirectory(request.path);
+    case "file-preview":
+      return (await projectFiles(request.cwd)).readPreview(request.path);
+    case "file-pdf-range":
+      return (await projectFiles(request.cwd)).readPdfRange(request.path, request.range);
+    case "file-media-range":
+      return (await projectFiles(request.cwd)).readMediaRange(request.path, request.range);
+    case "file-git":
+      return (await projectFiles(request.cwd)).gitStatus();
+    case "file-search": {
+      const controller = new AbortController();
+      fileSearches.set(request.searchId, controller);
+      try {
+        return await (await projectFiles(request.cwd)).searchFiles(request.query, request.options, controller.signal);
+      } finally {
+        fileSearches.delete(request.searchId);
+      }
+    }
+    case "file-cancel-search":
+      fileSearches.get(request.searchId)?.abort();
+      return;
+    case "file-watch": {
+      const { watchId, cwd, path } = request;
+      const files = await projectFiles(cwd);
+      fileWatches.get(watchId)?.();
+      fileWatches.set(watchId, files.watchDirectory(path, (payload) => {
+        writeLine({ type: "file-change", id: watchId, payload });
+      }));
+      return;
+    }
+    case "file-unwatch":
+      fileWatches.get(request.watchId)?.();
+      fileWatches.delete(request.watchId);
+      return;
     case "resource-read-tools":
       return resourceSettings.readToolSettings(agentDir);
     case "resource-set-narration-mode":
@@ -496,12 +541,8 @@ async function handleRequest(request) {
 
 writeLine({ type: "ready" });
 
-const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-for await (const line of input) {
-  if (!line.trim()) continue;
-  let request;
+async function respond(request) {
   try {
-    request = JSON.parse(line);
     const result = await handleRequest(request);
     if (request.command !== "prompt") {
       writeLine({ type: "response", id: request.id, ok: true, result });
@@ -516,6 +557,23 @@ for await (const line of input) {
   }
 }
 
+const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+for await (const line of input) {
+  if (!line.trim()) continue;
+  let request;
+  try {
+    request = JSON.parse(line);
+  } catch {
+    writeLine({ type: "response", id: "", ok: false, error: "Invalid request JSON." });
+    continue;
+  }
+  // Directory walks and Git subprocesses must not block previews or Pi commands.
+  if (request?.command === "file-search" || request?.command === "file-git") void respond(request);
+  else await respond(request);
+}
+
+for (const stop of fileWatches.values()) stop();
+for (const controller of fileSearches.values()) controller.abort();
 const sessionsToDispose = [...sessions.values()].map(({ session }) => session);
 sessions.clear();
 await Promise.all(sessionsToDispose.map(disposePiSession));

@@ -3,9 +3,11 @@ import { mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createPiSessionRecord, findPiSessionFile, listPiSessions, type PiSessionRecord } from "@omnibuddy/agent-pi";
-import type { AgentModelSelection, CloudApi, CloudChange, ConversationSummary } from "@omnibuddy/contracts";
+import type { AgentModelSelection, CloudApi, CloudChange, ConversationSummary, WorkspaceFileScope } from "@omnibuddy/contracts";
 import { openProjectStore } from "@omnibuddy/project-store";
+import { workspaceFiles } from "@omnibuddy/project-store/workspace-files";
 import { createRequestLedger } from "./requests.ts";
+import { registerMedia } from "./media.ts";
 
 const sessionIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const dailyListBatchSize = 8;
@@ -80,6 +82,33 @@ export async function openCatalog(agentDir: string, root: string, publish: (chan
     return verifyProjectPath(store.get(id).path);
   }
 
+  async function reader(scope: WorkspaceFileScope) {
+    if (scope?.kind === "project" && typeof scope.projectId === "string" && scope.hostId == null) {
+      return workspaceFiles(await projectPath(scope.projectId));
+    }
+    if (scope?.kind === "daily" && typeof scope.sessionId === "string" && sessionIdPattern.test(scope.sessionId)) {
+      const cwd = await verifyDirectory(join(daily, scope.sessionId));
+      if (findPiSessionFile({ agentDir, cwd }, scope.sessionId)) return workspaceFiles(cwd);
+    }
+    throw new Error("文件工作区无效。");
+  }
+
+  const files: CloudApi["files"] = {
+    async listDirectory(scope, path) { return (await reader(scope)).listDirectory(path); },
+    async readPreview(scope, path) { return (await reader(scope)).readPreview(path); },
+    async readPdfRange(scope, path, range) { return (await reader(scope)).readPdfRange(path, range); },
+    async readMediaRange(scope, path, range) { return (await reader(scope)).readMediaRange(path, range); },
+    async prepareMedia(scope, path, version) {
+      const source = await files.readPreview(scope, path);
+      if ((source?.kind !== "audio" && source?.kind !== "video") || source.version !== version) {
+        throw new Error("文件已变化，请刷新后重试");
+      }
+      return registerMedia(source, (range) => files.readMediaRange(scope, path, range));
+    },
+    async gitStatus(scope) { return (await reader(scope)).gitStatus(); },
+    async searchFiles(scope, query, options) { return (await reader(scope)).searchFiles(query, options); },
+  };
+
   const projects: CloudApi["projects"] = {
     async list() {
       return store.list();
@@ -104,6 +133,7 @@ export async function openCatalog(agentDir: string, root: string, publish: (chan
 
   return {
     projects,
+    files,
     executeWrite,
     projectPath,
     async list(projectId?: string) {

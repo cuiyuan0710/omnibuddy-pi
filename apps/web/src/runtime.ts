@@ -33,7 +33,14 @@ export function createWebRuntime(): UiRuntime {
     environments: {
       initialId,
       async connect(id) {
-        const host = await connectCloudHost(id, createCloudConnection(location.origin, id));
+        const connection = createCloudConnection(location.origin, id);
+        const host = await connectCloudHost(id, connection);
+        host.files.openMedia = async (scope, path, { version }) => {
+          const streamId = await connection.request("files", "prepareMedia", [scope, path, version]);
+          if (typeof streamId !== "string" || !/^[a-f0-9-]{36}$/.test(streamId)) throw new Error("无法打开媒体，请刷新重试");
+          const url = new URL("/api/environments/" + id + "/media/" + streamId, location.origin).href;
+          return { url, release() { void fetch(url, { method: "DELETE", keepalive: true }).catch(() => {}); } };
+        };
         try { localStorage.setItem(ENVIRONMENT_KEY, id); } catch { /* Private browsing. */ }
         return host;
       },

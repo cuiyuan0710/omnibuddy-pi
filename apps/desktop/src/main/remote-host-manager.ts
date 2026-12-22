@@ -38,6 +38,13 @@ import type {
   RemoteRuntimeStatus,
   RemoteRuntimeInstallProgress,
   RemoteWorkspaceSummary,
+  WorkspaceFileChange,
+  WorkspaceFileEntry,
+  WorkspaceFilePreview,
+  WorkspaceFileSearch,
+  WorkspaceFileRange,
+  WorkspaceGitEntry,
+  WorkspaceSearchOptions,
 } from "@omnibuddy/contracts";
 
 const execFileAsync = promisify(execFile);
@@ -108,6 +115,7 @@ export class RemoteHostManager {
   private readonly connectionAbortControllers = new Map<string, AbortController>();
   private readonly pendingHostKeys = new Map<string, PendingHostKey>();
   private readonly workers = new Map<string, RemoteWorkerClient>();
+  private readonly connectionListeners = new Set<(hostId: string, online: boolean) => void>();
   private readonly statusErrors = new Map<string, string>();
   private readonly runtimeStates = new Map<string, RuntimeState>();
 
@@ -381,7 +389,6 @@ export class RemoteHostManager {
         try { await connecting; } catch { /* A cancelled connection is expected here. */ }
       }
       const worker = this.workers.get(hostId);
-      this.workers.delete(hostId);
       this.statusErrors.delete(hostId);
       worker?.close();
     });
@@ -391,6 +398,44 @@ export class RemoteHostManager {
     const names = await this.request<string[]>(hostId, "list-workspaces", {});
     const root = await this.getWorkspaceRoot(hostId);
     return names.map((name) => ({ name, path: `${root.replace(/\/$/u, "")}/${name}` }));
+  }
+
+  workspaceFiles(hostId: string, cwd: string) {
+    return {
+      listDirectory: (path: string) => this.request<WorkspaceFileEntry[] | null>(hostId, "file-list", { cwd, path }),
+      readPreview: (path: string) => this.request<WorkspaceFilePreview | null>(hostId, "file-preview", { cwd, path }),
+      readPdfRange: (path: string, range: WorkspaceFileRange) => this.request<string>(hostId, "file-pdf-range", { cwd, path, range }),
+      readMediaRange: (path: string, range: WorkspaceFileRange) => this.request<string>(hostId, "file-media-range", { cwd, path, range }),
+      gitStatus: () => this.request<WorkspaceGitEntry[] | null>(hostId, "file-git", { cwd }),
+      searchFiles: async (query: string, options?: WorkspaceSearchOptions, signal?: AbortSignal) => {
+        const worker = this.requireWorker(hostId);
+        const searchId = randomUUID();
+        const cancel = () => { void worker.request("file-cancel-search", { searchId }).catch(() => {}); };
+        signal?.addEventListener("abort", cancel, { once: true });
+        try {
+          return await this.request<WorkspaceFileSearch>(hostId, "file-search", { cwd, query, searchId, options });
+        } finally {
+          signal?.removeEventListener("abort", cancel);
+        }
+      },
+      watchDirectory: (path: string, onChange: (change: WorkspaceFileChange) => void) => {
+        // Keep the root subscription alive across worker replacements. The UI
+        // recreates the nested watches when its directory tree mounts again.
+        let stop: (() => void) | undefined;
+        const connect = (id: string, online: boolean) => {
+          if (id !== hostId) return;
+          stop?.();
+          stop = this.workers.get(id)?.watchDirectory(cwd, path, onChange);
+          if (!path) onChange({ kind: "connection", online });
+        };
+        if (!path) this.connectionListeners.add(connect);
+        connect(hostId, this.workers.has(hostId));
+        return () => {
+          this.connectionListeners.delete(connect);
+          stop?.();
+        };
+      },
+    };
   }
 
   async createWorkspace(hostId: string, name: string): Promise<RemoteWorkspaceSummary> {
@@ -572,6 +617,10 @@ export class RemoteHostManager {
         authMethod: host.authMethod,
         knownHostsFile: knownHosts,
         hostKeyAlias: `omnibuddy-${host.id}`,
+      }, () => {
+        if (this.workers.get(host.id) !== worker) return;
+        this.workers.delete(host.id);
+        for (const listener of this.connectionListeners) listener(host.id, false);
       });
       try {
         await worker.waitUntilReady();
@@ -582,6 +631,7 @@ export class RemoteHostManager {
       }
       this.workers.get(host.id)?.close();
       this.workers.set(host.id, worker);
+      for (const listener of this.connectionListeners) listener(host.id, true);
       return this.toSummary(host);
     } catch (error) {
       if (isHostKeyVerificationRequired(error)) throw error;
@@ -936,6 +986,7 @@ class RemoteWorkerClient {
   private readonly client: Client;
   private channel?: ClientChannel;
   private readonly pending = new Map<string, PendingRequest>();
+  private readonly fileWatches = new Map<string, (change: WorkspaceFileChange) => void>();
   private readonly prompts = new Map<string, PendingPrompt>();
   private readonly abandonedPrompts = new Set<string>();
   private readonly runs = new Map<string, string>();
@@ -947,7 +998,7 @@ class RemoteWorkerClient {
   private alive = true;
   private hostKeyError?: Error;
 
-  constructor(options: RemoteWorkerOptions) {
+  constructor(options: RemoteWorkerOptions, private readonly onClose: () => void) {
     this.client = new (loadSsh2().Client)();
     this.ready = new Promise<void>((resolveReady, rejectReady) => {
       this.resolveReady = resolveReady;
@@ -1089,8 +1140,21 @@ class RemoteWorkerClient {
 
   close(): void {
     if (!this.alive) return;
+    this.fail(new Error("远程 SSH 服务已断开。"));
     this.channel?.close();
     this.client.end();
+  }
+
+  watchDirectory(cwd: string, path: string, onChange: (change: WorkspaceFileChange) => void) {
+    const watchId = randomUUID();
+    this.fileWatches.set(watchId, onChange);
+    void this.request("file-watch", { cwd, path, watchId }).then((reply) => {
+      if (!reply.ok) throw new Error(reply.error);
+    }).catch(() => this.fileWatches.get(watchId)?.({ kind: "unavailable" }));
+    return () => {
+      if (!this.fileWatches.delete(watchId)) return;
+      void this.request("file-unwatch", { watchId }).catch(() => {});
+    };
   }
 
   private consume(chunk: string): void {
@@ -1110,6 +1174,10 @@ class RemoteWorkerClient {
       }
       if (message.type === "ready") {
         this.resolveReady();
+        continue;
+      }
+      if (message.type === "file-change" && message.id) {
+        this.fileWatches.get(message.id)?.(message.payload as WorkspaceFileChange);
         continue;
       }
       if (message.type === "event" && message.id) {
@@ -1166,6 +1234,8 @@ class RemoteWorkerClient {
   private fail(error: Error): void {
     if (!this.alive) return;
     this.alive = false;
+    this.fileWatches.clear();
+    this.onClose();
     this.rejectReady(error);
     for (const request of this.pending.values()) {
       clearTimeout(request.timer);

@@ -1,5 +1,6 @@
 import type { HostPlatform, WindowChrome } from "./window-chrome.js";
 import type { ConversationEvent, ConversationRun } from "./conversation.js";
+import type { WorkspaceFileControls } from "./files.js";
 import { isAgentThinkingLevel, type AgentThinkingLevel } from "./agent.js";
 import type {
   AgentModelOption,
@@ -15,6 +16,7 @@ import type {
 export * from "./agent.js";
 export * from "./conversation.js";
 export * from "./cloud.js";
+export * from "./files.js";
 
 export {
   resolveTrafficLightPosition,
@@ -252,6 +254,7 @@ export interface UiRuntime {
   /** Only available while using an official managed environment. */
   cloud?: import("./cloud.js").CloudEnvironmentControls;
   projects?: ProjectControls;
+  files?: WorkspaceFileControls;
   conversations?: ConversationControls;
   modelSettings?: ModelSettingsCapability;
   /** Tool settings, Skills, and MCP configuration on local and remote Agent hosts. */

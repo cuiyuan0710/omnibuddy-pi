@@ -130,7 +130,8 @@ sudo bash deploy.sh env upgrade --all
 ```
 
 - `status` 显示当前发布、服务状态、目标镜像和各环境的版本信息。`ready` 表示网关已能访问对应实例。检查 `image` 和 `origin` 是否符合目标。
-- 批量操作依次处理就绪环境，跳过忙碌、已停止、未就绪及已是目标版本的环境。新版 Agent 会在确认空闲后短暂停止接收新任务。忙碌的环境可在任务结束后重跑 `env upgrade --all`。停止的环境按需执行 `env start env-实际ID` 后再单独升级。
+- 升级已运行的旧 Agent 时，管理服务会等待正在进行的检查和路由恢复，最多等待 20 秒。超时会报告错误并停止批量升级。忙碌、已停止及已是目标版本的环境仍会跳过。Agent 确认空闲后才短暂停止接收新任务。停止的环境按需执行 `env start env-实际ID` 后再单独升级。
+- Web 更新后，旧 Agent 仍能提供对话，但可能缺少文件浏览接口。用 `sudo bash deploy.sh env list` 对照 `Target` 和该环境的 `image`。等环境恢复 `ready` 且任务结束后，执行 `sudo bash deploy.sh env upgrade env-实际ID` 补升单个环境，或用 `sudo bash deploy.sh env upgrade --all` 继续批量升级。
 - 升级期间会检查容器、Consul 实例及网关带来源的 `/info` 请求。替换失败或 90 秒仍未就绪，管理服务尝试按原镜像 ID 和来源恢复该环境并记录错误。批量操作在首个错误处停止，已成功的环境保持原结果。排查后可重试。
 - `sudo bash deploy.sh env rollback env-实际ID` 恢复该环境上一次升级前的镜像与来源。`env rollback --all` 按每个环境各自的记录回退，成功后消耗该记录。原镜像必须还在服务器上。
 - `sudo bash deploy.sh rollback` 切回上一份符合隔离要求的共享服务与配置，再逐个将空闲环境切换到该版本。回滚不会撤销工作区和会话写入。

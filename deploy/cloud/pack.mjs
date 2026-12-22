@@ -26,7 +26,7 @@ function copy(path, dest = "payload/" + path) {
   }
   const file = join(stage, dest);
   mkdirSync(dirname(file), { recursive: true });
-  const bytes = path.endsWith(".sh") || path.endsWith(".env.example")
+  const bytes = path.endsWith(".sh") || path.endsWith(".nft") || path.endsWith(".env.example")
     ? Buffer.from(readFileSync(source, "utf8").replaceAll("\r\n", "\n"))
     : readFileSync(source);
   writeFileSync(file, bytes);

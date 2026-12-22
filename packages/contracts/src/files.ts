@@ -1,0 +1,65 @@
+/** A host-owned root. Paths below this root always use forward slashes. */
+export type WorkspaceFileScope =
+  | { kind: "project"; projectId: string; hostId?: string }
+  | { kind: "daily"; sessionId: string };
+
+export interface WorkspaceFileEntry {
+  name: string;
+  path: string;
+  kind: "directory" | "file";
+}
+
+export interface WorkspaceFileSearch {
+  files: WorkspaceFileEntry[];
+  hasMore: boolean;
+}
+
+export type WorkspaceGitStatus = "M" | "A" | "D" | "R" | "U" | "C" | "I";
+export interface WorkspaceGitEntry {
+  path: string;
+  status: WorkspaceGitStatus;
+}
+
+export interface WorkspaceSearchOptions {
+  refresh?: boolean;
+  changedOnly?: boolean;
+}
+
+export type WorkspaceFileChange =
+  | { kind: "changed"; names: string[]; listingChanged: boolean }
+  | { kind: "connection"; online: boolean }
+  | { kind: "unavailable" };
+
+export type WorkspaceFilePreview = { size: number } & (
+  | { kind: "text"; format: "text" | "markdown" | "svg" | "mermaid"; text: string; truncated: boolean }
+  | { kind: "image"; dataUrl: string }
+  | { kind: "audio" | "video"; mime: string; version: string }
+  /** Base64 of the entire PDF or its first chunk. The version pins subsequent reads. */
+  | { kind: "pdf"; data: string; version: string }
+  | { kind: "empty" | "unsupported" | "too-large" }
+);
+
+export interface WorkspaceFileRange {
+  version: string;
+  start: number;
+  end: number;
+}
+
+export type WorkspaceMediaPreview = Extract<WorkspaceFilePreview, { kind: "audio" | "video" }>;
+
+export interface WorkspaceFileControls {
+  /** Use "" for the root. A missing directory or file returns null. */
+  listDirectory(scope: WorkspaceFileScope, path: string): Promise<WorkspaceFileEntry[] | null>;
+  readPreview(scope: WorkspaceFileScope, path: string): Promise<WorkspaceFilePreview | null>;
+  /** Base64 bytes in [start, end), at most the size of the initial chunk. */
+  readPdfRange(scope: WorkspaceFileScope, path: string, range: WorkspaceFileRange): Promise<string>;
+  /** Temporary, seekable source owned by the current viewer. */
+  openMedia?(scope: WorkspaceFileScope, path: string, preview: WorkspaceMediaPreview): Promise<{ url: string; release(): void }>;
+  searchFiles(scope: WorkspaceFileScope, query: string, options?: WorkspaceSearchOptions): Promise<WorkspaceFileSearch>;
+  /** null when Git or the repository is unavailable. */
+  gitStatus(scope: WorkspaceFileScope): Promise<WorkspaceGitEntry[] | null>;
+  /** Desktop-only. Never hand remote paths to the local file manager. */
+  revealInFolder?(scope: WorkspaceFileScope, path: string): Promise<void>;
+  /** Non-recursive. Empty names mean the host couldn't identify individual entries. */
+  watchDirectory?(scope: WorkspaceFileScope, path: string, onChange: (change: WorkspaceFileChange) => void): () => void;
+}

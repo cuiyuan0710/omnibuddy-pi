@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./workspace-files": "./src/workspace-files.ts",
+    "./workspace-media": "./src/workspace-media.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

@@ -7,6 +7,7 @@ import { appConfig } from "../../../../app.config.js";
 import { observeWindowState, registerWindowControlHandlers, registerWindowShortcuts } from "./window-controls";
 import { resolveWindowChromeOptions } from "./window-chrome";
 import { registerProjectHandlers } from "./project-handlers";
+import { registerWorkspaceFileHandlers } from "./workspace-file-handlers";
 import { openProjectDirectories } from "./project-directories";
 import { registerCloudHandlers } from "./cloud-handlers";
 import { registerConversationHandlers } from "./conversation-handlers";
@@ -146,6 +147,7 @@ export async function initializeDesktop(showWindow: () => void): Promise<Desktop
   const builtinSkillsDir = resolveBuiltinSkillsDirectory();
   const projects = await openProjectDirectories(directories.home);
   registerProjectHandlers(projects);
+  registerWorkspaceFileHandlers(projects, directories.dailyCwd, remoteHosts);
   const conversations = registerConversationHandlers(
     directories.dailyCwd,
     directories.piAgentDir,

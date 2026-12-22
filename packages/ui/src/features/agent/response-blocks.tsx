@@ -16,6 +16,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import { MarkdownPluginsContext } from "@/plugins";
 import { blockAction, blockActions, blockHeader } from "./response-block-styles";
+import { ResponseFileLink } from "./response-file-links";
 
 function BlockScrollArea({ children, maxHeight, viewportClassName }: {
   children: ReactNode;
@@ -148,4 +149,6 @@ function ResponsePre({ children }: ComponentProps<"pre"> & ExtraProps) {
   );
 }
 
-export const responseComponents = { table: ResponseTable, pre: ResponsePre } satisfies Components;
+export const responseComponents = {
+  table: ResponseTable, pre: ResponsePre, "file-reference": ResponseFileLink,
+} satisfies Components;

@@ -11,7 +11,7 @@ const pending = new Map<string, Promise<Frame>>();
 let renderQueue = Promise.resolve();
 let nextRenderId = 0;
 
-async function draw(code: string, theme: Theme): Promise<Frame> {
+export async function renderMermaidFrame(code: string, theme: Theme): Promise<Frame> {
   // Mermaid's config is global. Keep initialization and rendering together
   // when several diagrams request different themes at the same time.
   const render = renderQueue.then(async () => {
@@ -47,7 +47,7 @@ function renderFrame(key: string, code: string, theme: Theme) {
   const active = pending.get(key);
   if (active) return active;
 
-  const task = draw(code, theme).finally(() => pending.delete(key));
+  const task = renderMermaidFrame(code, theme).finally(() => pending.delete(key));
   pending.set(key, task);
   return task;
 }

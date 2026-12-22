@@ -2,7 +2,7 @@ import Fastify from "fastify";
 import { parseCloudOrigin } from "@omnibuddy/contracts/cloud-origin";
 import { connectDocker } from "./docker.ts";
 import { createGateway } from "./gateway.ts";
-import { watchEnvironments } from "./lifecycle.ts";
+import { applyingRelease, watchEnvironments } from "./lifecycle.ts";
 import { environmentStorage } from "./storage.ts";
 import { openStore, type Release } from "./store.ts";
 import { createUsageServer } from "./usage.ts";
@@ -66,14 +66,14 @@ app.get<ById>("/environments/:id/limits", async ({ params }, reply) => {
 
 for (const operation of ["upgrade", "rollback"] as const) {
   app.post<ById>(`/environments/:id/${operation}`, async ({ params }, reply) => {
+    const checked = operation !== "upgrade" || await watcher.waitForUpgradeCheck(params.id);
     const env = store.get(params.id);
     if (!env) return reply.code(404).send({ error: "Environment not found" });
     if (operation === "upgrade" && env.desired === "running") {
-      // A mandatory replacement may already be in progress when deploy.sh calls us.
-      if (env.status === "rebuilding" || (env.status === "starting" && !env.imageId && env.image === image)) {
-        return reply.code(202).send(env);
+      if (applyingRelease(env, image)) return reply.code(202).send(env);
+      if (!checked || env.status === "failed") {
+        return reply.code(503).send({ error: env.error ?? "Agent did not become ready for upgrade" });
       }
-      if (env.status === "failed") return reply.code(503).send({ error: env.error ?? "Agent failed to start" });
     }
     if (env.desired !== "running" || env.status !== "ready") return { skipped: env.status };
     if (operation === "rollback" && !env.previous) return { skipped: "no previous release" };
@@ -125,11 +125,11 @@ for (const operation of ["start", "stop", "rebuild", "remove"] as const) {
 // Docker privileges stay inside this container. Operators use docker compose exec.
 const usage = createUsageServer(store, docker);
 await usage.listen({ host: docker.networks.controlAddress, port: 3201 });
+const watcher = watchEnvironments(store, docker, gateway);
 await app.listen({ host: "127.0.0.1", port: 3200 });
-const stopWatching = watchEnvironments(store, docker, gateway);
 async function shutdown() {
   await Promise.all([app.close(), usage.close()]);
-  await stopWatching();
+  await watcher.stop();
   store.close();
 }
 process.once("SIGTERM", shutdown);

@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { fileURLToPath } from "node:url";
 import { appConfig } from "../../app.config.js";
+import { materialIconNames, pdfAssets, uiPublicDir } from "../../packages/ui/vite-assets.js";
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (character) => ({
   "&": "&amp;",
@@ -13,8 +14,10 @@ const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (character) => (
 }[character]!));
 
 export default defineConfig({
+  publicDir: uiPublicDir,
   define: {
     __APP_VERSION__: JSON.stringify(appConfig.version),
+    __MATERIAL_ICON_NAMES__: JSON.stringify(materialIconNames),
   },
   root: fileURLToPath(new URL("./src/renderer/", import.meta.url)),
   base: "./",
@@ -31,6 +34,7 @@ export default defineConfig({
       },
     },
     react(),
+    pdfAssets(),
     tailwindcss(),
   ],
   build: {

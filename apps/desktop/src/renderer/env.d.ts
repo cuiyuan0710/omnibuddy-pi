@@ -11,6 +11,7 @@ declare global {
       updater: AppUpdater;
       windowControls: WindowControls;
       projects: ProjectControls;
+      files: import("@omnibuddy/contracts").WorkspaceFileControls;
       conversations: ConversationControls;
       modelSettings: ModelSettingsCapability;
       resourceSettings: AgentResourceSettingsCapability;

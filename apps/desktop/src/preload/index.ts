@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
+import type { WorkspaceFileChange, WorkspaceFileControls } from "@omnibuddy/contracts";
 import { normalizeRecentEnvironmentIds, type CloudConnection, type CloudEvent, type EnvironmentAccess } from "@omnibuddy/contracts";
 import { connectCloudHost } from "@omnibuddy/remote";
 import type { AgentResourceSettingsCapability, AppInfo, AppUpdater, AppUpdateState, BuiltinModelLimitsPatch, ConversationControls, ConversationEvent, HostPlatform, ModelProviderInput, ModelSettingsCapability, ModelSettingsControls, ModelSettingsTarget, ModelUpstreamModelsInput, RemoteHostControls, RemoteRuntimeInstallProgressEvent, RemoteWorkspaceSummary, UiPreferencesControls, WindowControls, WindowState } from "@omnibuddy/contracts";
@@ -13,6 +14,9 @@ import {
   WINDOW_RELOAD_CHANNEL, WINDOW_ZOOM_IN_CHANNEL, WINDOW_ZOOM_OUT_CHANNEL,
   WINDOW_RESET_ZOOM_CHANNEL,
   PROJECT_LIST_CHANNEL, PROJECT_CHOOSE_CHANNEL, PROJECT_ADD_REMOTE_CHANNEL, PROJECT_RENAME_CHANNEL, PROJECT_REMOVE_CHANNEL,
+  FILE_CHANGE_CHANNEL, FILE_GIT_CHANNEL, FILE_LIST_CHANNEL, FILE_PDF_RANGE_CHANNEL,
+  FILE_MEDIA_OPEN_CHANNEL, FILE_MEDIA_CLOSE_CHANNEL, CLOUD_MEDIA_OPEN_CHANNEL,
+  FILE_PREVIEW_CHANNEL, FILE_REVEAL_CHANNEL, FILE_SEARCH_CHANNEL, FILE_WATCH_CHANNEL,
   CONVERSATION_LIST_CHANNEL, CONVERSATION_CREATE_CHANNEL, CONVERSATION_REMOVE_CHANNEL, CONVERSATION_HISTORY_CHANNEL,
   CONVERSATION_START_CHANNEL, CONVERSATION_ABORT_CHANNEL, CONVERSATION_EVENT_CHANNEL,
   CONVERSATION_LIST_MODELS_CHANNEL, CONVERSATION_GET_MODEL_SETTINGS_CHANNEL, CONVERSATION_SET_MODEL_SETTINGS_CHANNEL,
@@ -99,6 +103,14 @@ function loadRecentEnvironmentIds(): string[] {
   }
 }
 
+function mediaOpener(environmentId?: string): NonNullable<WorkspaceFileControls["openMedia"]> {
+  return async (scope, path, { version, mime, size }) => {
+    const channel = environmentId ? CLOUD_MEDIA_OPEN_CHANNEL : FILE_MEDIA_OPEN_CHANNEL;
+    const url = await ipcRenderer.invoke(channel, scope, path, { version, mime, size }, environmentId);
+    return { url, release: () => ipcRenderer.send(FILE_MEDIA_CLOSE_CHANNEL, url) };
+  };
+}
+
 const environments: EnvironmentAccess = {
   initialId: sessionEnvironmentId,
   recentIds: loadRecentEnvironmentIds(),
@@ -123,6 +135,7 @@ const environments: EnvironmentAccess = {
       },
     };
     const host = await connectCloudHost(id, connection);
+    host.files.openMedia = mediaOpener(id);
     try { sessionStorage.setItem(environmentKey, id); } catch { /* Storage is optional. */ }
     return host;
   },
@@ -130,6 +143,12 @@ const environments: EnvironmentAccess = {
     try { sessionStorage.removeItem(environmentKey); } catch { /* Storage is optional. */ }
   },
 };
+
+let nextFileWatchId = 0;
+const fileListeners = new Map<number, (change: WorkspaceFileChange) => void>();
+ipcRenderer.on(FILE_CHANGE_CHANNEL, (_event, id: number, change: WorkspaceFileChange) => {
+  fileListeners.get(id)?.(change);
+});
 
 contextBridge.exposeInMainWorld("omniBuddy", {
   environments,
@@ -159,6 +178,24 @@ contextBridge.exposeInMainWorld("omniBuddy", {
     rename: (id: string, name: string) => ipcRenderer.invoke(PROJECT_RENAME_CHANNEL, id, name),
     remove: (id: string) => ipcRenderer.invoke(PROJECT_REMOVE_CHANNEL, id),
   },
+  files: {
+    listDirectory: (scope, path) => ipcRenderer.invoke(FILE_LIST_CHANNEL, scope, path),
+    readPreview: (scope, path) => ipcRenderer.invoke(FILE_PREVIEW_CHANNEL, scope, path),
+    readPdfRange: (scope, path, range) => ipcRenderer.invoke(FILE_PDF_RANGE_CHANNEL, scope, path, range),
+    openMedia: mediaOpener(),
+    searchFiles: (scope, query, options) => ipcRenderer.invoke(FILE_SEARCH_CHANNEL, scope, query, options),
+    gitStatus: (scope) => ipcRenderer.invoke(FILE_GIT_CHANNEL, scope),
+    revealInFolder: (scope, path) => ipcRenderer.invoke(FILE_REVEAL_CHANNEL, scope, path),
+    watchDirectory(scope, path, onChange) {
+      const id = ++nextFileWatchId;
+      fileListeners.set(id, onChange);
+      ipcRenderer.send(FILE_WATCH_CHANNEL, id, scope, path);
+      return () => {
+        fileListeners.delete(id);
+        ipcRenderer.send(FILE_WATCH_CHANNEL, id);
+      };
+    },
+  } satisfies WorkspaceFileControls,
   conversations: {
     list: (projectId?: string, hostId?: string, cwd?: string) => ipcRenderer.invoke(CONVERSATION_LIST_CHANNEL, projectId, hostId, cwd),
     create: (projectId?: string, hostId?: string, cwd?: string) => ipcRenderer.invoke(CONVERSATION_CREATE_CHANNEL, projectId, hostId, cwd),

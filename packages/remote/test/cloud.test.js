@@ -15,6 +15,18 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
+test("file reads distinguish missing Agent methods from missing routes and missing files", async () => {
+  let response = Response.json({ error: "Not found" }, { status: 404 });
+  globalThis.fetch = async () => response;
+  const connection = createCloudConnection("http://localhost", "env-test");
+  const read = () => connection.request("files", "listDirectory", [{ kind: "daily", sessionId: "one" }, ""]);
+  await expect(read()).rejects.toThrow("升级该环境的 Agent");
+  response = Response.json({ error_msg: "404 Route Not Found" }, { status: 404 });
+  await expect(read()).rejects.toThrow("未找到云端环境");
+  response = Response.json({ result: null });
+  expect(await read()).toBeNull();
+});
+
 test("resource usage stays scoped to the connected environment", async () => {
   const usage = { environmentId: "env-test", cpu: { usedCores: 0.5, limitCores: 2 },
     memory: { usedBytes: 768, limitBytes: 2048 } };

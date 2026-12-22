@@ -1,4 +1,4 @@
-import { Activity, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type {
   AgentModelOption,
   AgentModelSelection,
@@ -11,6 +11,7 @@ import type {
   ThinkingLevelPreference,
   UiRuntime,
   WorkspaceProject,
+  WorkspaceFileScope,
 } from "@omnibuddy/contracts";
 import { agentThinkingLevelLabel, newCloudRequestId } from "@omnibuddy/contracts";
 import { Check, ChevronDown } from "lucide-react";
@@ -37,13 +38,15 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useShellStore } from "@/stores/shell-store";
 import { userFacingError } from "@/lib/user-facing-error";
+import { createFilePanelStore, refreshAfterRun, type FilePanelStore } from "./files/file-panel-state";
+import { fileNavigation, FileNavigationContext } from "./response-file-links";
 
 const RECENT_VIEW_LIMIT = 3;
-type ConversationView = { key: string; targetKey: string; sessionId?: string; runs: ConversationRun[] };
+type ConversationView = { key: string; targetKey: string; sessionId?: string; runs: ConversationRun[]; files: FilePanelStore };
 type Draft = { text: string; restored?: { requestId: string; previous: string } };
 
-function conversationKey(hostId?: string, cwd?: string, sessionId?: string) {
-  return JSON.stringify([hostId, cwd, sessionId]);
+function conversationKey(hostId?: string, cwd?: string, sessionId?: string, projectId?: string) {
+  return JSON.stringify([hostId, cwd, sessionId, projectId]);
 }
 
 function draftThinkingLevel(levels: AgentThinkingLevel[], preferred: ThinkingLevelPreference): AgentThinkingLevel {
@@ -92,7 +95,8 @@ export function AgentWorkspacePanel({
 }) {
   const assistantFontSize = useShellStore((state) => state.assistantFontSize);
   const defaultThinkingLevel = useShellStore((state) => state.defaultThinkingLevel);
-  const contextKey = conversationKey(selectedHostId, selectedConversation?.cwd ?? selectedCwd, selectedConversation?.id);
+  const contextKey = conversationKey(selectedHostId, selectedConversation?.cwd ?? selectedCwd, selectedConversation?.id, projectId);
+  const filePlatform = selectedHostId || runtime.cloud ? "linux" : runtime.platform;
   const targetKey = selectedHostId ? `remote:${selectedHostId}` : "local";
   const { load: loadTools } = toolCache;
   useEffect(() => {
@@ -107,9 +111,24 @@ export function AgentWorkspacePanel({
     });
   }, [loadTools, runtime.cloud, runtime.resourceSettings, selectedHostId, targetKey]);
   const [views, setViews] = useState<ConversationView[]>(() => [
-    { key: contextKey, targetKey, sessionId: selectedConversation?.id, runs: [] },
+    { key: contextKey, targetKey, sessionId: selectedConversation?.id, runs: [], files: createFilePanelStore(filePlatform) },
   ]);
   const { runs } = views[0];
+  const fileScope = useMemo<WorkspaceFileScope | undefined>(() => {
+    if (!runtime.files || !cloudOnline) return undefined;
+    if (projectId) return { kind: "project", projectId, hostId: selectedHostId };
+    if (!selectedHostId && selectedConversation?.id) return { kind: "daily", sessionId: selectedConversation.id };
+    return undefined;
+  }, [projectId, runtime.files, cloudOnline, selectedConversation?.id, selectedHostId]);
+  const reconnectFiles = useCallback(async () => {
+    if (!selectedHostId || !runtime.remoteHosts) return;
+    try {
+      const host = await runtime.remoteHosts.connect(selectedHostId);
+      if (host.status !== "connected" || host.runtimeStatus !== "ready") onChooseRemoteHost?.();
+    } catch (error) {
+      toast.error("SSH 重连失败", { description: error instanceof Error ? error.message : undefined });
+    }
+  }, [selectedHostId, runtime.remoteHosts, onChooseRemoteHost]);
   const activeConversation = useRef<StickToBottomContext>(null);
   const updateRuns = useCallback((update: (runs: ConversationRun[]) => ConversationRun[]) => {
     setViews((previous) => {
@@ -164,6 +183,10 @@ export function AgentWorkspacePanel({
   const pendingNewSessionModelRef = useRef<{ contextKey: string; selection: AgentModelSelection } | undefined>(undefined);
   const createdConversationModelRef = useRef<{ sessionId: string; selection: AgentModelSelection } | undefined>(undefined);
   const workingDirectory = selectedCwd ?? selectedConversation?.cwd;
+  const fileStore = views[0].files;
+  const navigation = useMemo(() => fileScope && workingDirectory
+    ? fileNavigation(fileStore, workingDirectory)
+    : undefined, [fileScope, fileStore, workingDirectory]);
   const modelContextKey = `${selectedHostId ?? "local"}|${workingDirectory ?? ""}`;
   const modelSelectionContextKey = `${modelContextKey}|${selectedConversation?.id ?? "new"}`;
   const cloudBusy = Boolean(runtime.cloud && (status !== "ready" || !cloudOnline || historyLoading || historyFailed));
@@ -280,6 +303,7 @@ export function AgentWorkspacePanel({
       if (previous[0].key === contextKey) return previous;
       const current = previous.find((view) => view.key === contextKey) ?? {
         key: contextKey, targetKey, sessionId, runs: created ? previous[0].runs : [],
+        files: created ? previous[0].files : createFilePanelStore(filePlatform),
       };
       const recent = previous.filter((view) =>
         view.sessionId && view.key !== contextKey && view.runs.length > 0 && view.runs.at(-1)?.status !== "running",
@@ -287,7 +311,7 @@ export function AgentWorkspacePanel({
       return [current, ...recent.slice(0, RECENT_VIEW_LIMIT - 1)];
     });
     return () => { pendingCreation.current = undefined; };
-  }, [contextKey, selectedConversation?.id, targetKey]);
+  }, [contextKey, selectedConversation?.id, targetKey, filePlatform]);
 
   // Re-read persisted turns after reconnect. A turn may have finished while the client was offline.
   useEffect(() => {
@@ -354,11 +378,12 @@ export function AgentWorkspacePanel({
       if (event.type === "context_changed") return;
       historyEvents.current?.push(event);
       updateRuns((current) => updateTranscript(current, event));
+      if (event.type === "run" && event.run.status !== "running") refreshAfterRun(fileStore, Boolean(runtime.files?.watchDirectory));
       if (event.type === "run" && event.run.status === "failed") {
         toast.error("本轮运行失败", { description: "请检查模型配置及运行日志。" });
       }
     });
-  }, [runtime.conversations, selectedHostId, updateRuns, acknowledge, contextKey]);
+  }, [runtime.conversations, runtime.files, selectedHostId, updateRuns, acknowledge, contextKey, fileStore]);
 
   async function submit(message: PromptInputMessage): Promise<void> {
     const prompt = message.text.trim();
@@ -373,14 +398,14 @@ export function AgentWorkspacePanel({
     try {
       if (!conversation) {
         pendingCreation.current = pending;
-        conversation = await runtime.conversations.create(projectId, selectedHostId, selectedHostId ? selectedCwd : undefined);
+        conversation = await runtime.conversations.create(selectedHostId ? undefined : projectId, selectedHostId, selectedHostId ? selectedCwd : undefined);
         // A slow create (e.g. over SSH) must not take focus back from another view.
         if (pendingCreation.current === pending) {
           if (modelSelection && !runtime.cloud) {
             createdConversationModelRef.current = { sessionId: conversation.id, selection: modelSelection };
           }
           activeSessionId.current = conversation.id;
-          skipHistoryForSession.current = conversationKey(selectedHostId, conversation.cwd, conversation.id);
+          skipHistoryForSession.current = conversationKey(selectedHostId, conversation.cwd, conversation.id, projectId);
           draftKey = skipHistoryForSession.current;
           if (runtime.cloud) {
             const key = draftKey;
@@ -607,8 +632,16 @@ export function AgentWorkspacePanel({
       className="@container relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)]"
       style={{ "--chat-font-size": `${assistantFontSize}px` } as CSSProperties}
     >
-      {conversationStarted && (
-        <ConversationToolbar key={views[0].key} title={conversationTitle} conversation={activeConversation} />
+      {(conversationStarted || (runtime.files && fileScope)) && (
+        <ConversationToolbar
+          key={views[0].key}
+          title={conversationStarted ? conversationTitle : undefined}
+          conversation={activeConversation}
+          fileStore={views[0].files}
+          files={views[0].key === contextKey && runtime.files && fileScope
+            ? { controls: runtime.files, scope: fileScope, projectName, cwd: workingDirectory, onReconnect: selectedHostId ? reconnectFiles : undefined }
+            : undefined}
+        />
       )}
       <div className="relative col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col pb-4">
         {views.map((view, index) => (
@@ -629,7 +662,9 @@ export function AgentWorkspacePanel({
                   scrollClassName="px-4"
                   className="mx-auto w-full max-w-4xl gap-6 px-0 pt-5 pb-8"
                 >
-                  <Transcript runs={view.runs} plugins={toolCache.entries[view.targetKey]?.value?.plugins} />
+                  <FileNavigationContext value={index === 0 && view.key === contextKey ? navigation : undefined}>
+                    <Transcript runs={view.runs} plugins={toolCache.entries[view.targetKey]?.value?.plugins} />
+                  </FileNavigationContext>
                 </ConversationContent>
                 <ConversationScrollButton aria-label="回到最新消息" />
               </HistoryContent>

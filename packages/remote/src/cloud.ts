@@ -41,6 +41,10 @@ export function createCloudConnection(gateway: string, environmentId: string): C
       try {
         const response = await source.request(path, { ...init, redirect: "error", cache: "no-store", signal });
         const body = await response.json().catch(() => undefined);
+        // An older Agent returns this JSON for unknown methods. A missing gateway route is a different 404.
+        if (response.status === 404 && path.startsWith("files/") && body?.error === "Not found") {
+          throw new Error("当前云端 Agent 不支持文件浏览，请升级该环境的 Agent 后重试。");
+        }
         if (!response.ok) throw responseError(response.status, typeof body?.error === "string" ? body.error : undefined);
         if (!body || typeof body !== "object") throw new TemporaryFailure("网关没有返回完整的云端响应。");
         return body;
@@ -157,6 +161,7 @@ export async function connectCloudHost(environmentId: string, connection: CloudC
       }),
     },
     projects: methods("projects"),
+    files: methods("files"),
     conversations: {
       ...methods("conversations"),
       subscribe: (handler) => subscribe((message) => {

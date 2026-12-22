@@ -85,7 +85,7 @@ type MermaidPanelProps = DiagramView & ReturnType<typeof useMermaidPreview> & {
 function MermaidPanel({ code, frame, failed, mode, setMode, ...panel }: MermaidPanelProps) {
   const { fullscreen } = panel;
   const image = frame?.image;
-  const view = useDiagramViewport(image, fullscreen);
+  const view = useDiagramViewport(image, fullscreen ? "fullscreen" : "inline");
 
   return (
     <DiagramPanel

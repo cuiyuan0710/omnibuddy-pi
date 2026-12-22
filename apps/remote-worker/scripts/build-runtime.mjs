@@ -41,6 +41,7 @@ try {
   await mkdir(staging, { recursive: true });
   await mkdir(outputDirectory, { recursive: true });
   await cp(join(root, "worker.mjs"), join(staging, "worker.mjs"));
+  await cp(join(root, "..", "..", "packages", "project-store", "src", "workspace-files.ts"), join(staging, "workspace-files.ts"));
   await cp(join(root, "..", "..", "packages", "agent-pi", "src", "transcript.ts"), join(staging, "transcript.ts"));
   await cp(join(root, "..", "..", "packages", "agent-pi", "resources.mjs"), join(staging, "resources.mjs"));
   await cp(join(root, "..", "..", "packages", "agent-pi", "plugins"), join(staging, "plugins"), { recursive: true });

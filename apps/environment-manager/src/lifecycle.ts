@@ -1,5 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { Containers } from "./docker.ts";
-import type { Gateway } from "./gateway.ts";
+import { GatewayUnavailable, type Gateway } from "./gateway.ts";
 import { QuotaViolation } from "./storage.ts";
 import type { Environment, EnvironmentStore } from "./store.ts";
 
@@ -104,6 +105,11 @@ export async function reconcile(env: Environment, store: EnvironmentStore, docke
   store.observed(env, "ready", current.id, null, current.imageId);
 }
 
+// Mandatory replacements can already be in progress when deploy.sh requests an upgrade.
+export function applyingRelease(env: Environment, image: string) {
+  return env.status === "rebuilding" || (env.status === "starting" && !env.imageId && env.image === image);
+}
+
 export function watchEnvironments(store: EnvironmentStore, docker: Containers, gateway: Gateway) {
   const active = new Map<string, Promise<void>>();
   function run(env: Environment) {
@@ -111,8 +117,12 @@ export function watchEnvironments(store: EnvironmentStore, docker: Containers, g
     const pending = reconcile(env, store, docker, gateway).catch((error: unknown) => {
       const reason = error instanceof Error ? error.message : String(error);
       if (reason !== env.error) console.error(env.id, reason);
-      if (env.upgradingSince) store.restore(env, reason);
-      else store.observed(env, "failed", store.get(env.id)?.containerId ?? null, reason);
+      const containerId = store.get(env.id)?.containerId ?? null;
+      if (error instanceof GatewayUnavailable && env.desired === "running") {
+        // Recheck on the next tick. An in-progress rollout still has its 90s rollback deadline.
+        store.observed(env, "starting", containerId, reason);
+      } else if (env.upgradingSince) store.restore(env, reason);
+      else store.observed(env, "failed", containerId, reason);
     }).finally(() => active.delete(env.id));
     active.set(env.id, pending);
   }
@@ -126,8 +136,21 @@ export function watchEnvironments(store: EnvironmentStore, docker: Containers, g
   }
   scan();
   const timer = setInterval(scan, 2000);
-  return async () => {
-    clearInterval(timer);
-    await Promise.all(active.values());
+  return {
+    // Wait for the old Agent's route before checking activity. Never repeat a replacement command.
+    async waitForUpgradeCheck(id: string) {
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline) {
+        const env = store.get(id);
+        if (!env || env.desired !== "running" || applyingRelease(env, docker.image)) return true;
+        if (!active.has(id) && env.status !== "starting") return true;
+        await delay(500);
+      }
+      return false;
+    },
+    async stop() {
+      clearInterval(timer);
+      await Promise.all(active.values());
+    },
   };
 }

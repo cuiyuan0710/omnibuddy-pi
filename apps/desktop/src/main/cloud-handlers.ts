@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCloudConnection } from "@omnibuddy/remote";
 import { isCloudEnvironmentId, parseCloudOrigin } from "@omnibuddy/contracts";
-import { CLOUD_EVENT_CHANNEL, CLOUD_INFO_CHANNEL, CLOUD_LISTEN_CHANNEL, CLOUD_REQUEST_CHANNEL, CLOUD_USAGE_CHANNEL } from "../shared/ipc";
+import { CLOUD_EVENT_CHANNEL, CLOUD_INFO_CHANNEL, CLOUD_LISTEN_CHANNEL, CLOUD_MEDIA_OPEN_CHANNEL, CLOUD_REQUEST_CHANNEL, CLOUD_USAGE_CHANNEL } from "../shared/ipc";
+import { openMediaStream } from "./workspace-media";
 
 function owner(event: IpcMainInvokeEvent | IpcMainEvent) {
   const window = BrowserWindow.fromWebContents(event.sender);
@@ -70,6 +71,12 @@ export function registerCloudHandlers(home: string) {
       sender.off("did-start-loading", cleanup);
       unsubscribe();
     } });
+  });
+  ipcMain.handle(CLOUD_MEDIA_OPEN_CHANNEL, (event, scope, path, preview, id: string) => {
+    const sender = owner(event);
+    const client = clients.get(sender);
+    const connection = client?.id === id ? client.connection : connect(id);
+    return openMediaStream(sender, preview, (range) => connection.request("files", "readMediaRange", [scope, path, range]) as Promise<string>);
   });
   ipcMain.handle(CLOUD_REQUEST_CHANNEL, (event, id: string, group: string, method: string, args: unknown[]) => {
     const client = clients.get(owner(event));

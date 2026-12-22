@@ -30,12 +30,12 @@ RUN cc -O2 -Wall -Wextra -Werror /tmp/exec.c -lseccomp -o /agent-exec
 FROM node:24-bookworm-slim
 ENV NODE_ENV=production HOME=/home/node
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends nftables util-linux libseccomp2 \
+  && apt-get install -y --no-install-recommends nftables util-linux libseccomp2 git \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=isolation /agent-exec /usr/local/bin/
 COPY apps/agent-server/isolation/outbound.nft /etc/omnibuddy.nft
 COPY apps/agent-server/isolation/start.sh /usr/local/bin/agent-start
-RUN sed -i 's/\r$//' /usr/local/bin/agent-start && chmod 755 /usr/local/bin/agent-start
+RUN sed -i 's/\r$//' /usr/local/bin/agent-start /etc/omnibuddy.nft && chmod 755 /usr/local/bin/agent-start
 WORKDIR /opt/omnibuddy
 COPY --from=deps /opt/omnibuddy/node_modules ./node_modules
 WORKDIR /opt/omnibuddy/apps/agent-server

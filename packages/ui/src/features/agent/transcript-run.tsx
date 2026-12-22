@@ -8,6 +8,7 @@ import { Reasoning, ReasoningContent, ReasoningTrigger, useReasoning } from "@/c
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { markdownPlugins, MarkdownPluginsContext } from "@/plugins";
 import { responseComponents } from "./response-blocks";
+import { fileLinkTags, FileNavigationContext } from "./response-file-links";
 import { transcriptRows } from "./transcript";
 
 const headingStyle = "py-0.5 text-sm text-muted-foreground";
@@ -124,6 +125,7 @@ const ReasoningHeader = memo(function ReasoningHeader({ text }: { text: string }
 
 function Rows({ rows }: { rows: ReturnType<typeof transcriptRows>["process"] }) {
   const plugins = useContext(MarkdownPluginsContext);
+  const navigation = useContext(FileNavigationContext);
   return rows.map((row) => {
     if (row.type === "tools") return <ToolGroup key={row.key} tools={row.tools} />;
     if (row.type === "reasoning") {
@@ -138,6 +140,8 @@ function Rows({ rows }: { rows: ReturnType<typeof transcriptRows>["process"] }) 
       <div key={row.key} className="assistant-response min-w-0">
         <MessageResponse
           components={responseComponents}
+          allowedTags={navigation && fileLinkTags}
+          remarkPlugins={navigation?.remarkPlugins}
           plugins={plugins}
           className="h-auto min-w-0 leading-7 [overflow-wrap:anywhere]"
           mode={row.streaming ? "streaming" : "static"}

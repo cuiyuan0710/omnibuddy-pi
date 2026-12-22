@@ -4,10 +4,23 @@ interface ServiceEntry {
   Service: { ID: string; Address: string; Port: number };
 }
 
+export class GatewayUnavailable extends Error {}
+
+// During a Compose upgrade the manager can start before APISIX or Consul accepts connections.
+async function serviceRequest(service: string, url: string, init: RequestInit) {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    const code = (error as { cause?: { code?: string } }).cause?.code;
+    const reason = code ?? (error instanceof Error ? error.message : String(error));
+    throw new GatewayUnavailable(`${service} ${init.method ?? "GET"} ${new URL(url).pathname}: ${reason}`, { cause: error });
+  }
+}
+
 export function createGateway(consul: string, admin: string, gateway: string, key: string) {
   async function route(id: string, config?: object) {
     const method = config ? "PUT" : "DELETE";
-    const response = await fetch(`${admin}/apisix/admin/routes/${id}`, {
+    const response = await serviceRequest("APISIX", `${admin}/apisix/admin/routes/${id}`, {
       method,
       headers: { "X-API-KEY": key, "Content-Type": "application/json" },
       body: JSON.stringify(config),
@@ -21,7 +34,7 @@ export function createGateway(consul: string, admin: string, gateway: string, ke
 
   // The deployment health check also restores this shared route after an etcd reset.
   async function ensureUsageRoute() {
-    const response = await fetch(`${admin}/apisix/admin/routes/cloud-usage`, {
+    const response = await serviceRequest("APISIX", `${admin}/apisix/admin/routes/cloud-usage`, {
       headers: { "X-API-KEY": key }, signal: AbortSignal.timeout(2000),
     });
     await response.body?.cancel();
@@ -37,7 +50,7 @@ export function createGateway(consul: string, admin: string, gateway: string, ke
   // Only the manager writes the service catalog. Never trust a runtime to
   // supply a service name, address, URL, or another environment's instance ID.
   async function updateService(path: string, service?: object) {
-    const response = await fetch(`${consul}/v1/agent/service/${path}`, {
+    const response = await serviceRequest("Consul", `${consul}/v1/agent/service/${path}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(service), signal: AbortSignal.timeout(3000),
     });
@@ -66,7 +79,7 @@ export function createGateway(consul: string, admin: string, gateway: string, ke
   async function healthyInstance(id: string, address: string) {
     const instance = await discover(id, address);
     if (!instance) return undefined;
-    const response = await fetch(`${consul}/v1/health/service/${id}?passing=true`, {
+    const response = await serviceRequest("Consul", `${consul}/v1/health/service/${id}?passing=true`, {
       signal: AbortSignal.timeout(3000),
     });
     if (!response.ok) throw new Error(`Consul health: HTTP ${response.status}`);
@@ -76,7 +89,7 @@ export function createGateway(consul: string, admin: string, gateway: string, ke
       return service.ID;
     }
     // Re-registering on each pass would continually reset a pending health check.
-    const current = await fetch(`${consul}/v1/agent/service/${instance}`, { signal: AbortSignal.timeout(3000) });
+    const current = await serviceRequest("Consul", `${consul}/v1/agent/service/${instance}`, { signal: AbortSignal.timeout(3000) });
     if (!current.ok && current.status !== 404) throw new Error(`Consul service: HTTP ${current.status}`);
     const registered = current.ok ? await current.json() as ServiceEntry["Service"] : undefined;
     if (!current.ok) await current.body?.cancel();
@@ -93,7 +106,7 @@ export function createGateway(consul: string, admin: string, gateway: string, ke
   }
 
   async function deregister(id: string) {
-    const response = await fetch(`${consul}/v1/health/service/${id}`, { signal: AbortSignal.timeout(3000) });
+    const response = await serviceRequest("Consul", `${consul}/v1/health/service/${id}`, { signal: AbortSignal.timeout(3000) });
     if (!response.ok) throw new Error(`Consul health: HTTP ${response.status}`);
     for (const { Service } of await response.json() as ServiceEntry[]) {
       if (Service.ID.startsWith(id + "-")) await updateService(`deregister/${encodeURIComponent(Service.ID)}`);
@@ -101,7 +114,7 @@ export function createGateway(consul: string, admin: string, gateway: string, ke
   }
 
   async function isRouted(id: string, instanceId: string, origin?: string) {
-    const response = await fetch(`${gateway}/api/environments/${id}/info`, {
+    const response = await serviceRequest("APISIX", `${gateway}/api/environments/${id}/info`, {
       headers: origin ? { Origin: origin } : undefined,
       signal: AbortSignal.timeout(3000),
     });
@@ -130,7 +143,7 @@ export function createGateway(consul: string, admin: string, gateway: string, ke
     async check() {
       const [ready, leader] = await Promise.all([
         ensureUsageRoute(),
-        fetch(`${consul}/v1/status/leader`, { signal: AbortSignal.timeout(2000) }),
+        serviceRequest("Consul", `${consul}/v1/status/leader`, { signal: AbortSignal.timeout(2000) }),
       ]);
       return ready && leader.ok && Boolean(await leader.json());
     },

@@ -14,6 +14,7 @@ const runtime: UiRuntime = {
   windowControls: window.omniBuddy.windowControls,
   platform: window.omniBuddy.platform,
   projects: window.omniBuddy.projects,
+  files: window.omniBuddy.files,
   conversations: window.omniBuddy.conversations,
   modelSettings: window.omniBuddy.modelSettings,
   resourceSettings: window.omniBuddy.resourceSettings,

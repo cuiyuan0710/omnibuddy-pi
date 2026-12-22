@@ -4,6 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { appConfig } from "../../app.config.js";
+import { materialIconNames, pdfAssets, uiPublicDir } from "../../packages/ui/vite-assets.js";
 import { devHeader, devId, host, port } from "./dev-server.js";
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (character) => ({
@@ -19,17 +20,23 @@ const proxy = { "/api/environments/": { target: gateway, ws: true, changeOrigin:
 
 export default defineConfig({
   base: "./",
+  publicDir: uiPublicDir,
   define: {
     __APP_VERSION__: JSON.stringify(appConfig.version),
+    __MATERIAL_ICON_NAMES__: JSON.stringify(materialIconNames),
   },
   resolve: {
     // ui 包内部使用 `@/` 别名指向自己的源码。
-    alias: {
-      "@": fileURLToPath(new URL("../../packages/ui/src/", import.meta.url)),
-    },
+    alias: [
+      { find: "@", replacement: fileURLToPath(new URL("../../packages/ui/src/", import.meta.url)) },
+      // Older browsers need PDF.js's compatibility helpers in both the page and the worker.
+      { find: /^pdfjs-dist$/, replacement: "pdfjs-dist/legacy/build/pdf.mjs" },
+      { find: /^pdfjs-dist\/(build\/pdf\.worker\.min|web\/pdf_viewer)\.mjs(?=\?|$)/, replacement: "pdfjs-dist/legacy/$1.mjs" },
+    ],
     // workspace 里 ui 包自带一份 react，避免两个实例导致 hooks 失效。
     dedupe: ["react", "react-dom"],
   },
+  optimizeDeps: { exclude: ["pdfjs-dist"] },
   plugins: [
     {
       name: "omnibuddy-display-name",
@@ -38,6 +45,7 @@ export default defineConfig({
       },
     },
     react(),
+    pdfAssets(),
     tailwindcss(),
   ],
   server: {

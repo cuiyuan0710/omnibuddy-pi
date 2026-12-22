@@ -206,7 +206,7 @@ export async function createAgent(agentDir: string, workspace: string, publish: 
     },
   };
 
-  const api: CloudApi = { projects: catalog.projects, conversations, models, resources };
+  const api: CloudApi = { projects: catalog.projects, files: catalog.files, conversations, models, resources };
   return {
     api,
     async write(path: string, args: unknown[], requestId: string | undefined, invoke: () => Promise<unknown>) {

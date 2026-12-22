@@ -1,50 +1,9 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useState, type RefObject } from "react";
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import type { StickToBottomContext } from "use-stick-to-bottom";
 import { AppIcon } from "@/components/app/app-icon";
 import { Button } from "@/components/ui/button";
-
-const MATCH = "conversation-match";
-const CURRENT = "conversation-current";
-
-// Inline Markdown and syntax highlighting can split one match across several text nodes.
-function findMatches(content: HTMLElement, query: string) {
-  const expression = new RegExp(query.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&"), "giu");
-  const ranges: Range[] = [];
-  let block: Element | null = null;
-  let nodes: Text[] = [];
-
-  function flush() {
-    const text = nodes.map((node) => node.data).join("");
-    let index = 0;
-    let offset = 0;
-    for (const match of text.matchAll(expression)) {
-      const start = match.index;
-      const end = start + match[0].length;
-      while (offset + nodes[index].length <= start) offset += nodes[index++].length;
-      const range = new Range();
-      range.setStart(nodes[index], start - offset);
-      while (offset + nodes[index].length < end) offset += nodes[index++].length;
-      range.setEnd(nodes[index], end - offset);
-      ranges.push(range);
-    }
-    nodes = [];
-  }
-
-  for (const message of content.querySelectorAll(".is-user .chat-text, .assistant-response")) {
-    const walker = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const parent = node.parentElement;
-      if (!parent || parent.closest('button, svg, [hidden], [aria-hidden="true"], .sr-only, .katex-mathml')) continue;
-      const next = parent.closest("p, div, pre, li, th, td, h1, h2, h3, h4, h5, h6");
-      if (next !== block) flush();
-      block = next;
-      nodes.push(node as Text);
-    }
-  }
-  flush();
-  return ranges;
-}
+import { useTextSearch } from "./use-text-search";
 
 function revealMatch(context: StickToBottomContext, range: Range) {
   const viewport = context.scrollRef.current;
@@ -78,61 +37,13 @@ const control = "rounded-md text-muted-foreground transition-none hover:bg-foreg
 
 export function ConversationSearch({ input, conversation, onClose }: SearchProps) {
   const [query, setQuery] = useState("");
-  const [count, setCount] = useState(0);
-  const [current, setCurrent] = useState(0);
-  const ranges = useRef<Range[]>([]);
-  const selected = useRef(0);
-
-  function select(index: number, scroll: boolean) {
-    const range = ranges.current[index];
-    selected.current = index;
-    setCurrent(index);
-    if (typeof Highlight !== "undefined") {
-      if (range) {
-        const active = new Highlight(range);
-        active.priority = 1;
-        CSS.highlights.set(CURRENT, active);
-      } else CSS.highlights.delete(CURRENT);
-    }
-    if (range && conversation.current && scroll) revealMatch(conversation.current, range);
-  }
-
-  useLayoutEffect(() => {
-    const content = conversation.current?.contentRef.current;
-    if (!content || !query) {
-      setCount(0);
-      return;
-    }
-    let timer: number | undefined;
-    function refresh() {
-      timer = undefined;
-      const firstMatch = !ranges.current.length;
-      ranges.current = findMatches(content!, query);
-      setCount(ranges.current.length);
-      if (typeof Highlight !== "undefined") {
-        const matches = new Highlight();
-        for (const range of ranges.current) matches.add(range);
-        CSS.highlights.set(MATCH, matches);
-      }
-      select(Math.min(selected.current, Math.max(0, ranges.current.length - 1)), firstMatch);
-    }
-    refresh();
-    const observer = new MutationObserver(() => {
-      if (timer === undefined) timer = window.setTimeout(refresh, 120);
-    });
-    observer.observe(content, { subtree: true, childList: true, characterData: true });
-    return () => {
-      observer.disconnect();
-      window.clearTimeout(timer);
-      ranges.current = [];
-      selected.current = 0;
-      CSS.highlights?.delete(MATCH);
-      CSS.highlights?.delete(CURRENT);
-    };
-  }, [conversation, query]);
+  const { count, current, move: moveMatch } = useTextSearch("conversation", query,
+    () => conversation.current?.contentRef.current,
+    (range) => { if (conversation.current) revealMatch(conversation.current, range); },
+  );
 
   function move(direction: number) {
-    if (count) select((selected.current + direction + count) % count, true);
+    moveMatch(direction);
     input.current?.focus();
   }
 
