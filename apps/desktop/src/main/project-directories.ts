@@ -1,7 +1,7 @@
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, posix as posixPath } from "node:path";
 import type { RemoteWorkspaceSummary, WorkspaceProject } from "@omnibuddy/contracts";
-import { openProjectStore } from "@omnibuddy/project-store";
+import { isProjectId, openProjectStore } from "@omnibuddy/project-store";
 
 async function readLegacyBookmarks(home: string): Promise<WorkspaceProject[]> {
   let source: string;
@@ -29,6 +29,9 @@ export async function openProjectDirectories(home: string) {
   }
 
   return {
+    db: store.db,
+    home,
+    conversations: store.conversations,
     list: store.list,
     get: store.get,
     rename: store.rename,
@@ -43,7 +46,8 @@ export async function openProjectDirectories(home: string) {
       if (!hostId.trim() || !isRemoteWorkspacePath(workspace.path, workspace.name)) {
         throw new Error("远程工作目录信息无效");
       }
-      return store.open(workspace.name, workspace.path, hostId);
+      const folder = posixPath.basename(workspace.path);
+      return store.open(workspace.name, workspace.path, hostId, isProjectId(folder) ? folder : undefined);
     },
   };
 }
@@ -61,7 +65,8 @@ function isWorkspaceProject(value: unknown): value is WorkspaceProject {
 }
 
 function isRemoteWorkspacePath(path: string, name: string): boolean {
-  return Boolean(name.trim()) && name !== "." && name !== ".." &&
-    !/[\\/\0-\x1f\x7f]/u.test(name) && Buffer.byteLength(name, "utf8") <= 255 &&
-    posixPath.isAbsolute(path) && posixPath.normalize(path) === path && posixPath.basename(path) === name;
+  const folder = posixPath.basename(path);
+  return Boolean(name.trim()) && !/[\x00-\x1f\x7f]/u.test(name) &&
+    posixPath.isAbsolute(path) && posixPath.normalize(path) === path && !path.endsWith("/") &&
+    !/[\\\x00-\x1f\x7f]/u.test(folder) && (isProjectId(folder) || folder === name);
 }

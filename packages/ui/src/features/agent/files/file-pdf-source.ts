@@ -1,21 +1,15 @@
 import type { WorkspaceFilePreview, WorkspaceFileRange } from "@omnibuddy/contracts";
 import { pdfjs } from "react-pdf";
+import { decodeDocumentChunk } from "./file-document-source";
 
 export type PdfPreview = Extract<WorkspaceFilePreview, { kind: "pdf" }>;
-
-function decode(data: string) {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
 
 export function pdfSource(
   preview: PdfPreview,
   read: (range: WorkspaceFileRange) => Promise<string>,
   onError: (reason: unknown) => void,
 ) {
-  const data = decode(preview.data);
+  const data = decodeDocumentChunk(preview.data);
   const rangeChunkSize = data.length;
   if (rangeChunkSize === preview.size) return { data };
 
@@ -30,7 +24,7 @@ export function pdfSource(
       for (let start = begin; start < end; start += rangeChunkSize) {
         if (aborted) return;
         const stop = Math.min(start + rangeChunkSize, end);
-        const bytes = decode(await read({ version: preview.version, start, end: stop }));
+        const bytes = decodeDocumentChunk(await read({ version: preview.version, start, end: stop }));
         if (bytes.length !== stop - start) throw new Error("PDF 数据不完整，请重新读取");
         result.set(bytes, start - begin);
       }

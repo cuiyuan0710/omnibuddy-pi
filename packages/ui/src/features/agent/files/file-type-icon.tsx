@@ -62,10 +62,11 @@ const extensionIcons = iconAliases({
   settings: ["cfg", "conf", "ini"],
   snapcraft: ["snap"],
   storybook: ["sb"],
-  table: ["csv", "tsv", "xls", "xlsx"],
+  table: ["csv", "tsv"],
   typescript: ["cts", "mts", "ts"],
   video: ["avi", "m4v", "mkv", "mov", "mp4", "ogv", "webm"],
   word: ["doc", "docx"],
+  xlsx: ["xls", "xlsm", "xlsx"],
   yaml: ["yml"],
   zip: ["7z", "bz2", "gz", "rar", "tar", "tgz", "xz"],
 });

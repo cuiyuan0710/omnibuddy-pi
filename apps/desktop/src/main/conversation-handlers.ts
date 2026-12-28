@@ -3,19 +3,24 @@ import { mkdir } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { BrowserWindow, ipcMain } from "electron";
 import type { IpcMainInvokeEvent } from "electron";
-import type { AgentEventEnvelope, AgentRunRequest, ConversationEvent, ConversationSummary } from "@omnibuddy/contracts";
-import { createPiSessionRecord, listAllPiSessions, listPiSessionMessages, listPiSessions, PiAgentRunner, PiRunTranscript, type PiSessionRecord } from "@omnibuddy/agent-pi";
+import type { AgentEventEnvelope, AgentRunRequest, ConversationEvent, ConversationSummary, ConversationUpdate } from "@omnibuddy/contracts";
+import { openAttachmentStore } from "@omnibuddy/project-store/attachments";
+import { ATTACHMENT_METHODS, attachmentPolicy, parseAgentPrompt, type AttachmentControls, type AttachmentDraft } from "@omnibuddy/contracts";
+import { createPiSessionRecord, findPiSessionFile, listAllPiSessions, listPiSessionMessages, listPiSessions, PiAgentRunner, piPromptTitle, PiRunTranscript, type PiSessionRecord } from "@omnibuddy/agent-pi";
 import {
+  ATTACHMENT_CHANNEL,
   CONVERSATION_ABORT_CHANNEL,
   CONVERSATION_CREATE_CHANNEL,
   CONVERSATION_HISTORY_CHANNEL,
   CONVERSATION_EVENT_CHANNEL,
   CONVERSATION_LIST_CHANNEL,
+  CONVERSATION_UPDATE_CHANNEL,
   CONVERSATION_REMOVE_CHANNEL,
   CONVERSATION_LIST_MODELS_CHANNEL,
   CONVERSATION_GET_MODEL_SETTINGS_CHANNEL,
   CONVERSATION_SET_MODEL_SETTINGS_CHANNEL,
   CONVERSATION_GET_CONTEXT_USAGE_CHANNEL,
+  CONVERSATION_COMPACT_CHANNEL,
   CONVERSATION_START_CHANNEL,
 } from "../shared/ipc.js";
 import type { ProjectDirectories } from "./project-directories.js";
@@ -61,7 +66,7 @@ function toConversationSummary(
     id: session.id,
     cwd: session.cwd,
     ...(hostId ? { hostId } : {}),
-    title: session.name || session.firstMessage || "新对话",
+    title: session.name || piPromptTitle(session.firstMessage) || "新对话",
     createdAt: session.created.getTime(),
     modifiedAt: session.modified.getTime(),
   };
@@ -76,12 +81,25 @@ export function registerConversationHandlers(
   projects: ProjectDirectories,
   remoteHosts: RemoteHostManager,
 ): { dispose(): Promise<void>; invalidateModelSettings(): Promise<void>; invalidateResources(): Promise<void> } {
+  // Pi lazily persists local sessions. Keep the binding available until its first message.
+  const created = new Map<string, string>();
+  const attachments = openAttachmentStore(projects.db, join(projects.home, "attachments"), attachmentPolicy, async ({ sessionId, cwd }) => {
+    if (created.get(sessionId) !== cwd && !findPiSessionFile({ agentDir: piAgentDir, cwd }, sessionId)) {
+      throw new Error("会话不存在或与工作目录不匹配。");
+    }
+  });
+  ipcMain.handle(ATTACHMENT_CHANNEL, async (event, method: keyof AttachmentControls, input: unknown, hostId?: unknown) => {
+    assertOwningWindow(event);
+    if (!ATTACHMENT_METHODS.includes(method)) throw new Error("附件操作无效。");
+    if (hostId !== undefined) return remoteHosts.attachment(requiredString(hostId, "主机 ID"), method, input);
+    return Reflect.apply(attachments.controls[method], attachments.controls, [input]);
+  });
   const localRunner = new PiAgentRunner((_, cwd) => ({
     cwd,
     agentDir: piAgentDir,
     resourcesDir: resourceAgentDir,
     builtinSkillsDir,
-  }));
+  }), attachments.prepare);
   const activeRuns = new Map<string, { hostId?: string; sessionId: string; transcript: PiRunTranscript }>();
 
   function resolveCwd(projectId: string): string {
@@ -108,8 +126,10 @@ export function registerConversationHandlers(
     const id = requiredString(sessionId, "会话 ID");
     const workingDirectory = requiredString(cwd, "工作目录");
     const selection = parseModelSelection(settings);
-    if (hostId === undefined) return localRunner.setModelSettings(id, workingDirectory, selection);
-    return remoteHosts.setModelSettings(requiredString(hostId, "主机 ID"), workingDirectory, id, selection);
+    const host = hostId === undefined ? undefined : requiredString(hostId, "主机 ID");
+    if (host) await remoteHosts.setModelSettings(host, workingDirectory, id, selection);
+    else await localRunner.setModelSettings(id, workingDirectory, selection);
+    sendConversationEvent(event, { type: "context_changed", sessionId: id, hostId: host });
   });
   ipcMain.handle(CONVERSATION_GET_CONTEXT_USAGE_CHANNEL, async (event, sessionId: unknown, cwd: unknown, hostId?: unknown) => {
     assertOwningWindow(event);
@@ -118,6 +138,20 @@ export function registerConversationHandlers(
     return hostId === undefined
       ? localRunner.getContextUsage(id, workingDirectory)
       : remoteHosts.getContextUsage(requiredString(hostId, "主机 ID"), workingDirectory, id);
+  });
+  ipcMain.handle(CONVERSATION_COMPACT_CHANNEL, async (event, sessionId: unknown, cwd: unknown, instructions?: unknown, hostId?: unknown) => {
+    assertOwningWindow(event);
+    const id = requiredString(sessionId, "会话 ID");
+    const workingDirectory = requiredString(cwd, "工作目录");
+    const host = hostId === undefined ? undefined : requiredString(hostId, "主机 ID");
+    if (instructions !== undefined && typeof instructions !== "string") throw new Error("压缩要求必须是文本。");
+    const onStart = () => sendConversationEvent(event, { type: "manual_compaction_start", sessionId: id, hostId: host });
+    const result = host
+      ? await remoteHosts.compact(host, workingDirectory, id, instructions, onStart)
+      : await localRunner.compact(id, workingDirectory, instructions, onStart);
+    if ("skipped" in result) return result;
+    sendConversationEvent(event, { type: "context_changed", sessionId: id, hostId: host, manualCompaction: result });
+    return result;
   });
 
   ipcMain.handle(CONVERSATION_LIST_CHANNEL, async (event, projectId?: unknown, hostId?: unknown, remoteCwd?: unknown): Promise<ConversationSummary[]> => {
@@ -143,29 +177,41 @@ export function registerConversationHandlers(
       }
       return [...sessionsById.values()]
         .sort((left, right) => right.modified.getTime() - left.modified.getTime())
-        .map((session) => toConversationSummary(session));
+        .map((session) => projects.conversations.apply(toConversationSummary(session)));
     }
     const cwd = resolveCwd(projectId);
     const sessions = await listPiSessions({ cwd, agentDir: piAgentDir });
-    return sessions.map((session) => toConversationSummary(session));
+    return sessions.map((session) => projects.conversations.apply(toConversationSummary(session)));
   });
 
-  ipcMain.handle(CONVERSATION_CREATE_CHANNEL, async (event, projectId?: unknown, hostId?: unknown, remoteCwd?: unknown): Promise<ConversationSummary> => {
+  ipcMain.handle(CONVERSATION_CREATE_CHANNEL, async (event, projectId?: unknown, hostId?: unknown, remoteCwd?: unknown, reservation?: AttachmentDraft): Promise<ConversationSummary> => {
     assertOwningWindow(event);
     if (projectId !== undefined && typeof projectId !== "string") throw new Error("项目参数无效");
     if (hostId !== undefined) {
       const id = requiredString(hostId, "主机 ID");
       const cwd = requiredString(remoteCwd, "远端项目目录");
-      return { ...(await remoteHosts.createSession(id, cwd) as ConversationSummary), hostId: id };
+      return { ...(await remoteHosts.createSession(id, cwd, reservation) as ConversationSummary), hostId: id };
     }
-    if (!projectId) {
-      const sessionId = randomUUID();
-      const cwd = join(dailyCwd, "workspaces", sessionId);
-      await mkdir(cwd, { recursive: true });
-      return toConversationSummary(await createPiSessionRecord({ cwd, agentDir: piAgentDir }, sessionId));
+    return attachments.create(reservation, async (sessionId) => {
+      const cwd = projectId ? resolveCwd(projectId) : join(dailyCwd, "workspaces", sessionId);
+      if (!projectId) await mkdir(cwd, { recursive: true });
+      const summary = toConversationSummary(await createPiSessionRecord({ cwd, agentDir: piAgentDir }, sessionId));
+      created.set(sessionId, summary.cwd);
+      return summary;
+    });
+  });
+
+  ipcMain.handle(CONVERSATION_UPDATE_CHANNEL, async (event, sessionId: unknown, cwd: unknown, changes: ConversationUpdate, hostId?: unknown) => {
+    assertOwningWindow(event);
+    const id = requiredString(sessionId, "会话 ID");
+    const workingDirectory = requiredString(cwd, "工作目录");
+    if (hostId !== undefined) {
+      return remoteHosts.updateSession(requiredString(hostId, "主机 ID"), workingDirectory, id, changes);
     }
-    const cwd = resolveCwd(projectId);
-    return toConversationSummary(await createPiSessionRecord({ cwd, agentDir: piAgentDir }));
+    if (!findPiSessionFile({ agentDir: piAgentDir, cwd: workingDirectory }, id)) {
+      throw new Error("会话不存在或与工作目录不匹配。");
+    }
+    projects.conversations.update(id, workingDirectory, changes);
   });
 
   ipcMain.handle(CONVERSATION_REMOVE_CHANNEL, async (event, sessionId: unknown, cwd: unknown, hostId?: unknown): Promise<void> => {
@@ -177,6 +223,9 @@ export function registerConversationHandlers(
       return;
     }
     await localRunner.removeSession(id, workingDirectory);
+    created.delete(id);
+    attachments.remove(id, workingDirectory);
+    projects.conversations.remove(id, workingDirectory);
   });
 
   ipcMain.handle(CONVERSATION_HISTORY_CHANNEL, async (event, sessionId: unknown, cwd: unknown, hostId?: unknown) => {
@@ -187,13 +236,7 @@ export function registerConversationHandlers(
     const runs = hostId !== undefined
       ? await remoteHosts.getSessionHistory(requiredString(hostId, "主机 ID"), workingDirectory, id)
       : await listPiSessionMessages({ cwd: workingDirectory, agentDir: piAgentDir }, id);
-    if (active) {
-      const live = active.transcript.run;
-      const last = runs.at(-1);
-      if (last && (last.id === live.id || last.startedAt === live.startedAt || (!last.startedAt && last.prompt === live.prompt))) runs.pop();
-      runs.push(live);
-    }
-    return runs;
+    return active ? active.transcript.mergeHistory(runs) : runs;
   });
 
   ipcMain.handle(CONVERSATION_START_CHANNEL, async (event, value: unknown): Promise<{ runId: string }> => {
@@ -204,14 +247,14 @@ export function registerConversationHandlers(
       sessionId: requiredString(input.sessionId, "会话 ID"),
       requestId: randomUUID(),
       cwd: requiredString(input.cwd, "工作目录"),
-      prompt: requiredString(input.prompt, "消息内容"),
+      ...parseAgentPrompt(input.prompt, input.attachments),
     };
     const hostId = input.hostId === undefined ? undefined : requiredString(input.hostId, "主机 ID");
     const model = input.model === undefined ? undefined : parseModelSelection(input.model);
     const origin = { sessionId: request.sessionId, hostId };
     let transcript: PiRunTranscript | undefined;
     function start(runId: string) {
-      const projection = new PiRunTranscript(runId, request.prompt);
+      const projection = new PiRunTranscript(runId, request);
       sendConversationEvent(event, { ...origin, runId, type: "run", run: projection.run });
       return projection;
     }
@@ -224,7 +267,9 @@ export function registerConversationHandlers(
         const index = run.steps.length - 1;
         sendConversationEvent(event, { ...origin, runId, type, index, step: run.steps[index] });
       } else if (type === "run") sendConversationEvent(event, { ...origin, runId, type, run });
-      else if (type === "context_changed") sendConversationEvent(event, { ...origin, runId, type });
+      else if (type === "context_changed") sendConversationEvent(event, {
+        ...origin, runId, type, compactions: run.compactions, compactionError: transcript.compactionError,
+      });
     };
     const turn = { ...request, model };
     const handle = hostId ? await remoteHosts.startTurn(hostId, turn, onEvent) : await localRunner.startTurn(turn, onEvent);
@@ -235,7 +280,12 @@ export function registerConversationHandlers(
       .then((status) => sendConversationEvent(event, {
         ...origin, runId: handle.runId, type: "run", run: projection.finish(status),
       }))
-      .finally(() => activeRuns.delete(handle.runId));
+      .finally(() => {
+        activeRuns.delete(handle.runId);
+        if (!hostId && created.has(request.sessionId) && findPiSessionFile({ agentDir: piAgentDir, cwd: request.cwd }, request.sessionId)) {
+          created.delete(request.sessionId);
+        }
+      });
     return { runId: handle.runId };
   });
 
@@ -249,7 +299,7 @@ export function registerConversationHandlers(
   });
 
   return {
-    dispose: () => localRunner.dispose(),
+    dispose() { attachments.close(); return localRunner.dispose(); },
     invalidateModelSettings: () => localRunner.invalidateModelSettings(),
     invalidateResources: () => localRunner.invalidateResources(),
   };

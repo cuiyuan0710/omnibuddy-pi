@@ -30,6 +30,7 @@ export function createOmniResourceLoader(options: {
   agentDir: string;
   resourcesDir: string;
   builtinSkillsDir?: string;
+  onManualCompactionPrepared?: () => void;
   openUrl?: (url: string) => void | Promise<void>;
 }): Promise<{
   resourceLoader: DefaultResourceLoader;

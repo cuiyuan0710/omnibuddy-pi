@@ -2,8 +2,11 @@ import { createStore } from "zustand/vanilla";
 import { toast } from "sonner";
 import type {
   AgentModelSelection,
+  AgentPrompt,
   ConversationControls,
   ConversationSummary,
+  ConversationUpdate,
+  UiRuntime,
   WorkspaceProject,
 } from "@omnibuddy/contracts";
 
@@ -17,11 +20,21 @@ export function sameConversation(left: ConversationSummary, right?: Conversation
   return left.id === right?.id && left.cwd === right.cwd && left.hostId === right.hostId;
 }
 
+export function conversationDisplayTitle(conversation?: ConversationSummary, firstPrompt?: string) {
+  const name = conversation?.title.trim();
+  return name && (conversation?.hasCustomTitle || name !== "新对话") ? name : firstPrompt?.trim() || "新对话";
+}
+
 export function listConversations(controls: ConversationControls, project?: WorkspaceProject) {
   if (!project) return controls.list();
   return project.hostId
     ? controls.list(undefined, project.hostId, project.path)
     : controls.list(project.id);
+}
+
+export async function connectRemoteHost(remoteHosts: UiRuntime["remoteHosts"], hostId: string): Promise<boolean> {
+  const host = await remoteHosts?.connect(hostId);
+  return host?.status === "connected" && host.runtimeStatus === "ready" && !host.hostKeyVerification;
 }
 
 // Run events identify a session within its host. The project captured at submit
@@ -30,14 +43,62 @@ function sessionKey(hostId: string | undefined, sessionId: string) {
   return JSON.stringify([hostId, sessionId]);
 }
 
-export function createConversationLists(controls?: ConversationControls) {
+export function createConversationLists({ conversations: controls, projects, cloud, remoteHosts }: UiRuntime) {
+  const projectList = createStore<{ items: WorkspaceProject[]; status: "loading" | "loaded" | "error" }>(
+    () => ({ items: [], status: "loading" }),
+  );
   const groups = createStore<Record<string, Group>>(() => ({}));
   const runningSessions = createStore<ReadonlyMap<string, string>>(() => new Map());
   const requests = new Map<string, symbol>();
+  const remoteConnections = new Map<string, Promise<boolean>>();
   const active = new Map<string, ActiveTurn>();
+  let projectRequest = 0;
+
+  async function loadProjects() {
+    const request = ++projectRequest;
+    try {
+      const items = await projects?.list() ?? [];
+      if (request !== projectRequest) return;
+      projectList.setState({ items, status: "loaded" });
+      for (const project of items) {
+        if (!project.hostId && !groups.getState()[project.id]) void load(project);
+      }
+    } catch {
+      if (request !== projectRequest) return;
+      projectList.setState({ status: "error" });
+      toast.error("项目加载失败");
+    }
+  }
+
+  function addProject(project: WorkspaceProject) {
+    const { items } = projectList.getState();
+    if (!items.some((item) => item.id === project.id)) projectList.setState({ items: [...items, project] });
+    void load(project);
+  }
 
   function publish(id: string, status: LoadStatus, items = groups.getState()[id]?.items ?? []) {
     groups.setState({ [id]: { items, status } });
+  }
+
+  function connectRemoteProject(project: WorkspaceProject): Promise<boolean> {
+    const { hostId, id } = project;
+    if (!hostId) return Promise.resolve(false);
+    const pending = remoteConnections.get(id);
+    if (pending) return pending;
+    publish(id, "connecting");
+    const operation = connectRemoteHost(remoteHosts, hostId).then((ready) => {
+      if (!ready) {
+        publish(id, "unavailable");
+        return false;
+      }
+      return load(project);
+    }).catch(() => {
+      publish(id, "error");
+      toast.error(`无法连接远程项目「${project.name}」`);
+      return false;
+    }).finally(() => remoteConnections.delete(id));
+    remoteConnections.set(id, operation);
+    return operation;
   }
 
   async function load(project?: WorkspaceProject): Promise<boolean> {
@@ -50,14 +111,22 @@ export function createConversationLists(controls?: ConversationControls) {
     const request = Symbol();
     requests.set(id, request);
     try {
-      const saved = await listConversations(controls, project);
+      const saved = [...await listConversations(controls, project)];
       if (requests.get(id) !== request) return !!groups.getState()[id];
       // Pi creates the transcript lazily. An earlier read can still be missing
       // one or more conversations that were just started in this group.
-      const pending = [...active.values()]
-        .filter((turn) => turn.project?.id === project?.id)
-        .map((turn) => turn.conversation)
-        .filter((item) => !saved.some((other) => sameConversation(item, other)));
+      const pending: ConversationSummary[] = [];
+      for (const turn of active.values()) {
+        if (turn.project?.id !== project?.id) continue;
+        const index = saved.findIndex((item) => sameConversation(item, turn.conversation));
+        if (index < 0) pending.push(turn.conversation);
+        else {
+          // A cloud list refresh can arrive between session creation and the first message.
+          const item = saved[index];
+          const title = conversationDisplayTitle(item, turn.conversation.title);
+          if (title !== item.title) saved[index] = { ...item, title };
+        }
+      }
       publish(id, "loaded", [...pending.reverse(), ...saved]);
       return true;
     } catch {
@@ -71,6 +140,26 @@ export function createConversationLists(controls?: ConversationControls) {
     }
   }
 
+  async function update(id: string, conversation: ConversationSummary, changes: ConversationUpdate) {
+    if (!controls) throw new Error("当前环境不支持修改会话。");
+    await controls.update(conversation.id, conversation.cwd, changes, conversation.hostId);
+    const group = groups.getState()[id];
+    if (!group) return;
+    const patch = changes.title === undefined ? changes : { ...changes, hasCustomTitle: true };
+    const turn = active.get(sessionKey(conversation.hostId, conversation.id));
+    if (turn) turn.conversation = { ...turn.conversation, ...patch };
+    publish(id, group.status, group.items.map((item) =>
+      sameConversation(item, conversation) ? { ...item, ...patch } : item));
+    // A read started before the write may still have the previous title or archive state.
+    if (requests.has(id)) void load(projectList.getState().items.find((project) => project.id === id));
+  }
+
+  async function deleteConversation(id: string, conversation: ConversationSummary) {
+    if (!controls) throw new Error("当前环境不支持删除会话。");
+    await controls.remove(conversation.id, conversation.cwd, conversation.hostId);
+    remove(id, new Set([conversation.id]));
+  }
+
   function remove(id: string, deletedIds: Set<string>) {
     requests.delete(id);
     const items = groups.getState()[id]?.items ?? [];
@@ -78,6 +167,7 @@ export function createConversationLists(controls?: ConversationControls) {
   }
 
   function removeProject(id: string) {
+    projectList.setState(({ items }) => ({ items: items.filter((item) => item.id !== id) }));
     requests.delete(id);
     const next = { ...groups.getState() };
     delete next[id];
@@ -90,7 +180,7 @@ export function createConversationLists(controls?: ConversationControls) {
   async function startTurn(
     project: WorkspaceProject | undefined,
     conversation: ConversationSummary,
-    prompt: string,
+    message: AgentPrompt,
     model?: AgentModelSelection,
     requestId?: string,
   ) {
@@ -100,15 +190,19 @@ export function createConversationLists(controls?: ConversationControls) {
     const key = sessionKey(hostId, sessionId);
     if (active.has(key) || runningSessions.getState().has(key)) throw new Error("该对话正在运行中。");
     const id = project?.id ?? DAILY_CONVERSATION_GROUP;
-    const items = groups.getState()[id]?.items ?? [];
+    const group = groups.getState()[id];
+    const items = group?.items ?? [];
     const existing = items.find((item) => sameConversation(item, conversation));
-    const title = conversation.title && conversation.title !== "新对话" ? conversation.title : prompt;
-    const summary = existing ?? { ...conversation, title };
+    const original = existing ?? conversation;
+    const title = conversationDisplayTitle(original, message.prompt || message.attachments?.[0]?.name);
+    const summary = original.title === title ? original : { ...original, title };
     const turn: ActiveTurn = { project, conversation: summary, requestId };
     active.set(key, turn);
-    if (!existing) publish(id, "loaded", [summary, ...items]);
+    // The first optimistic row does not mean the saved tabs have finished loading.
+    if (!existing) publish(id, group?.status ?? "loaded", [summary, ...items]);
+    else if (existing !== summary) publish(id, group.status, items.map((item) => item === existing ? summary : item));
     try {
-      const handle = await controls.startTurn({ sessionId, cwd, hostId, prompt, model, ...(requestId && { requestId }) });
+      const handle = await controls.startTurn({ sessionId, cwd, hostId, ...message, model, ...(requestId && { requestId }) });
       turn.runId = handle.runId;
     } catch (error) {
       // A matching stream event is also an acknowledgement, even if HTTP timed out.
@@ -118,8 +212,10 @@ export function createConversationLists(controls?: ConversationControls) {
         // Only roll back our own optimistic row. Preserve saved history and
         // allow a list request already in progress to finish normally.
         const group = groups.getState()[id];
-        if (!existing && group?.items.includes(summary)) {
-          publish(id, group.status, group.items.filter((item) => item !== summary));
+        if (existing !== summary && group?.items.includes(summary)) {
+          publish(id, group.status, existing
+            ? group.items.map((item) => item === summary ? existing : item)
+            : group.items.filter((item) => item !== summary));
         }
       }
       throw error;
@@ -127,7 +223,19 @@ export function createConversationLists(controls?: ConversationControls) {
   }
 
   function subscribe() {
-    return controls?.subscribe((event) => {
+    // The header and the mobile workspace need these lists even with the sidebar closed.
+    void loadProjects();
+    void load();
+    const unsubscribeCloud = cloud?.subscribe((change) => {
+      if (change.type === "projects" || change.type === "snapshot") void loadProjects();
+      if (change.type === "snapshot" || change.type === "sessions") {
+        if (change.type === "snapshot" || !change.projectId) void load();
+        for (const project of projectList.getState().items) {
+          if (change.type === "snapshot" || project.id === change.projectId) void load(project);
+        }
+      }
+    });
+    const unsubscribe = controls?.subscribe((event) => {
       if (event.type !== "run") return;
       const key = sessionKey(event.hostId, event.sessionId);
       const turn = active.get(key);
@@ -147,6 +255,12 @@ export function createConversationLists(controls?: ConversationControls) {
       active.delete(key);
       void load(turn.project);
     });
+    return () => {
+      projectRequest++;
+      requests.clear();
+      unsubscribeCloud?.();
+      unsubscribe?.();
+    };
   }
 
   function reconcile(running: { sessionId: string; run: { id: string; requestId?: string } }[]) {
@@ -162,7 +276,10 @@ export function createConversationLists(controls?: ConversationControls) {
     }
   }
 
-  return { groups, runningSessions, load, publish, remove, removeProject, startTurn, subscribe, reconcile };
+  return {
+    projectList, groups, runningSessions, load, loadProjects, publish, update, deleteConversation, remove, addProject, removeProject,
+    connectRemoteProject, startTurn, subscribe, reconcile,
+  };
 }
 
 export function isConversationRunning(running: ReadonlyMap<string, string>, conversation: ConversationSummary) {

@@ -37,7 +37,7 @@ try {
   // Include only Docker build inputs. Never archive a checkout, server .env or mounted data.
   const workspace = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   for (const path of [
-    ".dockerignore", "package.json", "bun.lock", "tsconfig.base.json",
+    ".dockerignore", "package.json", "bun.lock", "tsconfig.base.json", "patches",
     ...workspace.workspaces.map((name) => name + "/package.json"),
     "apps/agent-server/Dockerfile", "apps/agent-server/build.mjs", "apps/agent-server/src",
     "apps/agent-server/isolation", "apps/environment-manager/quota.c",

@@ -1,6 +1,6 @@
 FROM node:22-bookworm-slim
 
-ARG OMNIBUDDY_WORKER_VERSION=0.2.20
+ARG OMNIBUDDY_WORKER_VERSION=0.2.27
 
 ENV NODE_ENV=production \
     OMNIBUDDY_WORKER_VERSION=${OMNIBUDDY_WORKER_VERSION} \
@@ -15,12 +15,15 @@ RUN apt-get -o Acquire::Retries=5 update \
     && useradd --system --uid 10001 --gid omnibuddy --home-dir /home/omnibuddy --create-home --shell /bin/bash omnibuddy \
     && usermod --password 'NP' omnibuddy \
     && install -d -o root -g root -m 0755 /run/sshd /run/omnibuddy \
-    && install -d -o omnibuddy -g omnibuddy -m 0755 /workspaces /var/lib/omnibuddy/agent
+    && install -d -o omnibuddy -g omnibuddy -m 0755 /workspaces /var/lib/omnibuddy /var/lib/omnibuddy/agent /var/lib/omnibuddy/attachments
 
 WORKDIR /opt/omnibuddy
 COPY apps/remote-worker/package.json ./package.json
 RUN npm install --omit=dev --no-audit --no-fund
 COPY apps/remote-worker/worker.mjs ./worker.mjs
+COPY packages/contracts/src/prompt.ts ./prompt.ts
+COPY packages/project-store/src/attachments.ts ./attachments.ts
+COPY packages/project-store/src/index.ts ./project-store.ts
 COPY packages/project-store/src/workspace-files.ts ./workspace-files.ts
 COPY packages/agent-pi/resources.mjs ./resources.mjs
 COPY packages/agent-pi/plugins ./plugins

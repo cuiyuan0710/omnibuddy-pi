@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Copy, Folder, FolderOpen, FolderSearch, SquareArrowOutUpRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Folder, FolderOpen } from "lucide-react";
 import { memo } from "react";
 import { toast } from "sonner";
 import { AppIcon } from "@/components/app/app-icon";
@@ -6,16 +6,15 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator,
 import { TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { FileBrowserProps } from "./file-panel-state";
+import { formatFilePath } from "./file-reference";
 import type { TreeRow } from "./file-tree-model";
 import { FileTypeIcon } from "./file-type-icon";
 
 const labels = { M: "已修改", A: "已新增", D: "已删除", R: "已重命名", U: "未跟踪", C: "存在冲突", I: "已忽略" };
 
 export async function copyFilePath(path: string, cwd?: string) {
-  const slash = cwd?.includes("\\") ? "\\" : "/";
-  const value = cwd ? cwd.replace(/[\\/]+$/, "") + slash + path.replaceAll("/", slash) : path;
   try {
-    await navigator.clipboard.writeText(value);
+    await navigator.clipboard.writeText(formatFilePath(path, cwd));
     toast.success(cwd ? "已复制绝对路径" : "已复制相对路径");
   } catch {
     toast.error("复制路径失败");
@@ -80,15 +79,15 @@ export const FileTreeRow = memo(function FileTreeRow({ controls, scope, cwd, row
         </TooltipTrigger>
       </ContextMenuTrigger>
       <ContextMenuContent className="corner-squircle animate-none! rounded-xl">
-        {canOpen && <ContextMenuItem onClick={() => onOpen(row)}><SquareArrowOutUpRight />{action}</ContextMenuItem>}
+        {canOpen && <ContextMenuItem onClick={() => onOpen(row)}>{action}</ContextMenuItem>}
         {canReveal && (
           <ContextMenuItem onClick={() => void controls.revealInFolder!(scope, path).catch(() => toast.error("无法在文件管理器中定位"))}>
-            <FolderSearch />在文件管理器中定位
+            在文件管理器中定位
           </ContextMenuItem>
         )}
         {canOpen && <ContextMenuSeparator />}
-        <ContextMenuItem onClick={() => void copyFilePath(path)}><Copy />复制相对路径</ContextMenuItem>
-        {cwd && <ContextMenuItem onClick={() => void copyFilePath(path, cwd)}><Copy />复制绝对路径</ContextMenuItem>}
+        <ContextMenuItem onClick={() => void copyFilePath(path)}>复制相对路径</ContextMenuItem>
+        {cwd && <ContextMenuItem onClick={() => void copyFilePath(path, cwd)}>复制绝对路径</ContextMenuItem>}
       </ContextMenuContent>
     </ContextMenu>
   );

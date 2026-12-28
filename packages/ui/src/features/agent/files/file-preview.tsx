@@ -1,6 +1,6 @@
-import type { WorkspaceFilePreview } from "@omnibuddy/contracts";
+import type { WorkspaceFilePreview, WorkspaceFileRange } from "@omnibuddy/contracts";
 import { createMathPlugin } from "@streamdown/math";
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { toast } from "sonner";
 import { Streamdown } from "streamdown";
 import { useStore } from "zustand";
@@ -9,7 +9,8 @@ import { FileImage, FileMermaid } from "./file-image";
 import { FileLink } from "./file-link";
 import { FileMedia } from "./file-media";
 import { normalizeFileMath } from "./file-markdown-math";
-import { fileReadError, FileScrollArea } from "./file-panel-controls";
+import { FileOffice } from "./file-office";
+import { DocumentLoading, FilePreviewStatus, fileReadError, FileScrollArea } from "./file-panel-controls";
 import { activeFileTab, closeFileTabs, refreshFiles, type FileBrowserProps, type FileFinder, type FilePanelStore } from "./file-panel-state";
 import { FileSource } from "./file-source";
 import { parseFileReference } from "./file-reference";
@@ -28,6 +29,7 @@ export function FilePreview({ controls, scope, store, cwd, path, onOpenFinder, o
   const viewport = useRef<HTMLDivElement>(null);
   const finder = useStore(store, (state) => state.finder);
   const fontSize = useStore(store, (state) => state.fontSize);
+  const readDocument = useCallback((range: WorkspaceFileRange) => controls.readDocumentRange(scope, path, range), [controls, scope, path]);
   const name = path.slice(path.lastIndexOf("/") + 1);
   const svg = useMemo(() => preview?.kind === "text" && preview.format === "svg" && mode === "rendered"
     ? "data:image/svg+xml;charset=utf-8," + encodeURIComponent(preview.text) : undefined, [preview, mode]);
@@ -67,12 +69,15 @@ export function FilePreview({ controls, scope, store, cwd, path, onOpenFinder, o
     };
   }, [controls, scope, path, id, store, revision]);
 
-  if (preview === undefined) return <p className="m-auto text-xs text-muted-foreground">正在读取…</p>;
+  if (preview === undefined) return <FilePreviewStatus>正在读取…</FilePreviewStatus>;
   if (!preview) return null;
+  if (preview.kind === "office") {
+    return <FileOffice key={preview.revision} preview={preview} position={scroll} path={path} read={readDocument} store={store} />;
+  }
   if (preview.kind === "pdf") {
     return (
-      <Suspense fallback={<p className="m-auto text-xs text-muted-foreground">正在加载 PDF…</p>}>
-        <FilePdf key={preview.revision} preview={preview} position={scroll} path={path} controls={controls} scope={scope} store={store}
+      <Suspense fallback={<DocumentLoading label="PDF" />}>
+        <FilePdf key={preview.revision} preview={preview} position={scroll} path={path} read={readDocument} store={store}
           finder={finder} onCloseFinder={onCloseFinder} />
       </Suspense>
     );
@@ -87,7 +92,7 @@ export function FilePreview({ controls, scope, store, cwd, path, onOpenFinder, o
       unsupported: "此文件格式暂不支持预览",
       "too-large": "文件过大，暂不支持预览",
     }[preview.kind];
-    return <p className="m-auto px-4 text-center text-xs text-muted-foreground">{message}</p>;
+    return <FilePreviewStatus>{message}</FilePreviewStatus>;
   }
 
   const { text, format, truncated } = preview;
@@ -137,7 +142,7 @@ const FileMarkdown = memo(function FileMarkdown({ text, path, cwd, store, fontSi
         urlTransform={(url, key, node) => key === "href" && node.tagName === "a" ? url : null}
         components={{
           a: ({ href, children }) => {
-            const target = href && parseFileReference(href, cwd ?? "", true, path);
+            const target = href && parseFileReference(href, cwd ?? "", path);
             if (!target || !href) return <span className="underline">{children}</span>;
             return <FileLink store={store} target={target} reference={decodeURIComponent(href)}>{children}</FileLink>;
           },

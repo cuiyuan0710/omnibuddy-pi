@@ -7,7 +7,11 @@
 
 	handle {
 		root * /srv
-		try_files {path} /index.html
+		route {
+			try_files {path} /index.html
+			@entry path / /index.html
+			header @entry Cache-Control "no-cache, must-revalidate"
+		}
 		file_server
 	}
 }

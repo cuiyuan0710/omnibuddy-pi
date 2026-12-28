@@ -5,6 +5,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 const SKELETON_DELAY = 200;
 const MAX_WAIT = 800;
 const InitialDiagramContext = createContext<(() => () => void) | null>(null);
+export const FoldScrollContext = createContext<(panel: Element) => void>(() => {});
 
 export function useInitialDiagram(pending: boolean) {
   const register = useContext(InitialDiagramContext);
@@ -17,7 +18,7 @@ function HistorySkeleton() {
   return (
     <div role="status" aria-label="正在加载对话" className="absolute inset-0 flex items-start justify-center overflow-hidden px-4 pt-5">
       <div className="flex w-full max-w-4xl flex-col gap-3">
-        <Skeleton className="corner-squircle mb-3 h-11 w-1/3 animate-none self-end rounded-lg" />
+        <Skeleton className="corner-squircle mb-3 h-11 w-1/3 animate-none self-end rounded-4xl rounded-br-none" />
         <Skeleton className="h-3 w-5/6 animate-none" />
         <Skeleton className="h-3 w-2/3 animate-none" />
         <Skeleton className="h-3 w-2/5 animate-none" />
@@ -33,12 +34,25 @@ export function HistoryContent({ hasRuns, live, minimap, children }: {
   minimap: ReactNode;
   children: ReactNode;
 }) {
-  const { state } = useStickToBottomContext();
+  const { state, scrollRef, contentRef, stopScroll } = useStickToBottomContext();
   const [revealed, setRevealed] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [skeleton, setSkeleton] = useState(false);
   const pending = useRef(0);
   const savedPosition = useRef<number | "bottom" | null>(null);
+
+  // Keep the scroll subscription here so crossing the bottom threshold
+  // doesn't re-render every fold in the transcript.
+  const onFoldOpen = useCallback((panel: Element) => {
+    const viewport = scrollRef.current;
+    const content = contentRef.current;
+    if (!state.isAtBottom || !viewport || !content) return;
+
+    // Include the part still hidden by the height transition. Keep following
+    // streamed output if the expanded conversation still fits.
+    const growth = panel.scrollHeight - panel.clientHeight;
+    if (content.offsetHeight + growth > viewport.clientHeight) stopScroll();
+  }, [state, scrollRef, contentRef, stopScroll]);
 
   // Child layout effects register only visible, uncached diagrams on the first mount.
   const register = useCallback(() => {
@@ -86,7 +100,9 @@ export function HistoryContent({ hasRuns, live, minimap, children }: {
   return (
     <InitialDiagramContext value={preparing ? register : null}>
       <div className="relative size-full overflow-hidden">
-        <div className={preparing ? "invisible size-full" : "size-full"}>{children}</div>
+        <div className={preparing ? "invisible size-full" : "size-full"}>
+          <FoldScrollContext value={onFoldOpen}>{children}</FoldScrollContext>
+        </div>
         {preparing && skeleton && <HistorySkeleton />}
       </div>
       {/* Center against the full workspace, including the composer. */}

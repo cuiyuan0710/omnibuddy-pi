@@ -1,14 +1,16 @@
-import { useEffect, useId, useRef, useState, type RefObject } from "react";
+import { useId, useRef, useState, type RefObject } from "react";
 import { useStore } from "zustand";
 import { PanelRight, Search } from "lucide-react";
 import type { StickToBottomContext } from "use-stick-to-bottom";
 import { AppIcon } from "@/components/app/app-icon";
+import { ShortcutKeys } from "@/components/app/shortcut-keys";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useShortcut, useShortcuts } from "@/hooks/use-shortcut";
 import { ConversationSearch } from "./conversation-search";
 import { ConversationSidePanel } from "./conversation-side-panel";
 import { FilePanel, type FilePanelProps } from "./files/file-panel";
-import type { FilePanelStore } from "./files/file-panel-state";
+import { openPanelTab, type FilePanelStore } from "./files/file-panel-state";
 
 type ToolbarProps = {
   title?: string;
@@ -28,27 +30,20 @@ export function ConversationToolbar({ title, conversation, files, fileStore }: T
   const panelId = useId();
   const panelLabel = panelOpen ? "隐藏文件面板" : "显示文件面板";
   const canSearch = Boolean(title);
+  const shortcuts = useShortcuts();
 
-  useEffect(() => {
-    if (!canSearch) return;
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing) return;
-      const find = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f";
-      const close = event.key === "Escape" && searchOpen;
-      if ((!find && !close) || document.querySelector('[aria-modal="true"]')) return;
-      event.preventDefault();
-      if (find) {
-        setSearchOpen(true);
-        input.current?.focus();
-        input.current?.select();
-      } else {
-        setSearchOpen(false);
-        searchButton.current?.focus();
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [canSearch, searchOpen]);
+  function closeSearch() {
+    setSearchOpen(false);
+    searchButton.current?.focus();
+  }
+
+  useShortcut("file.open", () => openPanelTab(fileStore, "files"), { enabled: Boolean(files) });
+  useShortcut("conversation.search", () => {
+    setSearchOpen(true);
+    input.current?.focus();
+    input.current?.select();
+  }, { enabled: canSearch });
+  useShortcut("conversation.closeSearch", closeSearch, { enabled: canSearch && searchOpen });
 
   return (
     <>
@@ -62,13 +57,13 @@ export function ConversationToolbar({ title, conversation, files, fileStore }: T
               <TooltipTrigger
                 render={<Button ref={searchButton} type="button" variant="ghost" size="icon" className={actionStyle} />}
                 aria-label="搜索对话内容"
-                aria-keyshortcuts="Control+f Meta+f"
+                aria-keyshortcuts={shortcuts["conversation.search"].keys.join("+")}
                 aria-expanded={searchOpen}
                 onClick={() => setSearchOpen(!searchOpen)}
               >
                 <AppIcon icon={Search} aria-hidden />
               </TooltipTrigger>
-              <TooltipContent>搜索对话内容</TooltipContent>
+              <TooltipContent>搜索对话内容<ShortcutKeys action="conversation.search" /></TooltipContent>
             </Tooltip>
           </>
         )}
@@ -79,7 +74,7 @@ export function ConversationToolbar({ title, conversation, files, fileStore }: T
               aria-label={panelLabel}
               aria-expanded={panelOpen}
               aria-controls={panelOpen ? panelId : undefined}
-              onClick={() => fileStore.setState({ open: !panelOpen })}
+              onClick={() => panelOpen ? fileStore.setState({ open: false }) : openPanelTab(fileStore, "create")}
             >
               <AppIcon icon={PanelRight} aria-hidden />
             </TooltipTrigger>
@@ -87,14 +82,7 @@ export function ConversationToolbar({ title, conversation, files, fileStore }: T
           </Tooltip>
         )}
         {canSearch && searchOpen && (
-          <ConversationSearch
-            input={input}
-            conversation={conversation}
-            onClose={() => {
-              setSearchOpen(false);
-              searchButton.current?.focus();
-            }}
-          />
+          <ConversationSearch input={input} conversation={conversation} onClose={closeSearch} />
         )}
       </header>
       {panelOpen && files && (

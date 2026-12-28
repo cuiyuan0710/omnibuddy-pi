@@ -1,7 +1,10 @@
 import type { HostPlatform, WindowChrome } from "./window-chrome.js";
-import type { ConversationEvent, ConversationRun } from "./conversation.js";
+import type { WindowShortcut } from "./shortcuts.js";
+import type { AgentPrompt, AttachmentControls, AttachmentDraft } from "./prompt.js";
+import type { ConversationEvent, ConversationHistoryItem, ManualCompactionResult } from "./conversation.js";
 import type { WorkspaceFileControls } from "./files.js";
 import { isAgentThinkingLevel, type AgentThinkingLevel } from "./agent.js";
+import { isCloudEnvironmentId } from "./cloud.js";
 import type {
   AgentModelOption,
   AgentModelSelection,
@@ -14,9 +17,11 @@ import type {
 } from "./agent.js";
 
 export * from "./agent.js";
+export * from "./prompt.js";
 export * from "./conversation.js";
 export * from "./cloud.js";
 export * from "./files.js";
+export * from "./shortcuts.js";
 
 export {
   resolveTrafficLightPosition,
@@ -40,13 +45,29 @@ function isAssistantFontSize(value: unknown): value is AssistantFontSize {
   return ASSISTANT_FONT_SIZES.some((size) => size === value);
 }
 
+/** A project without a session points to its empty composer. */
+export interface ConversationTabState {
+  projectId?: string;
+  sessionId?: string;
+  /** An explicitly opened daily composer has no project or session yet. */
+  newChat?: true;
+}
+
+export interface ConversationTabsState {
+  tabs: ConversationTabState[];
+  activeIndex: number;
+}
+
 /** Device-local preferences shared by the desktop and browser UI hosts. */
 export interface UiPreferences {
   theme: ThemePreference;
   assistantFontSize: AssistantFontSize;
   defaultThinkingLevel: ThinkingLevelPreference;
   sidebarExpanded: boolean;
+  showConversationTabs: boolean;
   pinnedConversations: Record<string, string[]>;
+  /** Each environment has its own ordered tabs and selection. */
+  conversationTabs: Record<string, ConversationTabsState>;
 }
 
 export type UiPreferencesPatch = Partial<UiPreferences>;
@@ -56,8 +77,34 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   assistantFontSize: 14,
   defaultThinkingLevel: "high",
   sidebarExpanded: true,
+  showConversationTabs: true,
   pinnedConversations: {},
+  conversationTabs: {},
 };
+
+function normalizeConversationTabs(value: unknown): UiPreferences["conversationTabs"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const result: UiPreferences["conversationTabs"] = {};
+  for (const [scope, entry] of Object.entries(value)) {
+    if (scope !== "local" && !isCloudEnvironmentId(scope)) continue;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const { tabs: items, activeIndex } = entry as Record<string, unknown>;
+    if (!Array.isArray(items)) continue;
+    const tabs: ConversationTabState[] = [];
+    let selected = 0;
+    for (const [index, item] of items.entries()) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const { projectId, sessionId, newChat } = item as Record<string, unknown>;
+      if (projectId !== undefined && (typeof projectId !== "string" || !projectId.trim())) continue;
+      if (sessionId !== undefined && (typeof sessionId !== "string" || !sessionId.trim())) continue;
+      if (!projectId && !sessionId && newChat !== true) continue;
+      if (index === activeIndex) selected = tabs.length;
+      tabs.push(projectId || sessionId ? { projectId, sessionId } : { newChat: true });
+    }
+    if (tabs.length) result[scope] = { tabs, activeIndex: selected };
+  }
+  return result;
+}
 
 function normalizePinnedConversations(value: unknown): Record<string, string[]> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
@@ -70,27 +117,32 @@ function normalizePinnedConversations(value: unknown): Record<string, string[]> 
 }
 
 /** Normalize persisted values so old, partial, or malformed settings have safe defaults. */
-export function normalizeUiPreferences(value: unknown): UiPreferences {
+export function normalizeUiPreferences(value: unknown, defaults = DEFAULT_UI_PREFERENCES): UiPreferences {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return { ...DEFAULT_UI_PREFERENCES };
+    return { ...defaults };
   }
   const record = value as Record<string, unknown>;
   return {
     theme:
       record.theme === "light" || record.theme === "dark" || record.theme === "system"
         ? record.theme
-        : DEFAULT_UI_PREFERENCES.theme,
+        : defaults.theme,
     assistantFontSize: isAssistantFontSize(record.assistantFontSize)
       ? record.assistantFontSize
-      : DEFAULT_UI_PREFERENCES.assistantFontSize,
+      : defaults.assistantFontSize,
     defaultThinkingLevel: isThinkingLevelPreference(record.defaultThinkingLevel)
       ? record.defaultThinkingLevel
-      : DEFAULT_UI_PREFERENCES.defaultThinkingLevel,
+      : defaults.defaultThinkingLevel,
     sidebarExpanded:
       typeof record.sidebarExpanded === "boolean"
         ? record.sidebarExpanded
-        : DEFAULT_UI_PREFERENCES.sidebarExpanded,
+        : defaults.sidebarExpanded,
+    showConversationTabs:
+      typeof record.showConversationTabs === "boolean"
+        ? record.showConversationTabs
+        : defaults.showConversationTabs,
     pinnedConversations: normalizePinnedConversations(record.pinnedConversations),
+    conversationTabs: normalizeConversationTabs(record.conversationTabs),
   };
 }
 
@@ -122,8 +174,15 @@ export function parseUiPreferencesPatch(value: unknown): UiPreferencesPatch {
         throw new Error("Invalid sidebar preference.");
       }
       patch.sidebarExpanded = record.sidebarExpanded;
+    } else if (key === "showConversationTabs") {
+      if (typeof record.showConversationTabs !== "boolean") {
+        throw new Error("Invalid conversation tabs preference.");
+      }
+      patch.showConversationTabs = record.showConversationTabs;
     } else if (key === "pinnedConversations") {
       patch.pinnedConversations = normalizePinnedConversations(record.pinnedConversations);
+    } else if (key === "conversationTabs") {
+      patch.conversationTabs = normalizeConversationTabs(record.conversationTabs);
     } else {
       throw new Error(`Unknown UI preference: ${key}`);
     }
@@ -155,25 +214,33 @@ export interface ConversationSummary {
   cwd: string;
   hostId?: string;
   title: string;
+  hasCustomTitle?: boolean;
+  archived?: boolean;
   createdAt: number;
   modifiedAt: number;
+}
+
+export interface ConversationUpdate {
+  title?: string;
+  archived?: boolean;
 }
 
 /** Session operations, grouped by the selected working directory. */
 export interface ConversationControls {
   list(projectId?: string, hostId?: string, cwd?: string): Promise<ConversationSummary[]>;
-  create(projectId?: string, hostId?: string, cwd?: string): Promise<ConversationSummary>;
+  create(projectId?: string, hostId?: string, cwd?: string, reservation?: AttachmentDraft): Promise<ConversationSummary>;
+  update(sessionId: string, cwd: string, changes: ConversationUpdate, hostId?: string): Promise<void>;
   remove(sessionId: string, cwd: string, hostId?: string): Promise<void>;
-  history(sessionId: string, cwd: string, hostId?: string): Promise<ConversationRun[]>;
+  history(sessionId: string, cwd: string, hostId?: string): Promise<ConversationHistoryItem[]>;
   listModels(cwd?: string, hostId?: string): Promise<AgentModelOption[]>;
   getModelSettings(sessionId: string, cwd: string, hostId?: string): Promise<AgentModelSettings | undefined>;
   setModelSettings(sessionId: string, cwd: string, settings: AgentModelSelection, hostId?: string): Promise<void>;
   getContextUsage(sessionId: string, cwd: string, hostId?: string): Promise<ContextUsageInfo | null>;
-  startTurn(request: {
+  compact(sessionId: string, cwd: string, instructions?: string, hostId?: string): Promise<ManualCompactionResult>;
+  startTurn(request: AgentPrompt & {
     sessionId: string;
     requestId?: string;
     cwd: string;
-    prompt: string;
     hostId?: string;
     model?: AgentModelSelection;
   }): Promise<{ runId: string }>;
@@ -201,6 +268,7 @@ export interface WindowControls {
   resetZoom(): Promise<void>;
   close(): Promise<void>;
   subscribe(handler: (state: WindowState) => void): () => void;
+  subscribeShortcut(handler: (action: WindowShortcut) => void): () => void;
 }
 
 export interface AppInfo {
@@ -246,7 +314,7 @@ export interface UiRuntime {
   preferences: UiPreferencesControls;
   /** Present only in the Electron host on supported auto-update targets. */
   updater?: AppUpdater;
-  /** Missing window controls means the host does not render a title bar. */
+  /** Desktop-only window actions in the shared title bar. */
   windowControls?: WindowControls;
   /** Missing platform means the host is a browser. */
   platform?: HostPlatform;
@@ -256,6 +324,7 @@ export interface UiRuntime {
   projects?: ProjectControls;
   files?: WorkspaceFileControls;
   conversations?: ConversationControls;
+  attachments?: AttachmentControls;
   modelSettings?: ModelSettingsCapability;
   /** Tool settings, Skills, and MCP configuration on local and remote Agent hosts. */
   resourceSettings?: AgentResourceSettingsCapability;

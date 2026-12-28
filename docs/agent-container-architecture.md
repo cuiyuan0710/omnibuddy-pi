@@ -94,14 +94,16 @@ Docker 自动生成的实际 `containerId` 不应用作 `environmentId`：否则
 
 ### 与当前 `@omnibuddy/agent-pi` 的路径对接
 
-Desktop 主进程与 Agent Server 共用 `@omnibuddy/project-store`。`catalog.sqlite` 中的 `projects` 表保存项目 ID、显示名称、工作目录和隐藏状态。移除后重新添加同一目录会恢复项目 ID 和显示名称。云端还用 `cloud_requests` 表进行写入去重。
+Desktop 主进程、SSH Worker 与 Agent Server 共用 `@omnibuddy/project-store`。各自的 `catalog.sqlite` 在 `projects` 表保存项目 ID、显示名称、工作目录和隐藏状态。云端按项目名称重新打开已移除的项目，保留原 ID 和目录。云端还用 `cloud_requests` 表进行写入去重。
 
 - Desktop 开发版使用 `~/.omnibuddy-dev/catalog.sqlite`，正式版使用 `~/.omnibuddy/catalog.sqlite`。首次启动导入原 `projects.json`，保留原文件。Windows 本地路径忽略大小写，SSH 目录按主机 ID 和区分大小写的远端路径识别。
 - 每个 Agent 将 `/data/omnibuddy/session` 作为 `agentDir` 和 `HOME`，独立保存 `catalog.sqlite`。模型设置、用户技能、MCP 与 Pi 用户目录都计入环境磁盘用量。管理服务通过 `SESSION_ROOT` 把挂载点传给 Agent。Web 和 Desktop 连接官方云端时通过 Agent 访问这份数据。
 
 - Pi 在 `sessions/<cwd-hash>/` 下保存 JSONL。会话列表、名称、首条消息、时间和聊天历史都从 Pi 读取。没有名称时，侧栏使用首条消息的前 100 个字符作为标题。
 - Pi 默认在首条消息时才创建文件。云端创建空会话时，适配器提前写入 SDK 生成的会话头，让另一端可以立即发现它。后续由 Pi 追加消息和设置变更。
-- 日常会话使用 `/workspace/.daily/<sessionId>`。项目目录必须属于 `/workspace` 下可见的项目。服务端先校验实际目录，再由 Pi 按目录和会话 ID 查找文件，拒绝错误配对和已删除的会话。
+- 云端日常会话使用 `/workspace/.daily/<sessionId>`，项目使用 `/workspace/<projectId>`。SSH Worker 在配置的工作区根目录下创建 `<projectId>` 子目录。两端都以项目 UUID 命名，项目改名时目录保持不变。服务端先校验实际目录，再由 Pi 按目录和会话 ID 查找文件，拒绝错误配对和已删除的会话。
+- 附件原件保存在云端的 `/workspace/.attachments/<sessionId>/`，或本机和 SSH 主机数据目录下的 `attachments/<sessionId>/`。新对话添加第一个附件时只预留 ID 和目录，首次发送时用这个 ID 创建 Pi 会话。文件索引和草稿状态保存在对应宿主的 `catalog.sqlite`。
+- 关闭草稿会清理未发送的副本。宿主在启动时和每小时检查一次，清理超过 24 小时没有活动的草稿。已发送附件随会话保留，删除会话时一并清理。备份和恢复时应一起处理附件目录、索引和 Pi 会话。目录按会话划分，同一环境中的 Shell 仍受系统文件权限约束。
 
 当前开发版本将模型配置与凭证、工具设置、MCP 配置及用户 Skills 一同放入 `agentDir`。项目自己的资源保存在工作区，内置 Skills 和插件随镜像发布。上述目录和备份需要与凭证同等级别的保护。
 

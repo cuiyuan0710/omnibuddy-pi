@@ -1,7 +1,8 @@
-import { Check, ChevronDown, FolderOpen, Plus, X } from "lucide-react";
-import { memo, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Check, ChevronDown, FolderOpen, Plus, SquarePlus, X } from "lucide-react";
+import { memo, useState } from "react";
 import { useStore } from "zustand";
 import { AppIcon } from "@/components/app/app-icon";
+import { ShortcutKeys } from "@/components/app/shortcut-keys";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -11,15 +12,15 @@ import { TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { FileAction, FileTooltips } from "./file-panel-controls";
 import {
-  activateFileTab, addFileTab, closeFileTabs, moveFileTab, selectFile, type FilePanelStore, type FileTab,
+  activateFileTab, closeFileTabs, moveFileTab, openPanelTab, selectFile, type FilePanelStore, type FileTab,
 } from "./file-panel-state";
 import { FileTypeIcon } from "./file-type-icon";
+import { tabFade, useTabStrip } from "@/hooks/use-tab-strip";
 
 const tabType = "application/x-omnibuddy-file-tab";
-const tabFade = "min-w-0 flex-1 overflow-hidden whitespace-nowrap [mask-image:linear-gradient(to_right,black_calc(100%-var(--tab-fade-offset,0px)-0.5rem),transparent_calc(100%-var(--tab-fade-offset,0px)))]";
 
-function tabLabel({ path }: FileTab, count: number) {
-  if (!path) return count > 1 ? "新标签页" : "文件";
+function tabLabel({ view, path }: FileTab) {
+  if (!path) return view === "create" ? "创建" : "文件";
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
@@ -29,47 +30,8 @@ export const FileTabs = memo(function FileTabs({ store, panelId }: {
 }) {
   const tabs = useStore(store, (state) => state.tabs);
   const activeId = useStore(store, (state) => state.activeTabId);
-  const strip = useRef<HTMLDivElement>(null);
-  const activeButton = useRef<HTMLButtonElement>(null);
+  const { strip, activeButton, navigate } = useTabStrip(tabs, activeId, (index) => activateFileTab(store, tabs[index]));
   const [dropTarget, setDropTarget] = useState<string>();
-
-  useLayoutEffect(() => {
-    const element = strip.current!;
-    const reveal = () => activeButton.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    reveal();
-    const observer = new ResizeObserver(reveal);
-    observer.observe(element);
-    function scroll(event: WheelEvent) {
-      if (event.ctrlKey || event.deltaX || element.scrollWidth <= element.clientWidth) return;
-      event.preventDefault();
-      element.scrollLeft += event.deltaY;
-    }
-    element.addEventListener("wheel", scroll, { passive: false });
-    return () => {
-      observer.disconnect();
-      element.removeEventListener("wheel", scroll);
-    };
-  }, [tabs, activeId]);
-
-  function navigate(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    const { key } = event;
-    if (key === "Delete") {
-      event.preventDefault();
-      closeFileTabs(store, tabs[index].id);
-      const next = store.getState().activeTabId;
-      document.getElementById(`${panelId}-${next}`)?.focus();
-      return;
-    }
-    const next = key === "Home" ? tabs[0]
-      : key === "End" ? tabs.at(-1)
-      : key === "ArrowLeft" ? tabs.at(index - 1)
-      : key === "ArrowRight" ? tabs[(index + 1) % tabs.length]
-      : undefined;
-    if (!next) return;
-    event.preventDefault();
-    activateFileTab(store, next);
-    document.getElementById(`${panelId}-${next.id}`)?.focus();
-  }
 
   return (
     <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border/70 px-2">
@@ -88,7 +50,7 @@ export const FileTabs = memo(function FileTabs({ store, panelId }: {
         <FileTooltips disabled={dropTarget !== undefined}>
           {tabs.map((tab, index) => {
             const active = tab.id === activeId;
-            const label = tabLabel(tab, tabs.length);
+            const label = tabLabel(tab);
             const title = tab.path ?? label;
             return (
               <ContextMenu key={tab.id}>
@@ -133,7 +95,11 @@ export const FileTabs = memo(function FileTabs({ store, panelId }: {
                     delay={1500}
                     className="corner-squircle flex size-full min-w-0 items-center rounded-lg pr-1 pl-2 text-xs outline-none focus-visible:inset-ring focus-visible:inset-ring-ring aria-selected:font-medium"
                     onClick={() => activateFileTab(store, tab)}
-                    onKeyDown={(event) => navigate(event, index)}
+                    onKeyDown={(event) => navigate(event, index, () => {
+                      closeFileTabs(store, tab.id);
+                      const next = store.getState().activeTabId;
+                      document.getElementById(`${panelId}-${next}`)?.focus();
+                    })}
                     draggable
                     onDragStart={(event) => {
                       event.dataTransfer.effectAllowed = "move";
@@ -151,13 +117,13 @@ export const FileTabs = memo(function FileTabs({ store, panelId }: {
                           : "group-hover/tab:[--tab-fade-offset:1.25rem] group-focus-within/tab:[--tab-fade-offset:1.25rem]",
                       )}
                     >
-                      {tab.path ? <FileTypeIcon name={label} /> : <AppIcon icon={FolderOpen} className="size-3.5" aria-hidden />}
+                      {tab.path ? <FileTypeIcon name={label} /> : <AppIcon icon={tab.view === "create" ? SquarePlus : FolderOpen} className="size-3.5" aria-hidden />}
                       <span className="shrink-0">{label}</span>
                     </span>
                   </TooltipTrigger>
                   <TooltipTrigger
                     type="button"
-                    payload="关闭标签页"
+                    payload={<>关闭标签页<ShortcutKeys action="tab.close" /></>}
                     aria-label={`关闭 ${title}`}
                     tabIndex={-1}
                     className={cn(
@@ -170,7 +136,9 @@ export const FileTabs = memo(function FileTabs({ store, panelId }: {
                   </TooltipTrigger>
                 </ContextMenuTrigger>
                 <ContextMenuContent className="corner-squircle animate-none! rounded-xl">
-                  <ContextMenuItem onClick={() => closeFileTabs(store, tab.id)}>关闭标签页</ContextMenuItem>
+                  <ContextMenuItem onClick={() => closeFileTabs(store, tab.id)}>
+                    关闭标签页<ShortcutKeys action="tab.close" className="ml-auto" />
+                  </ContextMenuItem>
                   <ContextMenuItem disabled={tabs.length < 2} onClick={() => closeFileTabs(store, tab.id, "others")}>
                     关闭其他标签页
                   </ContextMenuItem>
@@ -181,7 +149,7 @@ export const FileTabs = memo(function FileTabs({ store, panelId }: {
           })}
         </FileTooltips>
       </ScrollArea>
-      <FileAction icon={Plus} label="新建文件标签页" onClick={() => addFileTab(store)} />
+      <FileAction icon={Plus} label="新建标签页" onClick={() => openPanelTab(store, "create")} />
     </div>
   );
 });
@@ -191,7 +159,7 @@ function TabOverview({ store, tabs, activeId }: { store: FilePanelStore; tabs: F
   const recent = useStore(store, (state) => state.recentlyClosed);
 
   function row(tab: FileTab, closed = false) {
-    const name = tabLabel(tab, tabs.length);
+    const name = tabLabel(tab);
     return (
       <CommandItem
         key={tab.id}
@@ -205,7 +173,7 @@ function TabOverview({ store, tabs, activeId }: { store: FilePanelStore; tabs: F
           setOpen(false);
         }}
       >
-        {tab.path ? <FileTypeIcon name={name} /> : <AppIcon icon={FolderOpen} className="text-muted-foreground" aria-hidden />}
+        {tab.path ? <FileTypeIcon name={name} /> : <AppIcon icon={tab.view === "create" ? SquarePlus : FolderOpen} className="text-muted-foreground" aria-hidden />}
         <TooltipTrigger render={<span />} className={tabFade} payload={tab.path ?? name}>
           <span className="block">{name}</span>
           {tab.path && tab.path !== name && <span className="block text-muted-foreground">{tab.path}</span>}

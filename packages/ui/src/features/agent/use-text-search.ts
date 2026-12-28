@@ -1,6 +1,17 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useLocalShortcut } from "@/hooks/use-shortcut";
 
 const FILE_MATCH_LIMIT = 5000;
+
+export function useFindInputKeyDown(move: (direction: number) => void) {
+  const matchShortcut = useLocalShortcut("findInput");
+  return (event: KeyboardEvent<HTMLInputElement>) => {
+    const action = matchShortcut(event);
+    if (action !== "find.previous" && action !== "find.next") return;
+    event.preventDefault();
+    move(action === "find.previous" ? -1 : 1);
+  };
+}
 
 // Inline Markdown and syntax highlighting can split one match across several text nodes.
 function findMatches(roots: Iterable<Element>, query: string, limit: number) {

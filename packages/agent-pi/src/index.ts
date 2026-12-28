@@ -7,12 +7,12 @@ import {
   type CreateAgentSessionResult,
   type SessionInfo,
 } from "@earendil-works/pi-coding-agent";
-import type { AgentModelSelection, ConversationRun } from "@omnibuddy/contracts";
+import type { AgentModelSelection, ConversationHistoryItem } from "@omnibuddy/contracts";
 import { readPiRuns } from "./transcript.js";
 import { createOmniResourceLoader } from "../resources.mjs";
 
 export { PiAgentRunner, type PiAgentOptionsResolver } from "./runner.js";
-export { PiRunTranscript } from "./transcript.js";
+export { PiRunTranscript, piPromptTitle } from "./transcript.js";
 export { isAgentNarrationMode } from "./narration.js";
 export { PiModelSettings } from "../model-settings.mjs";
 export {
@@ -163,7 +163,7 @@ export async function removePiSession(options: PiAgentHostOptions, sessionId: st
 export async function listPiSessionMessages(
   options: PiAgentHostOptions,
   sessionId: string,
-): Promise<ConversationRun[]> {
+): Promise<ConversationHistoryItem[]> {
   const sessionDir = getPiSessionDirectory(options);
   const info = (await SessionManager.list(options.cwd, sessionDir)).find((session) => session.id === sessionId);
   if (!info) return [];

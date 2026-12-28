@@ -36,7 +36,8 @@ export default defineConfig({
     // workspace 里 ui 包自带一份 react，避免两个实例导致 hooks 失效。
     dedupe: ["react", "react-dom"],
   },
-  optimizeDeps: { exclude: ["pdfjs-dist"] },
+  optimizeDeps: { exclude: ["pdfjs-dist", "@extend-ai/react-xlsx"] },
+  worker: { format: "es" },
   plugins: [
     {
       name: "omnibuddy-display-name",

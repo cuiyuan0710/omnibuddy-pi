@@ -1,3 +1,5 @@
+import type { AgentPrompt } from "./prompt.js";
+
 /** Lifecycle state for a single Agent turn. */
 export type AgentRunStatus =
   | "queued"
@@ -14,12 +16,11 @@ export type AgentRunTerminalStatus = Extract<
 >;
 
 /** Provider-neutral request for one turn in an existing Agent session. */
-export interface AgentRunRequest {
+export interface AgentRunRequest extends AgentPrompt {
   sessionId: string;
   requestId: string;
   /** Working directory on the host that owns the session. */
   cwd: string;
-  prompt: string;
   model?: AgentModelSelection;
 }
 
@@ -62,6 +63,7 @@ export interface AgentModelOption {
   providerName: string;
   modelId: string;
   name: string;
+  imageInput?: boolean;
   supportedThinkingLevels: AgentThinkingLevel[];
 }
 
@@ -75,6 +77,8 @@ export interface ContextUsageInfo {
   tokens: number | null;
   contextWindow: number;
   percent: number | null;
+  /** Based on retained messages while waiting for fresh usage after compaction. */
+  estimated?: boolean;
 }
 
 /** Opaque event envelope; payload preserves the provider's full event shape. */
@@ -158,6 +162,7 @@ export interface RemoteHostInput {
 }
 
 export interface RemoteWorkspaceSummary {
+  /** Display name, independent of the worker's UUID directory. */
   name: string;
   /** Absolute path inside the remote worker's configured workspace root. */
   path: string;

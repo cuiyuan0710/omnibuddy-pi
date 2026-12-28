@@ -1,10 +1,10 @@
-import { randomUUID } from "node:crypto";
 import { mkdir, readdir, realpath, stat } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { createPiSessionRecord, findPiSessionFile, listPiSessions, type PiSessionRecord } from "@omnibuddy/agent-pi";
-import type { AgentModelSelection, CloudApi, CloudChange, ConversationSummary, WorkspaceFileScope } from "@omnibuddy/contracts";
-import { openProjectStore } from "@omnibuddy/project-store";
+import { createPiSessionRecord, findPiSessionFile, listPiSessions, piPromptTitle, type PiSessionRecord } from "@omnibuddy/agent-pi";
+import { attachmentPolicy, type AgentModelSelection, type CloudApi, type CloudChange, type ConversationSummary, type WorkspaceFileScope } from "@omnibuddy/contracts";
+import { isProjectId, openProjectStore } from "@omnibuddy/project-store";
+import { openAttachmentStore } from "@omnibuddy/project-store/attachments";
 import { workspaceFiles } from "@omnibuddy/project-store/workspace-files";
 import { createRequestLedger } from "./requests.ts";
 import { registerMedia } from "./media.ts";
@@ -13,7 +13,7 @@ const sessionIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const dailyListBatchSize = 8;
 
 function summary(session: PiSessionRecord): ConversationSummary {
-  const first = session.firstMessage === "(no messages)" ? "" : session.firstMessage.trim().slice(0, 100);
+  const first = session.firstMessage === "(no messages)" ? "" : piPromptTitle(session.firstMessage).trim().slice(0, 100);
   return {
     id: session.id, cwd: session.cwd, title: session.name || first || "新对话",
     createdAt: session.created.getTime(), modifiedAt: session.modified.getTime(),
@@ -41,14 +41,6 @@ async function importEmptySessions(db: DatabaseSync, agentDir: string) {
   db.exec("PRAGMA user_version = 1");
 }
 
-function folderName(value: string) {
-  if (typeof value !== "string" || !value.trim() || value !== value.trim() || value.startsWith(".")
-    || /[\\/\x00-\x1f\x7f]/u.test(value) || Buffer.byteLength(value) > 255) {
-    throw new Error("请输入工作区下的单个目录名，不能以点开头或包含路径分隔符。");
-  }
-  return value;
-}
-
 /** Only server-selected paths can become Pi working directories. Never follow a workspace symlink. */
 async function verifyDirectory(path: string) {
   if (await realpath(path) !== path || !(await stat(path)).isDirectory()) {
@@ -71,15 +63,10 @@ export async function openCatalog(agentDir: string, root: string, publish: (chan
     throw error;
   }
 
-  async function verifyProjectPath(path: string) {
-    if (dirname(path) !== root || join(root, folderName(basename(path))) !== path) {
-      throw new Error("工作目录无效。");
-    }
-    return verifyDirectory(path);
-  }
-
   function projectPath(id: string) {
-    return verifyProjectPath(store.get(id).path);
+    const { path } = store.get(id);
+    if (!isProjectId(id) || path !== join(root, id)) throw new Error("工作目录无效。");
+    return verifyDirectory(path);
   }
 
   async function reader(scope: WorkspaceFileScope) {
@@ -96,7 +83,7 @@ export async function openCatalog(agentDir: string, root: string, publish: (chan
   const files: CloudApi["files"] = {
     async listDirectory(scope, path) { return (await reader(scope)).listDirectory(path); },
     async readPreview(scope, path) { return (await reader(scope)).readPreview(path); },
-    async readPdfRange(scope, path, range) { return (await reader(scope)).readPdfRange(path, range); },
+    async readDocumentRange(scope, path, range) { return (await reader(scope)).readDocumentRange(path, range); },
     async readMediaRange(scope, path, range) { return (await reader(scope)).readMediaRange(path, range); },
     async prepareMedia(scope, path, version) {
       const source = await files.readPreview(scope, path);
@@ -114,10 +101,7 @@ export async function openCatalog(agentDir: string, root: string, publish: (chan
       return store.list();
     },
     async openWorkspace(name) {
-      const path = join(root, folderName(name));
-      await mkdir(path, { recursive: true });
-      await verifyDirectory(path);
-      const record = store.open(name, path);
+      const record = store.openWorkspace(root, name);
       publish({ type: "projects" });
       return record;
     },
@@ -131,15 +115,34 @@ export async function openCatalog(agentDir: string, root: string, publish: (chan
     },
   };
 
+  async function sessionProject(id: string, cwd: string) {
+    if (typeof id !== "string" || !sessionIdPattern.test(id) || typeof cwd !== "string") throw new Error("会话参数无效。");
+    if (cwd === join(daily, id)) {
+      await verifyDirectory(cwd);
+      return undefined;
+    }
+    const projectId = store.findId(cwd);
+    if (!projectId) throw new Error("会话目录无效。");
+    await projectPath(projectId);
+    return projectId;
+  }
+
+  const attachments = openAttachmentStore(store.db, join(root, ".attachments"), attachmentPolicy, async ({ sessionId, cwd }) => {
+    await sessionProject(sessionId, cwd);
+    if (!findPiSessionFile({ agentDir, cwd }, sessionId)) throw new Error("会话不存在。");
+  });
+
   return {
+    attachments,
     projects,
+    conversations: store.conversations,
     files,
     executeWrite,
     projectPath,
     async list(projectId?: string) {
       if (projectId != null) {
         const cwd = await projectPath(projectId);
-        return (await listPiSessions({ agentDir, cwd })).map(summary);
+        return (await listPiSessions({ agentDir, cwd })).map((session) => store.conversations.apply(summary(session)));
       }
       // Each daily conversation has its own working directory. Avoid scanning
       // unrelated projects, including those removed from the sidebar.
@@ -151,13 +154,12 @@ export async function openCatalog(agentDir: string, root: string, publish: (chan
         await Promise.all(folders.slice(i, i + dailyListBatchSize).map(async ({ name }) => {
           const cwd = join(daily, name);
           const session = (await listPiSessions({ agentDir, cwd })).find((item) => item.id === name);
-          if (session) items.push(summary(session));
+          if (session) items.push(store.conversations.apply(summary(session)));
         }));
       }
       return items.sort((a, b) => b.modifiedAt - a.modifiedAt);
     },
-    async create(projectId?: string): Promise<ConversationSummary> {
-      const id = randomUUID();
+    async create(projectId: string | undefined, id: string): Promise<ConversationSummary> {
       const cwd = projectId != null ? await projectPath(projectId) : join(daily, id);
       if (projectId == null) {
         await verifyDirectory(daily);
@@ -167,18 +169,8 @@ export async function openCatalog(agentDir: string, root: string, publish: (chan
       publish({ type: "sessions", projectId: projectId ?? undefined });
       return summary(record);
     },
-    async sessionProject(id: string, cwd: string) {
-      if (typeof id !== "string" || !sessionIdPattern.test(id) || typeof cwd !== "string") throw new Error("会话参数无效。");
-      if (cwd === join(daily, id)) {
-        await verifyDirectory(cwd);
-        return undefined;
-      }
-      const projectId = store.findId(cwd);
-      if (!projectId) throw new Error("会话目录无效。");
-      await verifyProjectPath(cwd);
-      return projectId;
-    },
-    close: store.close,
+    sessionProject,
+    close() { attachments.close(); store.close(); },
   };
 }
 

@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
-import { Copy, Ellipsis, Folder, FolderOpen, SquarePen, Trash2 } from "lucide-react";
+import { Ellipsis, Folder, FolderOpen, SquarePen, Trash2 } from "lucide-react";
 import type { ConversationSummary, RemoteWorkspaceSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
 import { toast } from "sonner";
 
 import { AddProjectMenu } from "./add-project-menu";
-import { ConversationNavigationItem, orderPinnedConversations } from "./conversation-navigation-item";
+import { ConversationNavigationItems } from "./conversation-navigation-item";
 import { NavigationEmptyRow } from "./navigation-empty-row";
 import { NavigationHoverCard } from "./navigation-hover-card";
 import {
@@ -36,7 +36,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { userFacingError } from "@/lib/user-facing-error";
-import { isConversationRunning, listConversations, sameConversation, type ConversationLists } from "@/stores/conversation-lists";
+import { connectRemoteHost, listConversations, sameConversation, type ConversationLists } from "@/stores/conversation-lists";
 import { useShellStore } from "@/stores/shell-store";
 
 interface ProjectNavigationProps {
@@ -46,11 +46,9 @@ interface ProjectNavigationProps {
   onRemoveProject: (project: WorkspaceProject) => void;
   onOpenSshSettings: () => void;
   onSelectConversation: (conversation: ConversationSummary, project: WorkspaceProject) => void;
-  onConversationDeleted: (conversation: ConversationSummary, project: WorkspaceProject) => void;
+  onCloseConversation: (conversation: ConversationSummary, project: WorkspaceProject) => void;
   onCreateConversation: (project: WorkspaceProject) => void;
 }
-
-const EMPTY_PINNED_IDS: string[] = [];
 
 interface ProjectRemoval {
   project: WorkspaceProject;
@@ -62,12 +60,7 @@ function projectRemovalDescription({ project, conversationsToDelete }: ProjectRe
   if (!conversationsToDelete) return `${action}，保留项目文件夹、会话及其历史记录。`;
   if (conversationsToDelete === "loading") return `${action}，保留项目文件夹。正在读取会话列表…`;
   if (!conversationsToDelete.length) return `${action}，保留项目文件夹。该项目暂无会话。`;
-  return `${action}，保留项目文件夹。将永久删除 ${conversationsToDelete.length} 个会话及其历史记录，此操作无法撤销。`;
-}
-
-async function connectRemoteHost(remoteHosts: UiRuntime["remoteHosts"], hostId: string): Promise<boolean> {
-  const host = await remoteHosts?.connect(hostId);
-  return host?.status === "connected" && host.runtimeStatus === "ready" && !host.hostKeyVerification;
+  return `${action}，保留项目文件夹。将永久删除 ${conversationsToDelete.length} 个会话及其历史记录和会话附件，此操作无法撤销。`;
 }
 
 /** Project rows toggle their conversation list; choosing a project remains a composer action. */
@@ -78,13 +71,11 @@ export function ProjectNavigation({
   onRemoveProject,
   onOpenSshSettings,
   onSelectConversation,
-  onConversationDeleted,
+  onCloseConversation,
   onCreateConversation,
 }: ProjectNavigationProps) {
-  const [projects, setProjects] = useState<WorkspaceProject[]>([]);
-  const [projectsLoading, setProjectsLoading] = useState(true);
+  const { items: projects, status: projectStatus } = useStore(conversationLists.projectList);
   const groups = useStore(conversationLists.groups);
-  const running = useStore(conversationLists.runningSessions);
   const [remoteHostNames, setRemoteHostNames] = useState<Record<string, string>>({});
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(new Set());
   const [openProjectMenuId, setOpenProjectMenuId] = useState<string | null>(null);
@@ -92,53 +83,16 @@ export function ProjectNavigation({
   const conversationsToDelete = projectRemoval?.conversationsToDelete;
   const deletionCount = Array.isArray(conversationsToDelete) ? conversationsToDelete.length : 0;
   const [removingProject, setRemovingProject] = useState(false);
-  const pinnedConversations = useShellStore((state) => state.pinnedConversations);
-  const setPinnedConversations = useShellStore((state) => state.setPinnedConversations);
-  const [projectRevision, setProjectRevision] = useState(0);
   const initializedExpansion = useRef(false);
-  const remoteProjectConnections = useRef(new Map<string, Promise<boolean>>());
+
+  useEffect(() => {
+    if (initializedExpansion.current || projectStatus !== "loaded") return;
+    initializedExpansion.current = true;
+    setExpandedProjectIds(new Set(projects.filter((item) => !item.hostId).map((item) => item.id)));
+  }, [projectStatus, projects]);
 
   useEffect(() => {
     let active = true;
-    setProjectsLoading(true);
-    if (!runtime.projects) {
-      setProjects([]);
-      setProjectsLoading(false);
-      return () => { active = false; };
-    }
-    void runtime.projects.list().then(
-      (items) => {
-        if (!active) return;
-        setProjects(items);
-        setProjectsLoading(false);
-        if (!initializedExpansion.current) {
-          initializedExpansion.current = true;
-          setExpandedProjectIds(new Set(items.filter((item) => !item.hostId).map((item) => item.id)));
-        }
-      },
-      () => {
-        if (!active) return;
-        toast.error("项目加载失败");
-        setProjectsLoading(false);
-      },
-    );
-    return () => { active = false; };
-  }, [runtime.projects, projectRevision]);
-
-  useEffect(() => runtime.cloud?.subscribe((change) => {
-    if (change.type === "projects" || change.type === "snapshot") setProjectRevision((value) => value + 1);
-    if (change.type === "snapshot" || change.type === "sessions") {
-      for (const project of projects) {
-        if (change.type === "snapshot" || project.id === change.projectId) void conversationLists.load(project);
-      }
-    }
-  }), [runtime.cloud, projects, conversationLists]);
-
-  useEffect(() => {
-    let active = true;
-    for (const project of projects) {
-      if (!project.hostId && !conversationLists.groups.getState()[project.id]) void conversationLists.load(project);
-    }
     const remoteProjects = projects.filter((project) => project.hostId);
     if (!remoteProjects.length) return;
     void (async () => {
@@ -193,9 +147,8 @@ export function ProjectNavigation({
         ? await runtime.projects.choose?.()
         : await runtime.projects.openWorkspace?.(name);
       if (!project) return;
-      setProjects((current) => current.some((item) => item.id === project.id) ? current : [...current, project]);
+      conversationLists.addProject(project);
       setExpandedProjectIds((current) => new Set(current).add(project.id));
-      if (name !== undefined) void conversationLists.load(project);
       onCreateConversation(project);
     } catch (reason) {
       if (name !== undefined) throw reason;
@@ -207,43 +160,18 @@ export function ProjectNavigation({
     try {
       if (!runtime.projects?.addRemoteWorkspace) return;
       const project = await runtime.projects.addRemoteWorkspace(hostId, workspace);
-      setProjects((current) => current.some((item) => item.id === project.id) ? current : [...current, project]);
+      conversationLists.addProject(project);
       setExpandedProjectIds((current) => new Set(current).add(project.id));
-      void conversationLists.load(project);
       onCreateConversation(project);
     } catch (reason) {
       toast.error("无法保存远程项目", { description: userFacingError(reason, "请重试。") });
     }
   }
 
-  function connectRemoteProject(project: WorkspaceProject): Promise<boolean> {
-    if (!project.hostId || !runtime.remoteHosts || !runtime.conversations) return Promise.resolve(false);
-    const pending = remoteProjectConnections.current.get(project.id);
-    if (pending) return pending;
-
-    const operation = (async () => {
-      conversationLists.publish(project.id, "connecting");
-      try {
-        if (!(await connectRemoteHost(runtime.remoteHosts, project.hostId!))) {
-          conversationLists.publish(project.id, "unavailable");
-          onOpenSshSettings();
-          return false;
-        }
-        return await conversationLists.load(project);
-      } catch {
-        conversationLists.publish(project.id, "error");
-        toast.error(`无法连接远程项目「${project.name}」`);
-        return false;
-      }
-    })();
-
-    remoteProjectConnections.current.set(project.id, operation);
-    void operation.finally(() => {
-      if (remoteProjectConnections.current.get(project.id) === operation) {
-        remoteProjectConnections.current.delete(project.id);
-      }
-    });
-    return operation;
+  async function connectRemoteProject(project: WorkspaceProject): Promise<boolean> {
+    const ready = await conversationLists.connectRemoteProject(project);
+    if (!ready && conversationLists.groups.getState()[project.id]?.status === "unavailable") onOpenSshSettings();
+    return ready;
   }
 
   async function createProjectConversation(project: WorkspaceProject): Promise<void> {
@@ -281,11 +209,12 @@ export function ProjectNavigation({
     if (deleted.length > 0) {
       const deletedIds = new Set(deleted.map((conversation) => conversation.id));
       conversationLists.remove(project.id, deletedIds);
+      const { pinnedConversations, setPinnedConversations } = useShellStore.getState();
       setPinnedConversations(
         project.id,
         (pinnedConversations[project.id] ?? []).filter((id) => !deletedIds.has(id)),
       );
-      for (const conversation of deleted) onConversationDeleted(conversation, project);
+      for (const conversation of deleted) onCloseConversation(conversation, project);
     }
 
     if (failures.length > 0) {
@@ -306,7 +235,6 @@ export function ProjectNavigation({
     try {
       if (conversationsToDelete && !(await deleteProjectConversations(project, conversationsToDelete))) return;
       await runtime.projects.remove(project.id);
-      setProjects((current) => current.filter((item) => item.id !== project.id));
       conversationLists.removeProject(project.id);
       setExpandedProjectIds((current) => {
         const next = new Set(current);
@@ -365,15 +293,13 @@ export function ProjectNavigation({
         onOpenSshSettings={onOpenSshSettings}
       />
       <SidebarGroupContent>
-        {projectsLoading && projects.length === 0 ? <NavigationEmptyRow>正在加载项目…</NavigationEmptyRow>
+        {projectStatus === "loading" && projects.length === 0 ? <NavigationEmptyRow>正在加载项目…</NavigationEmptyRow>
           : projects.length === 0 ? <NavigationEmptyRow>点击 + 添加项目文件夹</NavigationEmptyRow> : (
           <SidebarMenu className="gap-0.5">
             {projects.map((project) => {
               const expanded = expandedProjectIds.has(project.id);
               const projectMenuOpen = openProjectMenuId === project.id;
               const projectConversations = groups[project.id]?.items ?? [];
-              const pinnedIds = pinnedConversations[project.id] ?? EMPTY_PINNED_IDS;
-              const orderedProjectConversations = orderPinnedConversations(projectConversations, pinnedIds);
               const conversationLoadState = groups[project.id]?.status ?? "loading";
               return (
                 <SidebarMenuItem key={project.id}>
@@ -426,11 +352,11 @@ export function ProjectNavigation({
                         </Tooltip>
                         <DropdownMenuContent align="end" animated={false} className="min-w-40">
                           <DropdownMenuItem onClick={() => void copyProjectPath(project)}>
-                            <Copy aria-hidden="true" />复制项目路径
+                            复制项目路径
                           </DropdownMenuItem>
                           <DropdownMenuSeparator className="mx-1" />
                           <DropdownMenuItem variant="destructive" onClick={() => setProjectRemoval({ project })}>
-                            <Trash2 aria-hidden="true" />移除项目
+                            移除项目
                           </DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
@@ -448,26 +374,15 @@ export function ProjectNavigation({
                     </div>
                   </div>
                   {expanded && projectConversations.length > 0 ? (
-                    <SidebarMenu className="mt-0.5 gap-0.5">
-                      {orderedProjectConversations.map((conversation) => (
-                        <ConversationNavigationItem
-                          key={conversation.id}
-                          runtime={runtime}
-                          conversation={conversation}
-                          projectName={project.name}
-                          groupId={project.id}
-                          isPinned={pinnedIds.includes(conversation.id)}
-                          isActive={sameConversation(conversation, selectedConversation)}
-                          isRunning={isConversationRunning(running, conversation)}
-                          className="pl-8"
-                          onSelect={() => void openProjectConversation(project, conversation)}
-                          onDeleted={() => {
-                            conversationLists.remove(project.id, new Set([conversation.id]));
-                            onConversationDeleted(conversation, project);
-                          }}
-                        />
-                      ))}
-                    </SidebarMenu>
+                    <ConversationNavigationItems
+                      lists={conversationLists}
+                      cloud={Boolean(runtime.cloud)}
+                      conversations={projectConversations}
+                      project={project}
+                      selectedConversation={selectedConversation}
+                      onSelect={(conversation) => void openProjectConversation(project, conversation)}
+                      onCloseConversation={(conversation) => onCloseConversation(conversation, project)}
+                    />
                   ) : null}
                   {expanded && conversationLoadState === "connecting" && projectConversations.length === 0 ? (
                     <span className="block py-1 pl-8 text-sm text-muted-foreground group-data-[collapsible=icon]:hidden">

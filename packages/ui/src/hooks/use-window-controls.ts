@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import {
   resolveWindowChrome,
   type HostPlatform,
@@ -6,17 +7,32 @@ import {
   type WindowState,
 } from "@omnibuddy/contracts";
 
+export function useDevToolsAvailable(controls?: WindowControls) {
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    if (!controls) return;
+    let active = true;
+    void controls.canOpenDevTools().then((value) => {
+      if (active) setAvailable(value);
+    }).catch(() => {
+      if (active) setAvailable(false);
+    });
+    return () => { active = false; };
+  }, [controls]);
+  return available;
+}
+
 /** Subscribe to Desktop's window state without making UI its owner. */
-export function useWindowControls(controls: WindowControls, platform?: HostPlatform) {
+export function useWindowControls(controls?: WindowControls, platform?: HostPlatform) {
   // 首帧先按平台配置推算留白，避免等待 IPC 期间标题栏横向跳动。
   const [state, setState] = useState<WindowState>(() => ({
     maximized: false,
     chrome: resolveWindowChrome({ platform }),
   }));
-  const [devToolsAvailable, setDevToolsAvailable] = useState(false);
-  const [error, setError] = useState<string>();
+  const devToolsAvailable = useDevToolsAvailable(controls);
 
   useEffect(() => {
+    if (!controls) return;
     let active = true;
     let receivedUpdate = false;
     const unsubscribe = controls.subscribe((next) => {
@@ -26,12 +42,7 @@ export function useWindowControls(controls: WindowControls, platform?: HostPlatf
     void controls.getState().then((initial) => {
       if (active && !receivedUpdate) setState(initial);
     }).catch(() => {
-      if (active) setError("无法读取窗口状态");
-    });
-    void controls.canOpenDevTools().then((available) => {
-      if (active) setDevToolsAvailable(available);
-    }).catch(() => {
-      if (active) setDevToolsAvailable(false);
+      if (active) toast.error("无法读取窗口状态");
     });
     return () => {
       active = false;
@@ -40,19 +51,18 @@ export function useWindowControls(controls: WindowControls, platform?: HostPlatf
   }, [controls]);
 
   async function run(action: () => Promise<void>): Promise<void> {
-    setError(undefined);
     try {
       await action();
     } catch {
-      setError("窗口操作失败，请重试");
+      toast.error("窗口操作失败，请重试");
     }
   }
 
+  if (!controls) return undefined;
   return {
     maximized: state.maximized,
     windowChrome: state.chrome,
     devToolsAvailable,
-    error,
     minimize: () => run(() => controls.minimize()),
     toggleMaximize: () => run(() => controls.toggleMaximize()),
     toggleDevTools: () => run(() => controls.toggleDevTools()),

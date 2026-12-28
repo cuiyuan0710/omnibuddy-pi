@@ -37,6 +37,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useLocalShortcut } from "@/hooks/use-shortcut";
 import { cn } from "@/lib/utils";
 import type { ChatStatus, FileUIPart, SourceDocumentUIPart } from "ai";
 import {
@@ -496,6 +497,8 @@ export type PromptInputProps = Omit<
   // e.g., "image/*" or leave undefined for any
   accept?: string;
   multiple?: boolean;
+  // A tab-owned draft can handle selection, validation and submission itself.
+  onFilesAdded?: AttachmentsContext["add"];
   // When true, accepts drops anywhere on document. Default false (opt-in).
   globalDrop?: boolean;
   // Render a hidden input with given name and keep it in sync for native form posts. Default false.
@@ -518,6 +521,7 @@ export const PromptInput = ({
   className,
   accept,
   multiple,
+  onFilesAdded,
   globalDrop,
   syncHiddenInput,
   maxFiles,
@@ -705,7 +709,7 @@ export const PromptInput = ({
     []
   );
 
-  const add = usingProvider ? addWithProviderValidation : addLocal;
+  const add = onFilesAdded ?? (usingProvider ? addWithProviderValidation : addLocal);
   const remove = usingProvider ? controller.attachments.remove : removeLocal;
   const openFileDialog = usingProvider
     ? controller.attachments.openFileDialog
@@ -956,11 +960,12 @@ export const PromptInputBody = ({
 
 export type PromptInputTextareaProps = ComponentProps<
   typeof InputGroupTextarea
->;
+> & { submitDisabled?: boolean };
 
 export const PromptInputTextarea = ({
   onChange,
   onKeyDown,
+  submitDisabled,
   className,
   placeholder = "What would you like to know?",
   ...props
@@ -968,6 +973,7 @@ export const PromptInputTextarea = ({
   const controller = useOptionalPromptInputController();
   const attachments = usePromptInputAttachments();
   const [isComposing, setIsComposing] = useState(false);
+  const matchShortcut = useLocalShortcut("prompt");
 
   const handleKeyDown: KeyboardEventHandler<HTMLTextAreaElement> = useCallback(
     (e) => {
@@ -979,14 +985,11 @@ export const PromptInputTextarea = ({
         return;
       }
 
-      if (e.key === "Enter") {
-        if (isComposing || e.nativeEvent.isComposing) {
-          return;
-        }
-        if (e.shiftKey) {
-          return;
-        }
+      const action = matchShortcut(e);
+      if (action === "prompt.newline") return; // Keep native textarea editing and undo.
+      if (action === "prompt.send" && !isComposing) {
         e.preventDefault();
+        if (submitDisabled) return;
 
         // Check if the submit button is disabled before submitting
         const { form } = e.currentTarget;
@@ -1013,7 +1016,7 @@ export const PromptInputTextarea = ({
         }
       }
     },
-    [onKeyDown, isComposing, attachments]
+    [onKeyDown, isComposing, attachments, matchShortcut, submitDisabled]
   );
 
   const handlePaste: ClipboardEventHandler<HTMLTextAreaElement> = useCallback(

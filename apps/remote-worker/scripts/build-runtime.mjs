@@ -41,6 +41,9 @@ try {
   await mkdir(staging, { recursive: true });
   await mkdir(outputDirectory, { recursive: true });
   await cp(join(root, "worker.mjs"), join(staging, "worker.mjs"));
+  await cp(join(root, "..", "..", "packages", "contracts", "src", "prompt.ts"), join(staging, "prompt.ts"));
+  await cp(join(root, "..", "..", "packages", "project-store", "src", "attachments.ts"), join(staging, "attachments.ts"));
+  await cp(join(root, "..", "..", "packages", "project-store", "src", "index.ts"), join(staging, "project-store.ts"));
   await cp(join(root, "..", "..", "packages", "project-store", "src", "workspace-files.ts"), join(staging, "workspace-files.ts"));
   await cp(join(root, "..", "..", "packages", "agent-pi", "src", "transcript.ts"), join(staging, "transcript.ts"));
   await cp(join(root, "..", "..", "packages", "agent-pi", "resources.mjs"), join(staging, "resources.mjs"));
@@ -52,7 +55,7 @@ try {
   await writeFile(join(staging, "runtime.json"), `${JSON.stringify({
     name: "omnibuddy-remote-worker",
     version,
-    protocolVersion: 4,
+    protocolVersion: 9,
     platform: "linux",
     architecture: nodeArch,
     nodeVersion,

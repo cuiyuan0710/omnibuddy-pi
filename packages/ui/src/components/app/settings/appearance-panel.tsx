@@ -1,6 +1,8 @@
 import { ASSISTANT_FONT_SIZES, type ThemePreference } from "@omnibuddy/contracts";
+import { Switch } from "@/components/ui/switch";
 import { useShellStore } from "@/stores/shell-store";
 import { SegmentedSettingRow } from "./segmented-setting-row";
+import { SettingRow } from "./setting-row";
 
 const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
   { value: "system", label: "跟随系统" },
@@ -15,6 +17,8 @@ export function AppearancePanel() {
   const setTheme = useShellStore((state) => state.setTheme);
   const assistantFontSize = useShellStore((state) => state.assistantFontSize);
   const setAssistantFontSize = useShellStore((state) => state.setAssistantFontSize);
+  const showConversationTabs = useShellStore((state) => state.showConversationTabs);
+  const setShowConversationTabs = useShellStore((state) => state.setShowConversationTabs);
 
   return (
     <section
@@ -35,6 +39,14 @@ export function AppearancePanel() {
         value={assistantFontSize}
         onChange={setAssistantFontSize}
       />
+      <SettingRow title="显示顶部会话标签栏" description="在顶部切换会话，隐藏标签栏会保留已打开的标签页">
+        <Switch
+          aria-label="显示顶部会话标签栏"
+          checked={showConversationTabs}
+          onCheckedChange={setShowConversationTabs}
+          className="transition-none [&_[data-slot=switch-thumb]]:transition-none"
+        />
+      </SettingRow>
     </section>
   );
 }

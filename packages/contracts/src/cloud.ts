@@ -1,3 +1,4 @@
+import { ATTACHMENT_METHODS, type AttachmentControls } from "./prompt.js";
 import type { AgentResourceSettingsControls, ModelSettingsControls } from "./agent.js";
 import type { ConversationEvent, ConversationRun } from "./conversation.js";
 import type { WorkspaceFileControls, WorkspaceFileRange, WorkspaceFileScope } from "./files.js";
@@ -11,6 +12,7 @@ export interface CloudEnvironmentInfo {
   instanceId: string;
   /** V2 supports observable heartbeats and replay-safe writes. */
   protocol?: 2;
+  promptAttachments?: boolean;
 }
 
 /** Container usage. The disk field is present only for a verified project quota. */
@@ -35,6 +37,7 @@ export function newCloudRequestId(): string {
 
 /** The gateway exposes only these host operations. SSH and native dialogs stay on Desktop. */
 export interface CloudApi {
+  attachments: AttachmentControls;
   files: Omit<WorkspaceFileControls, "watchDirectory" | "revealInFolder" | "openMedia"> & {
     readMediaRange(scope: WorkspaceFileScope, path: string, range: WorkspaceFileRange): Promise<string>;
     prepareMedia(scope: WorkspaceFileScope, path: string, version: string): Promise<string>;
@@ -47,10 +50,11 @@ export interface CloudApi {
 
 // This is also the server allowlist. Never dispatch arbitrary properties of the Pi adapter.
 export const CLOUD_METHODS = {
-  files: ["listDirectory", "readPreview", "readPdfRange", "readMediaRange", "prepareMedia", "searchFiles", "gitStatus"],
+  attachments: ATTACHMENT_METHODS,
+  files: ["listDirectory", "readPreview", "readDocumentRange", "readMediaRange", "prepareMedia", "searchFiles", "gitStatus"],
   projects: ["list", "openWorkspace", "rename", "remove"],
-  conversations: ["list", "create", "remove", "history", "listModels", "getModelSettings",
-    "setModelSettings", "getContextUsage", "startTurn", "abort"],
+  conversations: ["list", "create", "update", "remove", "history", "listModels", "getModelSettings",
+    "setModelSettings", "getContextUsage", "compact", "startTurn", "abort"],
   models: ["listProviders", "listApis", "listUpstreamModels", "setBuiltinModelLimits", "setModelEnabled",
     "testNetwork", "testModel", "removeCredential", "saveProviderSettings", "addCustomProvider",
     "updateCustomProvider", "removeCustomProvider"],
@@ -65,7 +69,8 @@ export function isCloudMethod(group: string, method: string): group is keyof Clo
 
 // Default new operations to protected writes. Testing a model can incur a charge.
 const reads = new Set([
-  "files/listDirectory", "files/readPreview", "files/readPdfRange", "files/readMediaRange", "files/prepareMedia", "files/searchFiles", "files/gitStatus",
+  "attachments/read",
+  "files/listDirectory", "files/readPreview", "files/readDocumentRange", "files/readMediaRange", "files/prepareMedia", "files/searchFiles", "files/gitStatus",
   "projects/list", "conversations/list", "conversations/history", "conversations/listModels",
   "conversations/getModelSettings", "conversations/getContextUsage", "models/listProviders",
   "models/listApis", "models/listUpstreamModels", "models/testNetwork", "resources/readToolSettings",
@@ -111,7 +116,7 @@ export interface CloudConnection {
   subscribe(handler: (message: CloudEvent) => void): () => void;
 }
 
-export type CloudHost = Required<Pick<UiRuntime, "cloud" | "files" | "projects" | "conversations" | "modelSettings" | "resourceSettings">>;
+export type CloudHost = Required<Pick<UiRuntime, "cloud" | "attachments" | "files" | "projects" | "conversations" | "modelSettings" | "resourceSettings">>;
 
 /** A host supplies the gateway. The user can only select a managed environment ID. */
 export interface EnvironmentAccess {

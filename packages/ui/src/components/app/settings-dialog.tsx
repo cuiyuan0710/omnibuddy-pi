@@ -1,4 +1,4 @@
-import { Blocks, Bot, Box, ChartNoAxesCombined, Cloud, Info, Plug, Server, Settings, Settings2 } from "lucide-react";
+import { Blocks, Bot, Box, ChartNoAxesCombined, Cloud, Info, Keyboard, Plug, Server, Settings, Settings2 } from "lucide-react";
 import type { AgentToolSettings, RemoteHostSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -14,6 +14,7 @@ import { AppearancePanel } from "@/components/app/settings/appearance-panel";
 import { GeneralPanel } from "@/components/app/settings/general-panel";
 import { ModelsPanel } from "@/components/app/settings/models-panel";
 import { ResourceLabel, ResourceSettingsPanel } from "@/components/app/settings/resources-panel";
+import { ShortcutsPanel } from "@/components/app/settings/shortcuts-panel";
 import { useSettingsCache, type SettingsCache } from "@/components/app/settings/use-settings-cache";
 import { AppInfoPanel } from "@/features/about/app-info-panel";
 import { RemoteHostSettingsPanel } from "@/features/agent/remote-host-dialog";
@@ -25,7 +26,7 @@ const RESOURCE_PAGES = [
   { type: "mcp", icon: Plug },
 ] as const;
 export type SettingsEntry = "general" | "models" | "about" | "ssh-hosts" | "cloud";
-type SettingsSection = SettingsEntry | "appearance" | (typeof RESOURCE_PAGES)[number]["type"];
+type SettingsSection = SettingsEntry | "appearance" | "shortcuts" | (typeof RESOURCE_PAGES)[number]["type"];
 const EMPTY_HOSTS: RemoteHostSummary[] = [];
 
 interface SettingsDialogProps {
@@ -83,6 +84,7 @@ function SettingsPages({
   const generalPages = [
     { type: "general", label: "常规", icon: Settings, visible: true },
     { type: "appearance", label: "外观", icon: Settings2, visible: true },
+    { type: "shortcuts", label: "快捷键", icon: Keyboard, visible: true },
     { type: "models", label: "模型设置", icon: Box, visible: Boolean(runtime.modelSettings) },
   ] as const;
   const remotePages = [
@@ -208,6 +210,7 @@ function SettingsPages({
 
       {section === "general" && <GeneralPanel />}
       {section === "appearance" && <AppearancePanel />}
+      {section === "shortcuts" && <ShortcutsPanel runtime={runtime} />}
       {section === "about" && <AppInfoPanel runtime={runtime} />}
       {runtime.modelSettings && (
         <SettingsPage active={section === "models"}>

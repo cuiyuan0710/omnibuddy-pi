@@ -3,6 +3,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { toast } from "sonner";
 import { AppIcon } from "@/components/app/app-icon";
+import { useFindInputKeyDown } from "../use-text-search";
 import { FileAction } from "./file-panel-controls";
 import type { FileFinder } from "./file-panel-state";
 
@@ -149,6 +150,7 @@ export function PdfSearch({ pdf, page, reader, layerRevision, goTo, finder, onCl
     setSelected({ page: hit.page, index, withinPage: index - hit.offset });
     goTo(hit.page);
   }
+  const onKeyDown = useFindInputKeyDown(move);
   const pending = result.scanned < pdf.numPages;
   return (
     <div role="search" aria-label="PDF 全文搜索" className="flex h-10 shrink-0 items-center gap-0.5 border-b border-border/70 px-1 text-xs">
@@ -156,18 +158,14 @@ export function PdfSearch({ pdf, page, reader, layerRevision, goTo, finder, onCl
       <input ref={input} value={value} aria-label="搜索 PDF 全文" placeholder="搜索 PDF 全文"
         className="min-w-0 flex-1 bg-transparent px-1 outline-none placeholder:text-muted-foreground"
         onChange={(event) => setValue(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          move(event.shiftKey ? -1 : 1);
-        }} />
+        onKeyDown={onKeyDown} />
       <span aria-live="polite" className="px-1 text-[11px] whitespace-nowrap text-muted-foreground tabular-nums">
         {query && (selected ? (selected.index + 1) + "/" + result.count + (pending ? "+" : "")
           : pending ? "搜索中 " + result.scanned + "/" + pdf.numPages : "无匹配")}
       </span>
-      <FileAction icon={ChevronUp} label="上一个匹配项" disabled={!result.count} onClick={() => move(-1)} />
-      <FileAction icon={ChevronDown} label="下一个匹配项" disabled={!result.count} onClick={() => move(1)} />
-      <FileAction icon={X} label="关闭文件查找" onClick={onClose} />
+      <FileAction icon={ChevronUp} label="上一个匹配项" shortcut="find.previous" disabled={!result.count} onClick={() => move(-1)} />
+      <FileAction icon={ChevronDown} label="下一个匹配项" shortcut="find.next" disabled={!result.count} onClick={() => move(1)} />
+      <FileAction icon={X} label="关闭文件查找" shortcut="file.closeSearch" onClick={onClose} />
     </div>
   );
 }

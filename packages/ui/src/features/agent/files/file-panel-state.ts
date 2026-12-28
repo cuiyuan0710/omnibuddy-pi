@@ -23,10 +23,12 @@ export type FileScrollPosition = {
   mediaTime?: number;
   zoom?: number | "auto" | "fit";
   page?: number;
+  sheet?: string;
 };
 
 export interface FileTab {
   id: string;
+  view: "create" | "files";
   path?: string;
   previewMode: FilePreviewMode;
   wrapLines: boolean;
@@ -35,7 +37,7 @@ export interface FileTab {
 }
 
 function createTab(path?: string): FileTab {
-  return { id: nanoid(), path, previewMode: "rendered", wrapLines: false, scroll: { top: 0, left: 0 } };
+  return { id: nanoid(), view: path ? "files" : "create", path, previewMode: "rendered", wrapLines: false, scroll: { top: 0, left: 0 } };
 }
 
 export type TreePosition = { top: number; reveal?: string };
@@ -54,6 +56,7 @@ interface FilePanelState {
   recentlyClosed: FileTab[];
   expandedPaths: Set<string>;
   query: string;
+  focusFileSearch: boolean;
   treeScroll: TreePosition;
   resultScroll: TreePosition;
   changedOnly: boolean;
@@ -77,7 +80,7 @@ export function createFilePanelStore(platform?: HostPlatform) {
     pathKey: (path) => platform === "win32" ? path.toLowerCase() : path,
     open: false,
     width: 384,
-    treeWidth: 280,
+    treeWidth: 220,
     revision: 0,
     previewRevision: 0,
     searchRevision: 0,
@@ -87,6 +90,7 @@ export function createFilePanelStore(platform?: HostPlatform) {
     recentlyClosed: [],
     expandedPaths: new Set(),
     query: "",
+    focusFileSearch: false,
     treeScroll: { top: 0 },
     resultScroll: { top: 0 },
     changedOnly: false,
@@ -171,12 +175,12 @@ export function toggleDirectory(store: FilePanelStore, path: string) {
 }
 
 function activate(state: FilePanelState, tab: FileTab) {
+  const active = { activeTabId: tab.id, finder: undefined, focusFileSearch: false };
   const treeScroll = state.treeScroll.reveal && !tab.path ? { top: 0 } : state.treeScroll;
-  if (!tab.path) return { activeTabId: tab.id, compactPreview: false, previewInfo: undefined, finder: undefined, treeScroll };
+  if (!tab.path) return { ...active, compactPreview: false, previewInfo: undefined, treeScroll };
   const expandedPaths = new Set([...state.expandedPaths, ...parentDirectories(state.pathKey(tab.path))]);
   return {
-    activeTabId: tab.id,
-    finder: undefined,
+    ...active,
     compactPreview: true,
     expandedPaths,
     previewInfo: state.activeTabId === tab.id ? state.previewInfo : undefined,
@@ -187,9 +191,15 @@ export function activateFileTab(store: FilePanelStore, tab: FileTab) {
   store.setState((state) => activate(state, tab));
 }
 
-export function addFileTab(store: FilePanelStore) {
-  const tab = createTab();
-  store.setState((state) => ({ tabs: [...state.tabs, tab], ...activate(state, tab) }));
+export function openPanelTab(store: FilePanelStore, view: FileTab["view"]) {
+  const state = store.getState();
+  const current = activeFileTab(state);
+  // Only the + button needs a fresh tab. Reopening the panel or picking a file can reuse an empty one.
+  const newTab = state.open && view === "create";
+  const empty = newTab ? undefined : current.path ? state.tabs.find((tab) => !tab.path) : current;
+  const tab = { ...(empty ?? createTab()), view };
+  const tabs = empty ? state.tabs.map((item) => item === empty ? tab : item) : [...state.tabs, tab];
+  store.setState({ open: true, tabs, ...activate(state, tab), focusFileSearch: view === "files" });
 }
 
 export function selectFile(store: FilePanelStore, target: string | FileReference) {
@@ -206,7 +216,7 @@ export function selectFile(store: FilePanelStore, target: string | FileReference
     previewMode: target.lines ? "source" : target.heading ? "rendered" : tab.previewMode,
     scroll: { top: 0, left: 0, reveal: target.lines ? "line" : target.heading ? { heading: target.heading } : undefined },
   };
-  // A blank tab is a file picker. Consume it even if the chosen file is already open.
+  // Consume a blank tab even if the chosen file is already open.
   let tabs = state.tabs;
   if (existing) {
     tabs = tabs.map((item) => item === existing ? next : item);

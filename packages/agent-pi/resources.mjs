@@ -215,7 +215,7 @@ function loadPluginPrompts(plugins) {
     .filter(Boolean);
 }
 
-export async function createOmniResourceLoader({ cwd, agentDir, resourcesDir, builtinSkillsDir, openUrl }) {
+export async function createOmniResourceLoader({ cwd, agentDir, resourcesDir, builtinSkillsDir, openUrl, onManualCompactionPrepared }) {
   const settingsManager = SettingsManager.create(cwd, agentDir);
   const { codemode: { enabled: codemodeEnabled }, plugins, preamble } = readToolSettings(resourcesDir);
   const roots = skillRoots(resourcesDir, cwd, builtinSkillsDir);
@@ -237,6 +237,14 @@ export async function createOmniResourceLoader({ cwd, agentDir, resourcesDir, bu
   };
   // Resolve the preference at turn start so cached sessions pick up changes without reloading tools.
   const narration = createNarrationExtension(() => readToolSettings(resourcesDir).narrationMode);
+  const compaction = {
+    name: "omnibuddy-compaction",
+    factory(pi) {
+      pi.on("session_before_compact", ({ reason }) => {
+        if (reason === "manual") onManualCompactionPrepared?.();
+      });
+    },
+  };
   const codemode = codemodeEnabled && {
     name: "codemode",
     builtin: true,
@@ -284,7 +292,7 @@ export async function createOmniResourceLoader({ cwd, agentDir, resourcesDir, bu
         return !globalSettings.disabledSkillIds.has(identity.id) && !legacyDisabled;
       }),
     }),
-    extensionFactories: [...(codemode ? [codemode] : []), toolSearch, mcp, agentIdentity, narration],
+    extensionFactories: [...(codemode ? [codemode] : []), toolSearch, mcp, agentIdentity, narration, compaction],
   });
   await resourceLoader.reload();
   const defaultTools = settingsManager.getDefaultTools();

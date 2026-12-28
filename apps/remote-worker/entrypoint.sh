@@ -10,7 +10,7 @@ authorized_keys_runtime=/run/omnibuddy/authorized_keys.runtime
 client_public_key=${OMNIBUDDY_SSH_PUBLIC_KEY:-}
 password=${OMNIBUDDY_SSH_PASSWORD:-}
 
-mkdir -p "$host_key_store_dir" "$host_key_runtime_dir" "$data_dir/agent" /home/omnibuddy/.ssh /run/sshd
+mkdir -p "$host_key_store_dir" "$host_key_runtime_dir" "$data_dir/agent" "$data_dir/attachments" /home/omnibuddy/.ssh /run/sshd
 chmod 0700 "$host_key_store_dir" 2>/dev/null || true
 if [ ! -s "$host_key_store_dir/ssh_host_ed25519_key" ]; then
   ssh-keygen -q -t ed25519 -N '' -f "$host_key_store_dir/ssh_host_ed25519_key"
@@ -58,7 +58,7 @@ install -o omnibuddy -g omnibuddy -m 0600 "$authorized_keys_runtime" "$authorize
 rm -f "$authorized_keys_runtime"
 chown omnibuddy:omnibuddy /home/omnibuddy/.ssh
 chmod 0700 /home/omnibuddy/.ssh
-chown omnibuddy:omnibuddy "$data_dir/agent" /workspaces
+chown omnibuddy:omnibuddy "$data_dir/agent" "$data_dir/attachments" /workspaces
 
 if [ -n "$password" ]; then
   case "$password" in

@@ -1,11 +1,13 @@
 export type FileLineRange = { start: number; end: number };
 export type FileReference = { path: string; lines?: FileLineRange[]; heading?: string };
 
-// Be conservative with bare names in prose and inline code (e.g. user.name).
-const filename = /^(?:dockerfile|makefile|gemfile|license|readme|\.env(?:\.[\w-]+)?|\.gitignore|\.npmrc|\.editorconfig)$/i;
-const extension = /\.(?:[cm]?[jt]sx?|json[cl]?|html?|css|[ls]ess|scss|vue|svelte|mdx?|markdown|mermaid|mmd|txt|log|csv|tsv|xml|ya?ml|toml|ini|conf|config|properties|lock|sql|sh|bash|zsh|bat|cmd|ps1|pyi?|rb|go|rs|java|kt|kts|swift|php|c|cc|cpp|h|hpp|cs|lua|dart|diff|patch|pdf|svg|apng|png|jpe?g|gif|webp|bmp|avif|ico|mp3|wav|flac|m4a|aac|ogg|oga|opus|weba|mp4|mov|m4v|webm|ogv|mkv|avi)$/i;
-export const fileLocation = /(?::\d+(?::\d+|(?:-\d+)?(?:,\d+(?:-\d+)?)*)|#L\d+(?:-L?\d+)?(?:,L?\d+(?:-L?\d+)?)*)/i;
-const location = new RegExp(fileLocation.source + "$", "i");
+export function formatFilePath(path: string, cwd?: string) {
+  if (!cwd) return path;
+  const slash = cwd.includes("\\") ? "\\" : "/";
+  return cwd.replace(/[\\/]+$/, "") + slash + path.replaceAll("/", slash);
+}
+
+const location = /(?::\d+(?::\d+|(?:-\d+)?(?:,\d+(?:-\d+)?)*)|#L\d+(?:-L?\d+)?(?:,L?\d+(?:-L?\d+)?)*)$/i;
 
 export function parseFileLines(value: string, total = Number.MAX_SAFE_INTEGER): FileLineRange[] | undefined {
   if (!/^L?\d+(?:-L?\d+)?(?:,L?\d+(?:-L?\d+)?)*$/i.test(value)) return;
@@ -18,9 +20,7 @@ export function parseFileLines(value: string, total = Number.MAX_SAFE_INTEGER): 
   return ranges;
 }
 
-const nonFile = /^(?:console\.log$|www\.|(?:[\w-]+\.)+(?:com|net|org|dev|io|cn)\/)/i;
-
-export function parseFileReference(value: string, cwd: string, explicitLink = false, markdownPath?: string): FileReference | undefined {
+export function parseFileReference(value: string, cwd: string, markdownPath?: string): FileReference | undefined {
   if (!value || value.length > 4096) return;
   let path: string;
   try {
@@ -49,7 +49,6 @@ export function parseFileReference(value: string, cwd: string, explicitLink = fa
     path = path.slice(root.length);
   }
   if (/[<>:"|?*#\x00-\x1f]/.test(path) || path.endsWith("/") || path.startsWith("/") || path.startsWith("~/")) return;
-  if (!explicitLink && !absolute && (/[@\s]/.test(path.split("/")[0]) || nonFile.test(path))) return;
   // Parent references are valid inside Markdown only while the target remains in the project.
   const segments = markdownPath && !absolute ? markdownPath.split("/").slice(0, -1) : [];
   for (const part of path.split("/")) {
@@ -61,12 +60,6 @@ export function parseFileReference(value: string, cwd: string, explicitLink = fa
     } else segments.push(part);
   }
   if (!segments.length || /(?:^|\/)\.{1,2}$/.test(path)) return;
-  const name = segments[segments.length - 1];
-  const qualified = absolute || path.includes("/");
-  if (!filename.test(name)) {
-    if (explicitLink && !markdownPath && !qualified && !name.includes(".")) return;
-    if (!explicitLink && !(qualified || suffix ? /\.[a-z][\w-]*$/i.test(name) : extension.test(name))) return;
-  }
 
   const lines = suffix ? parseFileLines(suffix[0].slice(1).split(":")[0]) : undefined;
   return { path: segments.join("/"), lines, ...(heading && { heading }) };

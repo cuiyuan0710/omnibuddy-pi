@@ -1,29 +1,57 @@
-import { memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import type { AgentToolSettings, ConversationRun, ConversationTool } from "@omnibuddy/contracts";
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import type { AgentToolSettings, ContextCompactionResult, ConversationHistoryItem, ConversationRun, ConversationTool } from "@omnibuddy/contracts";
 import { format, isSameDay, isSameYear, isValid, startOfTomorrow } from "date-fns";
-import { Check, ChevronRight, Copy, Plug, Sparkles, X } from "lucide-react";
+import { Check, ChevronRight, Copy, FoldVertical, Plug, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { Message, MessageAction, MessageActions, MessageContent, MessageResponse } from "@/components/ai-elements/message";
-import { Reasoning, ReasoningContent, ReasoningTrigger, useReasoning } from "@/components/ai-elements/reasoning";
+import { Reasoning, ReasoningTrigger, useReasoning } from "@/components/ai-elements/reasoning";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { markdownPlugins, MarkdownPluginsContext } from "@/plugins";
 import { responseComponents } from "./response-blocks";
 import { fileLinkTags, FileNavigationContext } from "./response-file-links";
-import { transcriptRows } from "./transcript";
+import { AttachmentPreview, type AttachmentAccess } from "./attachment-preview";
+import { formatFilePath } from "./files/file-reference";
+import { FoldScrollContext } from "./history-content";
+import { promptFileReferences } from "./prompt-paths";
+import { PromptTagLabel } from "./prompt-tag-label";
+import { formatContextTokens, isConversationRun, transcriptRows } from "./transcript";
 
 const headingStyle = "py-0.5 text-sm text-muted-foreground";
 const triggerStyle = `group/fold flex min-w-0 max-w-full items-center gap-1.5 text-left hover:text-foreground ${headingStyle}`;
-const panelStyle = "ml-[7px] mt-2 min-w-0 border-l pl-3";
-const chevron = <ChevronRight aria-hidden className="size-3.5 shrink-0 group-aria-expanded/fold:rotate-90" />;
+const chevron = <ChevronRight aria-hidden className="size-3.5 shrink-0 group-aria-expanded/fold:rotate-90 motion-safe:transition-[rotate] motion-safe:duration-150" />;
+
+function useFoldTrigger(open: boolean) {
+  const onFoldOpen = useContext(FoldScrollContext);
+  const opening = useRef<HTMLButtonElement | null>(null);
+
+  // Only user-triggered opens should interrupt following the latest message.
+  // The panel mounts next to its trigger before the first resize notification.
+  useLayoutEffect(() => {
+    const panel = opening.current?.nextElementSibling;
+    opening.current = null;
+    if (open && panel) onFoldOpen(panel);
+  }, [open, onFoldOpen]);
+
+  return (event: MouseEvent<HTMLButtonElement>) => {
+    opening.current = open ? null : event.currentTarget;
+  };
+}
+
+function FoldPanel({ className, children }: { className: string; children: ReactNode }) {
+  return (
+    <CollapsibleContent className="transcript-fold">
+      <div className={`ml-[7px] mt-2 min-w-0 border-l pl-3 ${className}`}>{children}</div>
+    </CollapsibleContent>
+  );
+}
 
 function Fold({ label, children, active = false }: { label: ReactNode; children: ReactNode; active?: boolean }) {
   const [open, setOpen] = useState<boolean>();
+  const onClickCapture = useFoldTrigger(open ?? active);
   return (
     <Collapsible open={open ?? active} onOpenChange={setOpen} className="min-w-0">
-      <CollapsibleTrigger className={triggerStyle}>{label}{chevron}</CollapsibleTrigger>
-      <CollapsibleContent className={`${panelStyle} flex flex-col gap-2`}>
-        {children}
-      </CollapsibleContent>
+      <CollapsibleTrigger className={triggerStyle} onClickCapture={onClickCapture}>{label}{chevron}</CollapsibleTrigger>
+      <FoldPanel className="flex flex-col gap-2">{children}</FoldPanel>
     </Collapsible>
   );
 }
@@ -106,8 +134,9 @@ function ToolGroup({ tools }: { tools: ConversationTool[] }) {
 
 const ReasoningHeader = memo(function ReasoningHeader({ text }: { text: string }) {
   const { isOpen, isStreaming } = useReasoning();
+  const onClickCapture = useFoldTrigger(isOpen);
   return (
-    <ReasoningTrigger className={`${triggerStyle} transition-none`}>
+    <ReasoningTrigger className={`${triggerStyle} transition-none`} onClickCapture={onClickCapture}>
       <span className="truncate">{isStreaming ? "正在思考" : "思考过程"}</span>
       {chevron}
       {isStreaming && !isOpen && (
@@ -123,16 +152,39 @@ const ReasoningHeader = memo(function ReasoningHeader({ text }: { text: string }
   );
 });
 
+export function CompactionNotice({ result, automatic }: { result?: ContextCompactionResult; automatic?: boolean }) {
+  return (
+    <div role="status" className={automatic ? headingStyle : "flex items-center gap-3 py-1 text-xs text-muted-foreground"}>
+      {!automatic && <span className="h-px flex-1 bg-border" />}
+      <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${automatic ? "justify-start" : "justify-center"}`}>
+        <span className="inline-flex items-center gap-1.5">
+          {!automatic && <FoldVertical aria-hidden className="size-3.5" />}
+          {result ? "上下文已压缩" : automatic ? "正在自动压缩上下文…" : "正在压缩上下文…"}
+        </span>
+        {result?.estimatedTokensAfter != null && (
+          <span className="whitespace-nowrap tabular-nums">
+            {formatContextTokens(result.tokensBefore)} → 约 {formatContextTokens(result.estimatedTokensAfter)} tokens
+          </span>
+        )}
+      </div>
+      {!automatic && <span className="h-px flex-1 bg-border" />}
+    </div>
+  );
+}
+
 function Rows({ rows }: { rows: ReturnType<typeof transcriptRows>["process"] }) {
   const plugins = useContext(MarkdownPluginsContext);
   const navigation = useContext(FileNavigationContext);
   return rows.map((row) => {
     if (row.type === "tools") return <ToolGroup key={row.key} tools={row.tools} />;
+    if (row.type === "compaction") return <CompactionNotice key={row.key} result={row.result} automatic />;
     if (row.type === "reasoning") {
       return (
         <Reasoning key={row.key} className="mb-0 min-w-0" defaultOpen={false} isStreaming={row.streaming}>
           <ReasoningHeader text={row.text} />
-          <ReasoningContent className={`${panelStyle} leading-7`}>{row.text}</ReasoningContent>
+          <FoldPanel className="text-sm leading-7 whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
+            {row.text}
+          </FoldPanel>
         </Reasoning>
       );
     }
@@ -213,26 +265,52 @@ function workLabel(run: ConversationRun, status?: string) {
   return `${prefix}用时 ${duration}`;
 }
 
-const TranscriptRun = memo(function TranscriptRun({ run, today }: { run: ConversationRun; today: Date }) {
-  const { process, final, answerText } = transcriptRows(run);
+const UserPrompt = memo(function UserPrompt({ text, cwd }: { text: string; cwd?: string }) {
+  const navigation = useContext(FileNavigationContext);
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  for (const { start, end, path, label, kind } of promptFileReferences(text)) {
+    if (start > cursor) parts.push(text.slice(cursor, start));
+    parts.push(<PromptTagLabel key={start} label={label} kind={kind} tooltip={formatFilePath(path, cwd ?? navigation?.cwd)} />);
+    cursor = end;
+  }
+  if (!parts.length) return text;
+  return <div className="min-w-0">{parts}{text.slice(cursor)}</div>;
+});
+
+const TranscriptRun = memo(function TranscriptRun({ run, today, attachments, conversation }: AttachmentAccess & { run: ConversationRun; today: Date }) {
+  const hasPrompt = Boolean(run.prompt || run.attachments?.length);
+  const { beforePrompt, process, final, answerText } = transcriptRows(run);
   const progress = <>
     {run.skill && <div className="flex items-center gap-2 text-sm text-muted-foreground"><Sparkles className="size-4" />使用技能 {run.skill}</div>}
     <Rows rows={process} />
   </>;
   const hasProgress = process.length > 0 || !!run.skill;
-  const waiting = run.status === "running" && !hasProgress;
+  const waiting = run.status === "running" && !hasProgress && !beforePrompt.some((row) => row.type === "compaction" && !row.result);
   return (
     <>
-      {run.prompt && <Message from="user" data-turn-start="">
-        <MessageContent className="chat-text corner-squircle whitespace-pre-wrap [overflow-wrap:anywhere]">{run.prompt}</MessageContent>
+      <Rows rows={beforePrompt} />
+      {hasPrompt && <Message from="user" data-turn-start="">
+        <MessageContent className="chat-text corner-squircle whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {run.attachments?.length ? (
+            <div className="flex flex-wrap gap-1.5">
+              {run.attachments.map((file) => (
+                <div key={file.id} className="corner-squircle flex h-8 min-w-0 max-w-44 items-center gap-1 rounded-lg border bg-foreground/5 p-[3px] text-sm">
+                  <AttachmentPreview file={file} attachments={attachments} conversation={conversation} />
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {run.prompt && <UserPrompt text={run.prompt} cwd={conversation?.cwd} />}
+        </MessageContent>
       </Message>}
-      <Message from="assistant" data-turn-start={run.prompt ? undefined : ""} className="max-w-full">
+      <Message from="assistant" data-turn-start={hasPrompt ? undefined : ""} className="max-w-full">
         <MessageContent className="w-full gap-3 overflow-visible">
           {waiting && <span className={headingStyle}>正在处理中…</span>}
           {run.status === "running" ? progress : (
             <Fold
               label={<span className="truncate">{workLabel(run, final.length ? undefined : terminalLabels[run.status])}</span>}
-              active={hasProgress && !final.length}
+              active={hasProgress && (!final.length || process.some((row) => row.type === "compaction"))}
             >
               {hasProgress ? progress : <span className="text-sm text-muted-foreground">暂无工作记录</span>}
             </Fold>
@@ -245,7 +323,7 @@ const TranscriptRun = memo(function TranscriptRun({ run, today }: { run: Convers
   );
 });
 
-export function Transcript({ runs, plugins }: { runs: ConversationRun[]; plugins?: AgentToolSettings["plugins"] }) {
+export function Transcript({ history, plugins, attachments, conversation }: AttachmentAccess & { history: ConversationHistoryItem[]; plugins?: AgentToolSettings["plugins"] }) {
   const [today, setToday] = useState(() => new Date());
   const markdown = useMemo(() => markdownPlugins(plugins), [plugins]);
 
@@ -256,7 +334,9 @@ export function Transcript({ runs, plugins }: { runs: ConversationRun[]; plugins
 
   return (
     <MarkdownPluginsContext value={markdown}>
-      {runs.map((run) => <TranscriptRun key={run.id} run={run} today={today} />)}
+      {history.map((item, index) => isConversationRun(item)
+        ? <TranscriptRun key={item.id} run={item} today={today} attachments={attachments} conversation={conversation} />
+        : <CompactionNotice key={`compaction-${item.result.entryId ?? index}`} result={item.result} />)}
     </MarkdownPluginsContext>
   );
 }

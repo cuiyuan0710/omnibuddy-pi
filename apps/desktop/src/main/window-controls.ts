@@ -1,5 +1,8 @@
 import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
-import type { WindowState } from "@omnibuddy/contracts";
+import {
+  matchesShortcut, shortcutAvailable, shortcutConflicts, shortcutIds, shortcutsFor,
+  type HostPlatform, type WindowAction, type WindowShortcut, type WindowState,
+} from "@omnibuddy/contracts";
 
 import { readWindowChrome, subscribeWindowChrome } from "./window-chrome.js";
 import {
@@ -8,6 +11,7 @@ import {
   WINDOW_MINIMIZE_CHANNEL,
   WINDOW_RELOAD_CHANNEL,
   WINDOW_RESET_ZOOM_CHANNEL,
+  WINDOW_SHORTCUT_CHANNEL,
   WINDOW_STATE_CHANGED_CHANNEL,
   WINDOW_STATE_CHANNEL,
   WINDOW_TOGGLE_MAXIMIZE_CHANNEL,
@@ -44,6 +48,18 @@ function changeZoom(window: BrowserWindow, direction: -1 | 1): void {
   publishState(window);
 }
 
+const windowActions: Record<WindowAction, (window: BrowserWindow) => void> = {
+  reload: (window) => window.webContents.reload(),
+  toggleDevTools: (window) => window.webContents.toggleDevTools(),
+  zoomIn: (window) => changeZoom(window, 1),
+  zoomOut: (window) => changeZoom(window, -1),
+  resetZoom: (window) => {
+    window.webContents.setZoomLevel(0);
+    publishState(window);
+  },
+  quit: () => app.quit(),
+};
+
 /** Resolve the caller's window rather than accepting renderer-supplied window IDs. */
 export function registerWindowControlHandlers({ allowDevTools }: { allowDevTools: boolean }): void {
   ipcMain.handle(WINDOW_STATE_CHANNEL, (event) => getState(getWindow(event)));
@@ -56,47 +72,36 @@ export function registerWindowControlHandlers({ allowDevTools }: { allowDevTools
   });
   ipcMain.handle(WINDOW_TOGGLE_DEVTOOLS_CHANNEL, (event) => {
     if (!allowDevTools) return;
-    getWindow(event).webContents.toggleDevTools();
+    windowActions.toggleDevTools(getWindow(event));
   });
-  ipcMain.handle(WINDOW_RELOAD_CHANNEL, (event) => getWindow(event).webContents.reload());
-  ipcMain.handle(WINDOW_ZOOM_IN_CHANNEL, (event) => changeZoom(getWindow(event), 1));
-  ipcMain.handle(WINDOW_ZOOM_OUT_CHANNEL, (event) => changeZoom(getWindow(event), -1));
-  ipcMain.handle(WINDOW_RESET_ZOOM_CHANNEL, (event) => {
-    const window = getWindow(event);
-    window.webContents.setZoomLevel(0);
-    publishState(window);
-  });
+  ipcMain.handle(WINDOW_RELOAD_CHANNEL, (event) => windowActions.reload(getWindow(event)));
+  ipcMain.handle(WINDOW_ZOOM_IN_CHANNEL, (event) => windowActions.zoomIn(getWindow(event)));
+  ipcMain.handle(WINDOW_ZOOM_OUT_CHANNEL, (event) => windowActions.zoomOut(getWindow(event)));
+  ipcMain.handle(WINDOW_RESET_ZOOM_CHANNEL, (event) => windowActions.resetZoom(getWindow(event)));
   ipcMain.handle(WINDOW_CLOSE_CHANNEL, (event) => getWindow(event).close());
 }
 
 /** Keep the custom title bar shortcuts available after removing Electron's native menu. */
 export function registerWindowShortcuts(window: BrowserWindow, { allowDevTools }: { allowDevTools: boolean }): void {
   const contents = window.webContents;
+  const shortcuts = shortcutsFor(process.platform as HostPlatform);
+  if (!app.isPackaged) {
+    for (const conflict of shortcutConflicts(shortcuts)) console.warn("快捷键冲突", conflict);
+  }
+  // Workspace availability and focus are checked in the renderer after forwarding.
+  const commands = shortcutIds.filter((id): id is WindowAction | WindowShortcut =>
+    (shortcuts[id].scope === "window" || !!shortcuts[id].forward)
+    && shortcutAvailable(shortcuts[id], { files: true, devTools: allowDevTools })
+  );
+  const forwarded = (id: WindowAction | WindowShortcut): id is WindowShortcut => !!shortcuts[id].forward;
   const listener = (event: Electron.Event, input: Electron.Input) => {
-    if (input.type !== "keyDown" || input.isComposing || (!input.control && !input.meta) || input.alt) return;
-
-    const key = input.key.toLowerCase();
-    if (key === "q" && input.control && !input.meta && !input.shift && process.platform !== "darwin") {
-      // Keep an explicit exit available on desktops without a system tray.
-      event.preventDefault();
-      if (!input.isAutoRepeat) app.quit();
-    } else if (key === "r" && !input.shift) {
-      event.preventDefault();
-      if (!input.isAutoRepeat) contents.reload();
-    } else if (key === "i" && input.shift && allowDevTools) {
-      event.preventDefault();
-      if (!input.isAutoRepeat) contents.toggleDevTools();
-    } else if (key === "=" || key === "+") {
-      event.preventDefault();
-      changeZoom(window, 1);
-    } else if (key === "-" && !input.shift) {
-      event.preventDefault();
-      changeZoom(window, -1);
-    } else if (key === "0" && !input.shift) {
-      event.preventDefault();
-      contents.setZoomLevel(0);
-      publishState(window);
-    }
+    if (input.type !== "keyDown") return;
+    const action = commands.find((id) => matchesShortcut(shortcuts[id], input));
+    if (!action) return;
+    event.preventDefault();
+    if (input.isAutoRepeat && !shortcuts[action].repeat) return;
+    if (forwarded(action)) contents.send(WINDOW_SHORTCUT_CHANNEL, action);
+    else windowActions[action](window);
   };
 
   contents.on("before-input-event", listener);

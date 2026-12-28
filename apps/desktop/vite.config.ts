@@ -21,6 +21,8 @@ export default defineConfig({
   },
   root: fileURLToPath(new URL("./src/renderer/", import.meta.url)),
   base: "./",
+  optimizeDeps: { exclude: ["@extend-ai/react-xlsx"] },
+  worker: { format: "es" },
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("../../packages/ui/src/", import.meta.url)),

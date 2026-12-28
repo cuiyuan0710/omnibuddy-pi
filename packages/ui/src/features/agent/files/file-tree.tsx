@@ -123,6 +123,14 @@ export const FileTree = memo(function FileTree(props: TreeProps) {
   const changedOnly = useStore(store, (state) => state.changedOnly);
   const selected = useStore(store, (state) => pathKey(activeFileTab(state).path ?? ""));
   const position = useStore(store, (state) => search ? state.resultScroll : state.treeScroll);
+  const focusFileSearch = useStore(store, (state) => state.focusFileSearch);
+  useLayoutEffect(() => {
+    if (!focusFileSearch) return;
+    input.current?.focus({ preventScroll: true });
+    input.current?.select();
+    store.setState({ focusFileSearch: false });
+  }, [focusFileSearch, store]);
+
   const [data, setData] = useState<DirectoryData>(() => new Map());
   const update = useCallback((key: string, entries: WorkspaceFileEntry[] | null | undefined) => {
     setData((previous) => {

@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./attachments": "./src/attachments.ts",
     "./workspace-files": "./src/workspace-files.ts",
     "./workspace-media": "./src/workspace-media.ts"
   },

@@ -1,0 +1,25 @@
+{
+  "name": "@omnibuddy/office-preview",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./excel": "./src/excel/index.ts",
+    "./word": "./src/word/index.ts",
+    "./powerpoint": "./src/powerpoint/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@aiden0z/pptx-renderer": "1.4.0",
+    "@extend-ai/react-docx": "0.15.5",
+    "@extend-ai/react-xlsx": "0.27.0",
+    "docx-preview": "0.4.1",
+    "fflate": "0.8.4"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "vite": "^8.0.2"
+  }
+}

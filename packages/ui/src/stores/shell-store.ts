@@ -4,6 +4,7 @@ import {
   DEFAULT_UI_PREFERENCES,
   normalizeUiPreferences,
   type AssistantFontSize,
+  type ConversationTabsState,
   type ThemePreference,
   type ThinkingLevelPreference,
   type UiPreferences,
@@ -19,7 +20,10 @@ interface ShellState extends UiPreferences {
   setAssistantFontSize: (size: AssistantFontSize) => void;
   setDefaultThinkingLevel: (level: ThinkingLevelPreference) => void;
   setSidebarExpanded: (expanded: boolean) => void;
+  setShowConversationTabs: (visible: boolean) => void;
   setPinnedConversations: (groupId: string, conversationIds: string[]) => void;
+  setConversationPinned: (groupId: string, id: string, pinned: boolean) => void;
+  setConversationTabs: (scope: string, tabs: ConversationTabsState) => void;
 }
 
 let preferencesControls: UiPreferencesControls | undefined;
@@ -48,7 +52,7 @@ export async function initializeShellPreferences(controls: UiPreferencesControls
   }
 }
 
-/** 只保存本地界面偏好，不保存宿主会话或连接状态。 */
+/** 只保存本地界面偏好和选中的标识，聊天内容由宿主管理。 */
 export const useShellStore = create<ShellState>((set) => ({
   ...DEFAULT_UI_PREFERENCES,
   /** 选择跟随系统或固定的本地界面主题。 */
@@ -69,6 +73,10 @@ export const useShellStore = create<ShellState>((set) => ({
     set({ sidebarExpanded });
     persist({ sidebarExpanded });
   },
+  setShowConversationTabs: (showConversationTabs) => {
+    set({ showConversationTabs });
+    persist({ showConversationTabs });
+  },
   setPinnedConversations: (groupId, conversationIds) => {
     const pinnedConversations = {
       ...useShellStore.getState().pinnedConversations,
@@ -76,5 +84,23 @@ export const useShellStore = create<ShellState>((set) => ({
     };
     set({ pinnedConversations });
     persist({ pinnedConversations });
+  },
+  setConversationPinned: (groupId, id, pinned) => {
+    const { pinnedConversations, setPinnedConversations } = useShellStore.getState();
+    const ids = pinnedConversations[groupId] ?? [];
+    if (ids.includes(id) === pinned) return;
+    setPinnedConversations(groupId, pinned ? [id, ...ids] : ids.filter((item) => item !== id));
+  },
+  setConversationTabs: (scope, tabs) => {
+    const current = useShellStore.getState().conversationTabs;
+    const saved = current[scope];
+    if (!saved && !tabs.tabs.length) return;
+    if (saved?.activeIndex === tabs.activeIndex && saved.tabs.length === tabs.tabs.length
+      && saved.tabs.every((tab, index) => tab.projectId === tabs.tabs[index].projectId && tab.sessionId === tabs.tabs[index].sessionId)) return;
+    const conversationTabs = { ...current };
+    if (tabs.tabs.length) conversationTabs[scope] = tabs;
+    else delete conversationTabs[scope];
+    set({ conversationTabs });
+    persist({ conversationTabs });
   },
 }));

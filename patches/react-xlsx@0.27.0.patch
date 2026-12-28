@@ -1,0 +1,25 @@
+diff --git a/dist/chunk-5PQVIDSV.js b/dist/chunk-5PQVIDSV.js
+--- a/dist/chunk-5PQVIDSV.js
++++ b/dist/chunk-5PQVIDSV.js
+@@ -17273,20 +17273,7 @@ function XlsxGrid({
+         return;
+       }
+     }
+-    const externalTarget = target?.trim();
+-    if (!externalTarget || externalTarget.startsWith("#") || typeof window === "undefined") {
+-      return;
+-    }
+-    let url;
+-    try {
+-      url = new URL(externalTarget, window.location.href);
+-    } catch {
+-      return;
+-    }
+-    if (!["http:", "https:", "mailto:", "tel:"].includes(url.protocol)) {
+-      return;
+-    }
+-    window.open(url.href, "_blank", "noopener,noreferrer");
++    // OmniBuddy previews only navigate within the current workbook.
+   }, [activeSheetIndex, selectCell, setActiveSheetIndex, sheets]);
+   const startEditing = q(
+     (cell, initialValue, trigger = "keyboard") => {

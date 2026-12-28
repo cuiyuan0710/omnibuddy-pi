@@ -131,11 +131,11 @@ export function AddProjectMenu({
 
     const name = workspaceName.trim();
     if (!name) {
-      toast.error("请输入目录名");
+      toast.error("请输入项目名称");
       return;
     }
-    if (name === "." || name === ".." || /[\\/\0-\x1f\x7f]/u.test(name) || new TextEncoder().encode(name).length > 255) {
-      toast.error("请输入一个有效的目录名，不能包含路径分隔符，且不能超过 255 字节");
+    if (/[\x00-\x1f\x7f]/u.test(name)) {
+      toast.error("项目名称不能包含控制字符");
       return;
     }
 
@@ -150,7 +150,7 @@ export function AddProjectMenu({
         setCreateHost(undefined);
       }
     } catch (reason) {
-      toast.error(errorMessage(reason, "无法创建远程目录"));
+      toast.error(errorMessage(reason, "无法添加远程项目"));
     } finally {
       setCreatingWorkspace(false);
     }
@@ -178,7 +178,7 @@ export function AddProjectMenu({
               <DropdownMenuLabel>官方云端环境</DropdownMenuLabel>
               <DropdownMenuItem onClick={() => { setWorkspaceName(""); setOpenCloud(true); }} className="p-2">
                 <FolderPlus aria-hidden="true" />
-                <span>新建或打开工作区</span>
+                <span>新建或打开项目</span>
               </DropdownMenuItem>
             </DropdownMenuGroup>
           ) : null}
@@ -310,7 +310,7 @@ export function AddProjectMenu({
                         <div role="separator" aria-orientation="horizontal" className="settings-nav-divider-horizontal -mx-1 my-1" />
                         <DropdownMenuItem disabled={!ready} onClick={() => openCreateDialog(host)} className="px-2 py-1">
                           <FolderPlus aria-hidden="true" />
-                          <span>新建目录</span>
+                          <span>新建项目</span>
                         </DropdownMenuItem>
                       </DropdownMenuSubContent>
                     </DropdownMenuSub>
@@ -334,13 +334,13 @@ export function AddProjectMenu({
         >
           <form className="grid gap-4" onSubmit={(event) => void createWorkspace(event)}>
             <DialogHeader className="gap-1">
-              <DialogTitle className="text-sm font-semibold">{openCloud ? "添加云端工作区" : "新建远程目录"}</DialogTitle>
+              <DialogTitle className="text-sm font-semibold">{openCloud ? "添加云端项目" : "新建远程项目"}</DialogTitle>
               <DialogDescription>
-                {openCloud ? "输入 /workspace 下的目录名。已有目录会直接打开，新目录会自动创建。" : "将在所选远程主机的工作目录下新建目录，并自动添加到项目列表。"}
+                {openCloud ? "输入已有项目的名称即可重新打开，也可以输入新名称创建项目。" : "将在所选远程主机上创建项目，并添加到项目列表。"}
               </DialogDescription>
             </DialogHeader>
             <div className="grid gap-2">
-              <label htmlFor="remote-workspace-name" className="text-sm font-medium">目录名</label>
+              <label htmlFor="remote-workspace-name" className="text-sm font-medium">项目名称</label>
               <InputGroup>
                 <InputGroupAddon className="h-full shrink-0 border-r px-3 text-muted-foreground">
                   <Folder aria-hidden="true" className="size-4" />

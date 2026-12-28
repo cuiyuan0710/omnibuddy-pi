@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, Menu, nativeTheme, Tray } from "electron";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
-import type { AppInfo } from "@omnibuddy/contracts";
+import { shortcutsFor, type AppInfo, type HostPlatform } from "@omnibuddy/contracts";
 import { homedir } from "node:os";
 import { appConfig } from "../../../../app.config.js";
 import { observeWindowState, registerWindowControlHandlers, registerWindowShortcuts } from "./window-controls";
@@ -70,10 +70,11 @@ function createTray(showWindow: () => void): void {
   }
   app.once("will-quit", () => tray.destroy());
   tray.setToolTip(app.getName());
+  const accelerator = shortcutsFor(process.platform as HostPlatform).quit.keys.join("+");
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: `显示 ${app.getName()}`, click: showWindow },
     { type: "separator" },
-    { label: `退出 ${app.getName()}`, accelerator: "Ctrl+Q", click: () => app.quit() },
+    { label: `退出 ${app.getName()}`, accelerator, click: () => app.quit() },
   ]));
   tray.on("click", showWindow);
 }

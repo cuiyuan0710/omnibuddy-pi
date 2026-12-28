@@ -7,6 +7,7 @@ import type {
   AgentRunHandle,
   AgentRunner,
   AgentRunRequest,
+  PreparedAttachments,
   AgentModelOption,
   AgentModelSelection,
   AgentModelSettings,
@@ -18,7 +19,7 @@ import {
 } from "./index.js";
 import { createAgentModelRuntime } from "../model-settings.mjs";
 import { createOmniResourceLoader } from "../resources.mjs";
-import { readPiRuns, RUN_START, runPiPrompt } from "./transcript.js";
+import { compactPiSession, getPiContextUsage, manualCompactionPrepared, readPiRuns, RUN_START, startPiPrompt } from "./transcript.js";
 
 export type PiAgentOptionsResolver = (sessionId: string, cwd: string) => PiAgentHostOptions | Promise<PiAgentHostOptions>;
 
@@ -70,7 +71,10 @@ export class PiAgentRunner implements AgentRunner {
   private readonly staleSessions = new Set<string>();
   private readonly deletingSessions = new Set<string>();
 
-  constructor(private readonly resolveOptions: PiAgentOptionsResolver) {}
+  constructor(
+    private readonly resolveOptions: PiAgentOptionsResolver,
+    private readonly prepareAttachments?: (request: AgentRunRequest, imageInput: boolean) => Promise<PreparedAttachments>,
+  ) {}
 
   /** Check ownership by header. Read the active branch without starting a new model or loading extensions. */
   async inspectSession(sessionId: string, cwd: string) {
@@ -93,6 +97,7 @@ export class PiAgentRunner implements AgentRunner {
       providerName: providerNames.get(model.provider) ?? model.provider,
       modelId: model.id,
       name: model.name,
+      imageInput: model.input.includes("image"),
       supportedThinkingLevels: getSupportedThinkingLevels(model),
     }));
   }
@@ -109,6 +114,7 @@ export class PiAgentRunner implements AgentRunner {
     const runtime = await createAgentModelRuntime(options.agentDir);
     const model = runtime.getModel(settings.providerId, settings.modelId);
     if (!model) throw new Error("所选模型不可用，请检查模型配置和登录状态。");
+    if (this.activeBySession.get(sessionId) === "compact") throw new Error("请在上下文压缩完成后更换模型。");
     await session.setModel(model);
     session.setThinkingLevel(settings.thinkingLevel);
     // After a provider disappears Pi can already be running at the new level.
@@ -119,8 +125,27 @@ export class PiAgentRunner implements AgentRunner {
   }
 
   async getContextUsage(sessionId: string, cwd: string): Promise<ContextUsageInfo | null> {
-    const usage = (await this.getSession(sessionId, cwd)).getContextUsage();
-    return usage ? { tokens: usage.tokens, contextWindow: usage.contextWindow, percent: usage.percent } : null;
+    return getPiContextUsage(await this.getSession(sessionId, cwd));
+  }
+
+  async compact(sessionId: string, cwd: string, instructions?: string, onStart?: () => void) {
+    if (this.activeBySession.has(sessionId)) throw new Error("当前对话正在处理其他任务，请稍后再压缩。");
+    this.activeBySession.set(sessionId, "compact");
+    try {
+      return await compactPiSession(await this.getSession(sessionId, cwd), instructions, onStart);
+    } finally {
+      await this.releaseSession(sessionId, "compact");
+    }
+  }
+
+  private async releaseSession(sessionId: string, operation: string) {
+    if (this.activeBySession.get(sessionId) !== operation) return;
+    this.activeBySession.delete(sessionId);
+    if (this.staleSessions.delete(sessionId)) {
+      const session = this.sessions.get(sessionId)?.session;
+      this.sessions.delete(sessionId);
+      if (session) await this.disposeSession(session);
+    }
   }
 
   async startTurn(
@@ -131,39 +156,37 @@ export class PiAgentRunner implements AgentRunner {
       throw new Error(`Session ${request.sessionId} is being deleted.`);
     }
     if (this.activeBySession.has(request.sessionId)) {
-      throw new Error(`Session ${request.sessionId} already has an active turn.`);
+      throw new Error("当前对话正在处理其他任务，请稍后再发送。");
     }
 
     const runId = randomUUID();
     this.activeBySession.set(request.sessionId, runId);
     let session: AgentSession;
+    let pending: Awaited<ReturnType<typeof startPiPrompt>>;
+    let sequence = 0;
     try {
       session = await this.getSession(request.sessionId, request.cwd);
       if (request.model) await this.setModelSettings(request.sessionId, request.cwd, request.model);
-    } catch (error) {
-      if (this.activeBySession.get(request.sessionId) === runId) {
-        this.activeBySession.delete(request.sessionId);
+      let prepared: PreparedAttachments | undefined;
+      if (request.attachments?.length) {
+        if (!this.prepareAttachments) throw new Error("当前环境不支持附件。");
+        prepared = await this.prepareAttachments(request, !!session.model?.input.includes("image"));
       }
+      this.sessionsByRun.set(runId, session);
+      pending = await startPiPrompt(session, request, runId, () => this.abortRequested.has(runId), (payload) => {
+        onEvent({ sessionId: request.sessionId, runId, sequence: ++sequence, payload });
+      }, prepared);
+    } catch (error) {
+      this.sessionsByRun.delete(runId);
+      await this.releaseSession(request.sessionId, runId);
       throw error;
     }
-    this.sessionsByRun.set(runId, session);
-
-    let sequence = 0;
-    const completion = runPiPrompt(session, request.prompt, runId, () => this.abortRequested.has(runId), (payload) => {
-      onEvent({ sessionId: request.sessionId, runId, sequence: ++sequence, payload });
-    })
+    const completion = pending.completion
       .catch(() => "failed" as const)
       .finally(() => {
         this.abortRequested.delete(runId);
-        if (this.activeBySession.get(request.sessionId) === runId) {
-          this.activeBySession.delete(request.sessionId);
-        }
         this.sessionsByRun.delete(runId);
-        if (this.staleSessions.delete(request.sessionId)) {
-          const staleSession = this.sessions.get(request.sessionId)?.session;
-          this.sessions.delete(request.sessionId);
-          return staleSession ? this.disposeSession(staleSession) : undefined;
-        }
+        return this.releaseSession(request.sessionId, runId);
       });
 
     return { runId, completion };
@@ -303,6 +326,7 @@ export class PiAgentRunner implements AgentRunner {
       agentDir: options.agentDir,
       resourcesDir: options.resourcesDir ?? options.agentDir,
       builtinSkillsDir: options.builtinSkillsDir,
+      onManualCompactionPrepared: () => manualCompactionPrepared(sessionManager),
     });
     const modelRuntime = await createAgentModelRuntime(options.agentDir, { includeDisabled });
     const model = initial && modelRuntime.getModel(initial.providerId, initial.modelId);

@@ -1,14 +1,22 @@
-import { ALargeSmall, ChevronRight, CodeXml, Copy, Eye, FolderOpen, Minus, Plus, RefreshCw, Search, WrapText } from "lucide-react";
-import { memo, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  ALargeSmall, ChevronRight, CodeXml, Copy, Diff, Eye, Folder, FolderOpen, Globe, Minus, Plus, RefreshCw, Search,
+  SquareTerminal, WrapText,
+} from "lucide-react";
+import { memo, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { AppIcon } from "@/components/app/app-icon";
+import { ShortcutKeys } from "@/components/app/shortcut-keys";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { TooltipTrigger } from "@/components/ui/tooltip";
+import { useShortcut, useShortcuts } from "@/hooks/use-shortcut";
 import { cn } from "@/lib/utils";
 import { PanelResizeHandle, useParentWidth } from "../panel-resize-handle";
 import { FileAction, FileTooltips } from "./file-panel-controls";
-import { activeFileTab, DEFAULT_FILE_FONT_SIZE, refreshFiles, updateFileView, type FileBrowserProps, type FileFinder, type FilePanelStore } from "./file-panel-state";
+import {
+  activeFileTab, DEFAULT_FILE_FONT_SIZE, openPanelTab, refreshFiles, updateFileView,
+  type FileBrowserProps, type FileFinder, type FilePanelStore, type FileTab,
+} from "./file-panel-state";
 import { FilePreview } from "./file-preview";
 import { FileTabs } from "./file-tabs";
 import { FileTree, useDirectoryWatch } from "./file-tree";
@@ -20,10 +28,68 @@ export type FilePanelProps = FileBrowserProps & { projectName?: string; cwd?: st
 const MIN_TREE_WIDTH = 160;
 const MIN_PREVIEW_WIDTH = 200;
 
-export const FilePanel = memo(function FilePanel({ projectName, cwd, onReconnect, ...browser }: FilePanelProps) {
-  const { scope, store } = browser;
-  const [online, setOnline] = useState<boolean | undefined>(onReconnect ? undefined : true);
+export const FilePanel = memo(function FilePanel(props: FilePanelProps) {
+  const { store } = props;
   const tab = useStore(store, activeFileTab);
+  const panelId = useId();
+  return (
+    <FileTooltips>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <FileTabs store={store} panelId={panelId} />
+        <div
+          id={panelId}
+          role="tabpanel"
+          aria-labelledby={`${panelId}-${tab.id}`}
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        >
+          {tab.view === "create" ? <CreatePanel store={store} /> : <FileBrowser {...props} tab={tab} />}
+        </div>
+      </div>
+    </FileTooltips>
+  );
+});
+
+const cards = [
+  { action: "panel.review", icon: Diff },
+  { action: "panel.browser", icon: Globe },
+  { action: "panel.terminal", icon: SquareTerminal },
+  { action: "file.open", icon: Folder },
+] as const;
+
+function CreatePanel({ store }: { store: FilePanelStore }) {
+  const shortcuts = useShortcuts();
+
+  return (
+    <div className="@container flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-3 py-5 pt-10">
+      {cards.map(({ action, icon }) => {
+        const { keys, label, planned } = shortcuts[action];
+        return (
+          <button
+            key={action}
+            type="button"
+            disabled={planned}
+            title={planned ? "暂未开放" : undefined}
+            onClick={action === "file.open" ? () => openPanelTab(store, "files") : undefined}
+            aria-keyshortcuts={planned ? undefined : keys.join("+")}
+            className={cn(
+              "corner-squircle mx-auto flex h-10.5 w-full max-w-[560px] shrink-0 items-center gap-2 rounded-xl border bg-muted/60 px-3.5 text-[13px] outline-none select-none",
+              "enabled:hover:bg-foreground/[0.055] focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:text-foreground/60",
+            )}
+          >
+            <AppIcon icon={icon} className="text-muted-foreground" aria-hidden />
+            {label}
+            <ShortcutKeys action={action} className="ml-auto in-disabled:opacity-60 @max-[13rem]:hidden" />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function FileBrowser({ projectName, cwd, onReconnect, tab, ...browser }: FilePanelProps & { tab: FileTab }) {
+  const { scope, store } = browser;
+  const shortcuts = useShortcuts();
+  const [online, setOnline] = useState<boolean | undefined>(onReconnect ? undefined : true);
   const { path, previewMode, wrapLines } = tab;
   const previewInfo = useStore(store, (state) => state.previewInfo);
   const showTree = useStore(store, (state) => state.showTree);
@@ -33,7 +99,6 @@ export const FilePanel = memo(function FilePanel({ projectName, cwd, onReconnect
   const tree = useRef<HTMLElement>(null);
   const preview = useRef<HTMLElement>(null);
   const finder = useStore(store, (state) => state.finder);
-  const panelId = useId();
   const treeId = useId();
   const revision = useStore(store, (state) => state.revision);
   const panelWidth = useParentWidth(panel);
@@ -78,17 +143,14 @@ export const FilePanel = memo(function FilePanel({ projectName, cwd, onReconnect
     preview.current?.focus({ preventScroll: true });
   }
 
-  function onKeyDown(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.shiftKey) return;
-    const key = event.key.toLowerCase();
-    if (key === "escape" && finder) {
-      event.preventDefault();
-      closeFinder();
-    } else if ((event.ctrlKey || event.metaKey) && ((key === "f" && canFind) || (key === "g" && activePreview?.kind === "text"))) {
-      event.preventDefault();
-      openFinder(key === "f" ? "find" : "line");
-    }
-  }
+  const canJump = activePreview?.kind === "text";
+  useShortcut("file.search", () => openFinder("find"), { enabled: canFind, target: panel });
+  useShortcut("file.goToLine", () => openFinder("line"), { enabled: canJump, target: panel });
+  useShortcut("file.closeSearch", closeFinder, { enabled: Boolean(finder), target: panel });
+  const previewKeys = [
+    canFind && shortcuts["file.search"].keys.join("+"),
+    canJump && shortcuts["file.goToLine"].keys.join("+"),
+  ].filter(Boolean).join(" ");
 
   const copy = path && <FileAction icon={Copy} label="复制相对路径" onClick={() => void copyFilePath(path)} />;
   const wrap = canWrap && <FileAction icon={WrapText} label="自动换行" pressed={wrapLines} onClick={() => updateFileView(store, { wrapLines: !wrapLines })} />;
@@ -98,95 +160,84 @@ export const FilePanel = memo(function FilePanel({ projectName, cwd, onReconnect
   }
 
   return (
-    <FileTooltips>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col" onKeyDown={onKeyDown}>
-        <FileTabs store={store} panelId={panelId} />
-        <div
-          ref={panel}
-          id={panelId}
-          role="tabpanel"
-          aria-labelledby={`${panelId}-${tab.id}`}
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-        >
-          <header className="@container flex h-10 shrink-0 items-center gap-0.5 border-b border-border/70 px-2">
-            <FileAction
-              icon={FolderOpen}
-              label={treeVisible ? "隐藏文件目录" : "显示文件目录"}
-              aria-expanded={treeVisible}
-              aria-controls={treeId}
-              onClick={toggleTree}
-            />
-            <FileTooltips side="bottom">
-              {path ? (
-                <FileBreadcrumb key={path} rootLabel={title} path={path} />
-              ) : (
-                <TooltipTrigger render={<h3 />} payload={title} className="min-w-0 flex-1 truncate px-1 text-xs font-medium">
-                  {title}
-                </TooltipTrigger>
-              )}
-            </FileTooltips>
-            {canRender && (
-              <FileAction
-                icon={source ? Eye : CodeXml}
-                label={source ? "查看预览" : "查看源码"}
-                onClick={() => updateFileView(store, { previewMode: source ? "rendered" : "source" })}
+    <div ref={panel} className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <header className="@container flex h-10 shrink-0 items-center gap-0.5 border-b border-border/70 px-2">
+        <FileAction
+          icon={FolderOpen}
+          label={treeVisible ? "隐藏文件目录" : "显示文件目录"}
+          aria-expanded={treeVisible}
+          aria-controls={treeId}
+          onClick={toggleTree}
+        />
+        <FileTooltips side="bottom">
+          {path ? (
+            <FileBreadcrumb key={path} rootLabel={title} path={path} />
+          ) : (
+            <TooltipTrigger render={<h3 />} payload={title} className="min-w-0 flex-1 truncate px-1 text-xs font-medium">
+              {title}
+            </TooltipTrigger>
+          )}
+        </FileTooltips>
+        {canRender && (
+          <FileAction
+            icon={source ? Eye : CodeXml}
+            label={source ? "查看预览" : "查看源码"}
+            onClick={() => updateFileView(store, { previewMode: source ? "rendered" : "source" })}
+          />
+        )}
+        {canResize && <FileFontSize store={store}>{compactActions && <>{wrap}{copy}</>}</FileFontSize>}
+        {!compactActions && wrap}
+        {canFind && (
+          <FileAction icon={Search} label="搜索文件内容" shortcut="file.search" pressed={!!finder} onClick={() => finder ? closeFinder() : openFinder("find")} />
+        )}
+        {!compactActions && copy}
+        <FileAction icon={RefreshCw} label="刷新文件" disabled={!online} onClick={() => refreshFiles(store)} />
+      </header>
+      {online === false && (
+        <Button type="button" variant="outline" size="sm" className="corner-squircle m-auto transition-none" onClick={onReconnect}>
+          重新连接 SSH
+        </Button>
+      )}
+      {online && (
+        <div className="flex min-h-0 flex-1">
+          <section
+            ref={tree}
+            id={treeId}
+            aria-label="文件目录"
+            style={{ width: wide && treeVisible ? treeWidth : undefined }}
+            className={cn(
+              "relative min-w-0 flex-col",
+              treeVisible ? "flex" : "hidden",
+              wide ? "shrink-0" : "flex-1",
+            )}
+          >
+            <FileTree {...browser} cwd={cwd} />
+            {wide && treeVisible && (
+              <PanelResizeHandle
+                panel={tree}
+                edge="right"
+                id={treeId}
+                label="调整文件目录宽度"
+                min={MIN_TREE_WIDTH}
+                max={maxTreeWidth}
+                width={treeWidth}
+                onResize={(treeWidth) => store.setState({ treeWidth })}
               />
             )}
-            {canResize && <FileFontSize store={store}>{compactActions && <>{wrap}{copy}</>}</FileFontSize>}
-            {!compactActions && wrap}
-            {canFind && (
-              <FileAction icon={Search} label="搜索文件内容" pressed={!!finder} onClick={() => finder ? closeFinder() : openFinder("find")} />
+          </section>
+          <section ref={preview} tabIndex={0} aria-label="文件预览" aria-keyshortcuts={previewKeys || undefined}
+            className={cn("min-w-0 flex-1 flex-col outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset", previewVisible ? "flex" : "hidden")}>
+            {path ? (
+              <FilePreview key={path} {...browser} cwd={cwd} path={path} onOpenFinder={openFinder} onCloseFinder={closeFinder} />
+            ) : (
+              <p className="m-auto px-6 text-center text-xs text-muted-foreground">选择文件以查看内容</p>
             )}
-            {!compactActions && copy}
-            <FileAction icon={RefreshCw} label="刷新文件" disabled={!online} onClick={() => refreshFiles(store)} />
-          </header>
-          {online === false && (
-            <Button type="button" variant="outline" size="sm" className="corner-squircle m-auto transition-none" onClick={onReconnect}>
-              重新连接 SSH
-            </Button>
-          )}
-          {online && (
-            <div className="flex min-h-0 flex-1">
-              <section
-                ref={tree}
-                id={treeId}
-                aria-label="文件目录"
-                style={{ width: wide && treeVisible ? treeWidth : undefined }}
-                className={cn(
-                  "relative min-w-0 flex-col",
-                  treeVisible ? "flex" : "hidden",
-                  wide ? "shrink-0" : "flex-1",
-                )}
-              >
-                <FileTree {...browser} cwd={cwd} />
-                {wide && treeVisible && (
-                  <PanelResizeHandle
-                    panel={tree}
-                    edge="right"
-                    id={treeId}
-                    label="调整文件目录宽度"
-                    min={MIN_TREE_WIDTH}
-                    max={maxTreeWidth}
-                    width={treeWidth}
-                    onResize={(treeWidth) => store.setState({ treeWidth })}
-                  />
-                )}
-              </section>
-              <section ref={preview} tabIndex={0} aria-label="文件预览" aria-keyshortcuts="Control+f Meta+f Control+g Meta+g"
-                className={cn("min-w-0 flex-1 flex-col outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset", previewVisible ? "flex" : "hidden")}>
-                {path ? (
-                  <FilePreview key={path} {...browser} cwd={cwd} path={path} onOpenFinder={openFinder} onCloseFinder={closeFinder} />
-                ) : (
-                  <p className="m-auto px-6 text-center text-xs text-muted-foreground">选择文件以查看内容</p>
-                )}
-              </section>
-            </div>
-          )}
+          </section>
         </div>
-      </div>
-    </FileTooltips>
+      )}
+    </div>
   );
-});
+}
 
 function FileFontSize({ store, children }: { store: FilePanelStore; children: ReactNode }) {
   const size = useStore(store, (state) => state.fontSize);

@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.0",
+  "patchedDependencies": {
+    "@extend-ai/react-xlsx@0.27.0": "patches/react-xlsx@0.27.0.patch"
+  },
   "workspaces": [
     "packages/contracts",
     "packages/domain",
@@ -10,6 +13,7 @@
     "packages/agent-runtime",
     "packages/agent-pi",
     "packages/remote",
+    "packages/office-preview",
     "packages/ui",
     "apps/agent-server",
     "apps/environment-manager",

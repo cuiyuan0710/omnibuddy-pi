@@ -1,6 +1,8 @@
-import type { WindowControls } from "@omnibuddy/contracts";
+import { shortcutAvailable, type WindowControls } from "@omnibuddy/contracts";
+import { Fragment } from "react";
 
 import { ThemeMenuItems } from "./theme-menu-items";
+import { useShortcuts } from "@/hooks/use-shortcut";
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -8,61 +10,44 @@ import {
   DropdownMenuShortcut,
 } from "@/components/ui/dropdown-menu";
 
-type ViewMenuActions = Pick<WindowControls, "reload" | "toggleDevTools" | "zoomIn" | "zoomOut" | "resetZoom">;
+const groups = [["reload", "toggleDevTools"], ["zoomIn", "zoomOut", "resetZoom"]] as const;
+type ViewMenuActions = Pick<WindowControls, typeof groups[number][number]>;
 
 interface ViewMenuItemsProps {
   actions?: ViewMenuActions;
   devToolsAvailable?: boolean;
 }
 
-const windowItems = [
-  { action: "reload", label: "重新加载", shortcut: "Ctrl+R", ariaShortcut: "Control+r" },
-  { action: "toggleDevTools", label: "开发者工具", shortcut: "Ctrl+Shift+I", ariaShortcut: "Control+Shift+i" },
-] as const;
-
-const zoomItems = [
-  { action: "zoomIn", label: "放大", shortcut: "Ctrl+=", ariaShortcut: "Control+=" },
-  { action: "zoomOut", label: "缩小", shortcut: "Ctrl+-", ariaShortcut: "Control+-" },
-  { action: "resetZoom", label: "重置缩放", shortcut: "Ctrl+0", ariaShortcut: "Control+0" },
-] as const;
-
 /** 标题栏和样式展示共用菜单；窗口操作及缩放状态由 Desktop 的 Electron 窗口持有。 */
 export function ViewMenuItems({ actions, devToolsAvailable = false }: ViewMenuItemsProps) {
+  const shortcuts = useShortcuts();
   return (
     <>
       <ThemeMenuItems />
-      <DropdownMenuSeparator />
-      <DropdownMenuGroup>
-        {windowItems.map(({ action, label, shortcut, ariaShortcut }) => (
-          <DropdownMenuItem
-            key={action}
-            size="sm"
-            disabled={!actions || (action === "toggleDevTools" && !devToolsAvailable)}
-            onClick={actions?.[action]}
-            aria-keyshortcuts={ariaShortcut}
-            className="gap-6 text-xs"
-          >
-            {label}
-            <DropdownMenuShortcut>{shortcut}</DropdownMenuShortcut>
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuGroup>
-      <DropdownMenuSeparator />
-      <DropdownMenuGroup>
-        {zoomItems.map(({ action, label, shortcut, ariaShortcut }) => (
-          <DropdownMenuItem
-            key={action}
-            size="sm"
-            disabled={!actions}
-            onClick={actions?.[action]}
-            aria-keyshortcuts={ariaShortcut}
-            className="gap-6 text-xs"
-          >
-            {label}
-            <DropdownMenuShortcut>{shortcut}</DropdownMenuShortcut>
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuGroup>
+      {groups.map((group) => (
+        <Fragment key={group[0]}>
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            {group.map((action) => {
+              const { label, keys } = shortcuts[action];
+              const disabled = !actions || !shortcutAvailable(shortcuts[action], { devTools: devToolsAvailable });
+              return (
+                <DropdownMenuItem
+                  key={action}
+                  size="sm"
+                  disabled={disabled}
+                  onClick={actions?.[action]}
+                  aria-keyshortcuts={disabled ? undefined : keys.join("+")}
+                  className="gap-6 text-xs"
+                >
+                  {label}
+                  <DropdownMenuShortcut>{keys.map((key) => key === "Meta" ? "⌘" : key === "Control" ? "Ctrl" : key).join("+")}</DropdownMenuShortcut>
+                </DropdownMenuItem>
+              );
+            })}
+          </DropdownMenuGroup>
+        </Fragment>
+      ))}
     </>
   );
 }

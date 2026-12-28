@@ -58,7 +58,9 @@ export class UiPreferencesStore implements UiPreferencesControls {
         assistantFontSize: file.assistantFontSize,
         defaultThinkingLevel: file.defaultThinkingLevel,
         sidebarExpanded: file.sidebarExpanded,
+        showConversationTabs: file.showConversationTabs,
         pinnedConversations: file.pinnedConversations,
+        conversationTabs: file.conversationTabs,
       };
     });
   }

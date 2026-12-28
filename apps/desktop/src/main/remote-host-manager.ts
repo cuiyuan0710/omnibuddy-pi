@@ -16,14 +16,18 @@ import {
 } from "./ssh/host-key-verifier.js";
 import type {
   AgentEventEnvelope,
+  AttachmentControls,
+  AttachmentDraft,
   AgentRunRequest,
   AgentModelOption,
   AgentModelSelection,
   AgentModelSettings,
+  ManualCompactionResult,
   ContextUsageInfo,
   AgentRunTerminalStatus,
   BuiltinModelLimitsPatch,
-  ConversationRun,
+  ConversationHistoryItem,
+  ConversationUpdate,
   ModelApiOption,
   ModelProviderInput,
   ModelProviderSettings,
@@ -77,6 +81,7 @@ interface StoredHost {
 
 interface WorkerMessage {
   type?: string;
+  promptAttachments?: boolean;
   id?: string;
   ok?: boolean;
   error?: string;
@@ -95,6 +100,7 @@ interface RuntimeState {
 
 interface PendingRequest {
   timer: ReturnType<typeof setTimeout>;
+  onStart?: () => void;
   resolve(value: WorkerMessage): void;
   reject(error: Error): void;
 }
@@ -394,17 +400,15 @@ export class RemoteHostManager {
     });
   }
 
-  async listWorkspaces(hostId: string): Promise<RemoteWorkspaceSummary[]> {
-    const names = await this.request<string[]>(hostId, "list-workspaces", {});
-    const root = await this.getWorkspaceRoot(hostId);
-    return names.map((name) => ({ name, path: `${root.replace(/\/$/u, "")}/${name}` }));
+  listWorkspaces(hostId: string): Promise<RemoteWorkspaceSummary[]> {
+    return this.request(hostId, "list-workspaces", {});
   }
 
   workspaceFiles(hostId: string, cwd: string) {
     return {
       listDirectory: (path: string) => this.request<WorkspaceFileEntry[] | null>(hostId, "file-list", { cwd, path }),
       readPreview: (path: string) => this.request<WorkspaceFilePreview | null>(hostId, "file-preview", { cwd, path }),
-      readPdfRange: (path: string, range: WorkspaceFileRange) => this.request<string>(hostId, "file-pdf-range", { cwd, path, range }),
+      readDocumentRange: (path: string, range: WorkspaceFileRange) => this.request<string>(hostId, "file-document-range", { cwd, path, range }),
       readMediaRange: (path: string, range: WorkspaceFileRange) => this.request<string>(hostId, "file-media-range", { cwd, path, range }),
       gitStatus: () => this.request<WorkspaceGitEntry[] | null>(hostId, "file-git", { cwd }),
       searchFiles: async (query: string, options?: WorkspaceSearchOptions, signal?: AbortSignal) => {
@@ -438,20 +442,8 @@ export class RemoteHostManager {
     };
   }
 
-  async createWorkspace(hostId: string, name: string): Promise<RemoteWorkspaceSummary> {
-    const result = await this.request<{ name: string; cwd: string }>(hostId, "create-workspace", { name });
-    if (result.cwd.startsWith("/")) return { name: result.name, path: result.cwd };
-    const root = await this.getWorkspaceRoot(hostId);
-    return { name: result.name, path: `${root.replace(/\/$/u, "")}/${result.cwd}` };
-  }
-
-  private async getWorkspaceRoot(hostId: string): Promise<string> {
-    try {
-      const root = await this.request<string>(hostId, "workspace-root", {});
-      return root.startsWith("/") ? root : "/workspaces";
-    } catch {
-      return "/workspaces";
-    }
+  createWorkspace(hostId: string, name: string): Promise<RemoteWorkspaceSummary> {
+    return this.request(hostId, "create-workspace", { name });
   }
 
   modelSettings(hostId: string): ModelSettingsControls {
@@ -499,24 +491,34 @@ export class RemoteHostManager {
     return this.request<unknown[]>(hostId, "list-sessions", { cwd });
   }
 
-  async getSessionHistory(hostId: string, cwd: string, sessionId: string): Promise<ConversationRun[]> {
+  async getSessionHistory(hostId: string, cwd: string, sessionId: string): Promise<ConversationHistoryItem[]> {
     // Older workers ignore format and return only the visible text of each message.
     type LegacyLine = { id: string; role: "user" | "assistant"; text: string };
-    const history = await this.request<(ConversationRun | LegacyLine)[]>(hostId, "session-history", { cwd, sessionId, format: "runs" });
-    const runs: ConversationRun[] = [];
-    for (const item of history) {
-      if ("steps" in item) runs.push(item);
-      else if (item.role === "user") runs.push({ id: item.id, prompt: item.text, startedAt: 0, status: "completed", steps: [] });
+    const items = await this.request<(ConversationHistoryItem | LegacyLine)[]>(hostId, "session-history", { cwd, sessionId, format: "runs" });
+    const history: ConversationHistoryItem[] = [];
+    for (const item of items) {
+      if (!("role" in item)) history.push(item);
+      else if (item.role === "user") history.push({ id: item.id, prompt: item.text, startedAt: 0, status: "completed", steps: [] });
       else {
-        if (!runs.length) runs.push({ id: item.id, prompt: "", startedAt: 0, status: "completed", steps: [] });
-        runs[runs.length - 1].steps.push({ streaming: false, parts: [{ type: "text", text: item.text }] });
+        const last = history.at(-1);
+        const step = { streaming: false, parts: [{ type: "text" as const, text: item.text }] };
+        if (last && "steps" in last) last.steps.push(step);
+        else history.push({ id: item.id, prompt: "", startedAt: 0, status: "completed", steps: [step] });
       }
     }
-    return runs;
+    return history;
   }
 
-  async createSession(hostId: string, cwd: string): Promise<unknown> {
-    return this.request(hostId, "create-session", { cwd });
+  async attachment(hostId: string, method: keyof AttachmentControls, input: unknown) {
+    return this.request(hostId, "attachment", { method, input });
+  }
+
+  async createSession(hostId: string, cwd: string, reservation?: AttachmentDraft): Promise<unknown> {
+    return this.request(hostId, "create-session", { cwd, reservation });
+  }
+
+  async updateSession(hostId: string, cwd: string, sessionId: string, changes: ConversationUpdate): Promise<void> {
+    await this.request(hostId, "update-session", { cwd, sessionId, changes });
   }
 
   async removeSession(hostId: string, cwd: string, sessionId: string): Promise<void> {
@@ -546,6 +548,10 @@ export class RemoteHostManager {
 
   async getContextUsage(hostId: string, cwd: string, sessionId: string): Promise<ContextUsageInfo | null> {
     return this.request(hostId, "context-usage", { cwd, sessionId });
+  }
+
+  async compact(hostId: string, cwd: string, sessionId: string, instructions?: string, onStart?: () => void): Promise<ManualCompactionResult> {
+    return this.request(hostId, "compact", { cwd, sessionId, instructions }, onStart);
   }
 
   async abort(runId: string): Promise<void> {
@@ -670,9 +676,9 @@ export class RemoteHostManager {
     if (signal.aborted || !this.hosts.has(hostId)) throw new Error("SSH 连接已取消。");
   }
 
-  private async request<T>(hostId: string, command: string, values: Record<string, unknown>): Promise<T> {
+  private async request<T>(hostId: string, command: string, values: Record<string, unknown>, onStart?: () => void): Promise<T> {
     const worker = this.requireWorker(hostId);
-    const response = await worker.request(command, values);
+    const response = await worker.request(command, values, onStart);
     if (!response.ok) throw new Error(response.error || "远程 Pi 服务请求失败。");
     return response.result as T;
   }
@@ -991,6 +997,7 @@ class RemoteWorkerClient {
   private readonly abandonedPrompts = new Set<string>();
   private readonly runs = new Map<string, string>();
   private readonly ready: Promise<void>;
+  private promptAttachments = false;
   private resolveReady!: () => void;
   private rejectReady!: (error: Error) => void;
   private outputBuffer = "";
@@ -1056,14 +1063,14 @@ class RemoteWorkerClient {
     }
   }
 
-  async request(command: string, values: Record<string, unknown>): Promise<WorkerMessage> {
+  async request(command: string, values: Record<string, unknown>, onStart?: () => void): Promise<WorkerMessage> {
     const id = randomUUID();
     const responsePromise = new Promise<WorkerMessage>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error("等待远端 Pi 服务响应超时，请检查远程主机连接后重试。"));
-      }, WORKER_REQUEST_TIMEOUT_MS);
-      this.pending.set(id, { timer, resolve, reject });
+      }, command === "compact" ? 300_000 : WORKER_REQUEST_TIMEOUT_MS);
+      this.pending.set(id, { timer, resolve, reject, onStart });
     });
     try {
       this.write({ id, command, ...values });
@@ -1085,6 +1092,9 @@ class RemoteWorkerClient {
     hostId: string,
     onEvent: (event: AgentEventEnvelope) => void,
   ): Promise<{ runId: string; completion: Promise<AgentRunTerminalStatus> }> {
+    if (request.attachments?.length && !this.promptAttachments) {
+      throw new Error("当前 SSH 运行服务不支持附件，请升级远端运行服务后重试。");
+    }
     const id = randomUUID();
     let accept!: (message: WorkerMessage) => void;
     let reject!: (error: Error) => void;
@@ -1107,7 +1117,10 @@ class RemoteWorkerClient {
       }
     });
     try {
-      this.write({ id, command: "prompt", cwd: request.cwd, sessionId: request.sessionId, prompt: request.prompt, ...(request.model ? { model: request.model } : {}) });
+      this.write({
+        id, command: "prompt", cwd: request.cwd, sessionId: request.sessionId,
+        prompt: request.prompt, attachments: request.attachments, model: request.model,
+      });
     } catch (error) {
       clearTimeout(acceptanceTimer);
       this.prompts.delete(id);
@@ -1173,11 +1186,16 @@ class RemoteWorkerClient {
         continue;
       }
       if (message.type === "ready") {
+        this.promptAttachments = message.promptAttachments === true;
         this.resolveReady();
         continue;
       }
       if (message.type === "file-change" && message.id) {
         this.fileWatches.get(message.id)?.(message.payload as WorkspaceFileChange);
+        continue;
+      }
+      if (message.type === "manual_compaction_start" && message.id) {
+        this.pending.get(message.id)?.onStart?.();
         continue;
       }
       if (message.type === "event" && message.id) {

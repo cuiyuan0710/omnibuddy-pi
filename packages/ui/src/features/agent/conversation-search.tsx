@@ -3,7 +3,7 @@ import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import type { StickToBottomContext } from "use-stick-to-bottom";
 import { AppIcon } from "@/components/app/app-icon";
 import { Button } from "@/components/ui/button";
-import { useTextSearch } from "./use-text-search";
+import { useFindInputKeyDown, useTextSearch } from "./use-text-search";
 
 function revealMatch(context: StickToBottomContext, range: Range) {
   const viewport = context.scrollRef.current;
@@ -46,6 +46,7 @@ export function ConversationSearch({ input, conversation, onClose }: SearchProps
     moveMatch(direction);
     input.current?.focus();
   }
+  const onKeyDown = useFindInputKeyDown(move);
 
   return (
     <div
@@ -62,12 +63,7 @@ export function ConversationSearch({ input, conversation, onClose }: SearchProps
         className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-            event.preventDefault();
-            move(event.shiftKey ? -1 : 1);
-          }
-        }}
+        onKeyDown={onKeyDown}
       />
       <span aria-live="polite" className="px-1 text-xs text-muted-foreground tabular-nums">
         {query && (count ? (current + 1) + "/" + count : "无匹配")}

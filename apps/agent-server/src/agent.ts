@@ -6,7 +6,7 @@ import {
   setCodemodeEnabled, setGlobalSkillEnabled, setNarrationMode, setPluginEnabled,
 } from "@omnibuddy/agent-pi";
 import {
-  isAgentThinkingLevel, type AgentModelSelection, type CloudApi, type CloudEvent, type ConversationEvent,
+  isAgentThinkingLevel, parseAgentPrompt, type AgentModelSelection, type CloudApi, type CloudEvent, type ConversationEvent,
   type ConversationRun,
 } from "@omnibuddy/contracts";
 import { openCatalog } from "./catalog.ts";
@@ -24,7 +24,7 @@ function sameSelection(a: AgentModelSelection | undefined, b: AgentModelSelectio
 export async function createAgent(agentDir: string, workspace: string, publish: (message: CloudEvent) => void) {
   process.env.PI_CODING_AGENT_DIR = agentDir;
   const catalog = await openCatalog(agentDir, workspace, publish);
-  const pi = new PiAgentRunner((_, cwd) => ({ cwd, agentDir, persistEmptySessions: true }));
+  const pi = new PiAgentRunner((_, cwd) => ({ cwd, agentDir, persistEmptySessions: true }), catalog.attachments.prepare);
   const runtime = new AgentRuntime(pi);
   const models = cloudModelSettings(new PiModelSettings(agentDir), async (providerId) => {
     await pi.invalidateModelSettings();
@@ -93,13 +93,20 @@ export async function createAgent(agentDir: string, workspace: string, publish: 
 
   const conversations: CloudApi["conversations"] = {
     async list(id) { return catalog.list(id); },
-    create: (id) => catalog.create(id),
+    create: (id, _host, _cwd, reservation) => catalog.attachments.create(reservation, (sessionId) => catalog.create(id, sessionId)),
+    async update(id, cwd, changes) {
+      const { projectId } = await inspectSession(id, cwd);
+      catalog.conversations.update(id, cwd, changes);
+      publish({ type: "sessions", projectId });
+    },
     async remove(id, cwd) {
       if (pending.has(id) || active.has(id)) throw new Error("正在运行的对话不能删除。");
       pending.add(id);
       try {
         const { projectId } = await inspectSession(id, cwd);
         await pi.removeSession(id, cwd);
+        catalog.attachments.remove(id, cwd);
+        catalog.conversations.remove(id, cwd);
         publish({ type: "sessions", projectId, removedId: id });
       } finally {
         pending.delete(id);
@@ -108,13 +115,7 @@ export async function createAgent(agentDir: string, workspace: string, publish: 
     async history(id, cwd) {
       const session = await inspectSession(id, cwd);
       const runs = session.history();
-      const live = active.get(id)?.run;
-      if (live) {
-        const last = runs.at(-1);
-        if (last && (last.id === live.id || last.startedAt === live.startedAt)) runs.pop();
-        runs.push(live);
-      }
-      return runs;
+      return active.get(id)?.mergeHistory(runs) ?? runs;
     },
     listModels: () => pi.listModels(workspace),
     async getModelSettings(id, cwd) {
@@ -140,10 +141,29 @@ export async function createAgent(agentDir: string, workspace: string, publish: 
       if (!session.hasMessages()) return null;
       return pi.getContextUsage(id, cwd);
     },
+    async compact(id, cwd, instructions) {
+      if (pending.has(id) || active.has(id)) throw new Error("当前对话正在处理其他任务，请稍后再压缩。");
+      pending.add(id);
+      try {
+        const session = await inspectSession(id, cwd);
+        if (!session.hasMessages()) return { skipped: "empty" };
+        const selected = session.selection() ?? await pi.getModelSettings(id, cwd);
+        if (!selected) throw new Error("请先配置云端模型。");
+        await requireAvailable(selected);
+        const result = await pi.compact(id, cwd, instructions, () => {
+          publish({ type: "conversation", event: { type: "manual_compaction_start", sessionId: id } });
+        });
+        if ("skipped" in result) return result;
+        publish({ type: "conversation", event: { type: "context_changed", sessionId: id, manualCompaction: result } });
+        return result;
+      } finally {
+        pending.delete(id);
+      }
+    },
     async startTurn(input) {
-      const { sessionId, cwd, prompt, model, requestId = randomUUID() } = input;
+      const { sessionId, cwd, model, requestId = randomUUID() } = input;
       if (input.hostId != null) throw new Error("云端环境不接受 SSH 主机。");
-      if (typeof prompt !== "string" || !prompt.trim()) throw new Error("消息内容不能为空。");
+      const message = parseAgentPrompt(input.prompt, input.attachments);
       if (model !== undefined) validateModel(model);
       if (pending.has(sessionId) || active.has(sessionId)) throw new Error("当前会话正在处理其他请求，请稍后再发送。");
       pending.add(sessionId);
@@ -158,14 +178,14 @@ export async function createAgent(agentDir: string, workspace: string, publish: 
         const changeModel = !sameSelection(current, selected) || (saved && !sameSelection(saved, selected));
         // Pi may emit a message before startTurn resolves. Publish the initial run exactly once.
         function begin(runId: string) {
-          const projection = new PiRunTranscript(runId, prompt);
+          const projection = new PiRunTranscript(runId, message);
           projection.run.requestId = requestId;
           active.set(sessionId, projection);
           send(projection.run, { type: "run", sessionId, runId, run: projection.run });
           return projection;
         }
         const handle = await runtime.startTurn({
-          sessionId, cwd, prompt, model: changeModel ? selected : undefined, requestId,
+          sessionId, cwd, ...message, model: changeModel ? selected : undefined, requestId,
         }, ({ runId, payload }) => {
           const projection = active.get(sessionId) ?? begin(runId);
           const type = projection.accept(payload);
@@ -178,7 +198,9 @@ export async function createAgent(agentDir: string, workspace: string, publish: 
             session.recordRunStart(runId, requestId);
             send(run, { type, sessionId, runId, run });
             queueMicrotask(() => publish({ type: "sessions", projectId: session.projectId }));
-          } else if (type === "context_changed") send(run, { type, sessionId, runId });
+          } else if (type === "context_changed") send(run, {
+            type, sessionId, runId, compactions: run.compactions, compactionError: projection.compactionError,
+          });
         });
         const { runId } = handle;
         const transcript = active.get(sessionId) ?? begin(runId);
@@ -206,7 +228,7 @@ export async function createAgent(agentDir: string, workspace: string, publish: 
     },
   };
 
-  const api: CloudApi = { projects: catalog.projects, files: catalog.files, conversations, models, resources };
+  const api: CloudApi = { attachments: catalog.attachments.controls, projects: catalog.projects, files: catalog.files, conversations, models, resources };
   return {
     api,
     async write(path: string, args: unknown[], requestId: string | undefined, invoke: () => Promise<unknown>) {

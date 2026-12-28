@@ -2,7 +2,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import { defaultRemarkPlugins, type ExtraProps, type StreamdownProps } from "streamdown";
 import { FileLink } from "./files/file-link";
 import type { FilePanelStore } from "./files/file-panel-state";
-import { fileLocation, parseFileReference } from "./files/file-reference";
+import { parseFileReference } from "./files/file-reference";
 
 type MarkdownNode = {
   type: string;
@@ -12,48 +12,22 @@ type MarkdownNode = {
   data?: Record<string, unknown>;
 };
 
-// Inspect Markdown before Streamdown hardens URLs. Ordinary links still go through
-// its default renderer and safety checks. Never interpret fenced code as a path.
-function link(reference: string, children: MarkdownNode[]): MarkdownNode {
-  return {
-    type: "link",
-    url: reference,
-    children,
-    data: { hName: "file-reference", hProperties: { reference } },
-  };
-}
-
-// Keep surrounding Chinese prose outside a path even without a separating space.
-const candidate = new RegExp(String.raw`(?<![\p{L}\p{N}_.@/\\%:+-])(?:\p{Script=Han}+(?=[a-z_]))?((?:file:\/\/\/)?(?:\/?[a-z]:[/\\])?[\p{L}\p{N}_.@%+~\\/-]+${fileLocation.source}?)(?![\w@/\\%+#-])`, "giu");
-
-function linkText(node: MarkdownNode, cwd: string) {
-  const text = node.value ?? "";
-  const parts: MarkdownNode[] = [];
-  let cursor = 0;
-  for (const match of text.matchAll(candidate)) {
-    const value = match[1].replace(/\.+$/, "").replace(/(\.[\w-]+)\p{Script=Han}+$/u, "$1");
-    if (!parseFileReference(value, cwd)) continue;
-    const start = match.index + match[0].length - match[1].length;
-    if (start > cursor) parts.push({ type: "text", value: text.slice(cursor, start) });
-    parts.push(link(value, [{ type: "text", value }]));
-    cursor = start + value.length;
-  }
-  if (!parts.length) return node;
-  if (cursor < text.length) parts.push({ type: "text", value: text.slice(cursor) });
-  return parts;
-}
-
+// Only explicit Markdown links can open workspace files. Leave web links to Streamdown.
 function linkFiles(node: MarkdownNode, cwd: string): MarkdownNode | MarkdownNode[] {
+  // Reserve the internal tag for links created below.
+  if (node.type === "html" && /<\/?file-reference\b/i.test(node.value ?? "")) {
+    node.type = "text";
+    return node;
+  }
   if (node.type === "link" && node.url) {
-    if (parseFileReference(node.url, cwd, true)) return link(node.url, node.children ?? []);
+    if (parseFileReference(node.url, cwd)) {
+      node.data = { ...node.data, hName: "file-reference", hProperties: { reference: node.url } };
+      return node;
+    }
     // A rejected local path must not be handed off to an external browser.
     if (/^(?:file:|[a-z]:[\\/]|[\\/]|\.{1,2}[\\/]|~[\\/])/i.test(node.url)) return node.children ?? [];
     return node;
   }
-  if (node.type === "inlineCode") {
-    return node.value && parseFileReference(node.value, cwd) ? link(node.value, [node]) : node;
-  }
-  if (node.type === "text") return linkText(node, cwd);
   if (node.children && node.type !== "linkReference") {
     node.children = node.children.flatMap((child) => linkFiles(child, cwd));
   }
@@ -78,9 +52,8 @@ export const FileNavigationContext = createContext<ReturnType<typeof fileNavigat
 
 export function ResponseFileLink({ reference, children }: ExtraProps & { reference?: unknown; children?: ReactNode }) {
   const navigation = useContext(FileNavigationContext);
-  // An allowed HTML tag can also come directly from the model.
   if (!navigation || typeof reference !== "string") return children;
-  const target = parseFileReference(reference, navigation.cwd, true);
+  const target = parseFileReference(reference, navigation.cwd);
   if (!target) return children;
   return <FileLink store={navigation.store} target={target} reference={reference}>{children}</FileLink>;
 }

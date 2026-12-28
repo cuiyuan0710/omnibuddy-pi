@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { WorkspaceFileRange, WorkspaceFileScope, WorkspaceSearchOptions } from "@omnibuddy/contracts";
 import { workspaceFiles } from "@omnibuddy/project-store/workspace-files";
 import {
-  FILE_CHANGE_CHANNEL, FILE_GIT_CHANNEL, FILE_LIST_CHANNEL, FILE_MEDIA_OPEN_CHANNEL, FILE_PDF_RANGE_CHANNEL,
+  FILE_CHANGE_CHANNEL, FILE_GIT_CHANNEL, FILE_LIST_CHANNEL, FILE_MEDIA_OPEN_CHANNEL, FILE_DOCUMENT_RANGE_CHANNEL,
   FILE_PREVIEW_CHANNEL, FILE_REVEAL_CHANNEL, FILE_SEARCH_CHANNEL, FILE_WATCH_CHANNEL,
 } from "../shared/ipc";
 import type { ProjectDirectories } from "./project-directories";
@@ -33,6 +33,7 @@ export function registerWorkspaceFileHandlers(projects: ProjectDirectories, dail
     throw new Error("文件工作区无效");
   }
   const searches = new WeakMap<WebContents, AbortController>();
+  const completions = new WeakMap<WebContents, AbortController>();
   const watchers = new WeakMap<WebContents, Map<number, () => void>>();
 
   ipcMain.on(FILE_WATCH_CHANNEL, (event, id: number, scope?: WorkspaceFileScope, path?: string) => {
@@ -72,9 +73,9 @@ export function registerWorkspaceFileHandlers(projects: ProjectDirectories, dail
     assertOwningWindow(event);
     return reader(scope).readPreview(path);
   });
-  ipcMain.handle(FILE_PDF_RANGE_CHANNEL, (event, scope: WorkspaceFileScope, path: string, range: WorkspaceFileRange) => {
+  ipcMain.handle(FILE_DOCUMENT_RANGE_CHANNEL, (event, scope: WorkspaceFileScope, path: string, range: WorkspaceFileRange) => {
     assertOwningWindow(event);
-    return reader(scope).readPdfRange(path, range);
+    return reader(scope).readDocumentRange(path, range);
   });
   registerMediaProtocol();
   ipcMain.handle(FILE_MEDIA_OPEN_CHANNEL, (event, scope: WorkspaceFileScope, path: string, preview) => {
@@ -93,9 +94,15 @@ export function registerWorkspaceFileHandlers(projects: ProjectDirectories, dail
   });
   ipcMain.handle(FILE_SEARCH_CHANNEL, (event, scope: WorkspaceFileScope, query: string, options?: WorkspaceSearchOptions) => {
     assertOwningWindow(event);
-    searches.get(event.sender)?.abort();
+    // Expanded folders are independent. Only a new keyword supersedes the previous search.
+    if (options?.pathCompletion && (!query || query.endsWith("/"))) {
+      return reader(scope).searchFiles(query, options);
+    }
+    // A prompt completion and the file panel can be active in the same window.
+    const pending = options?.pathCompletion ? completions : searches;
+    pending.get(event.sender)?.abort();
     const search = new AbortController();
-    searches.set(event.sender, search);
+    pending.set(event.sender, search);
     return reader(scope).searchFiles(query, options, search.signal);
   });
 }

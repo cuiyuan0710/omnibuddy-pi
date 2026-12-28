@@ -15,7 +15,7 @@ const environmentId = process.env.ENVIRONMENT_ID;
 if (!environmentId || !isCloudEnvironmentId(environmentId)) {
   throw new Error("Missing or invalid ENVIRONMENT_ID");
 }
-const info: CloudEnvironmentInfo = { environmentId, instanceId: `${environmentId}-${randomUUID()}`, protocol: 2 };
+const info: CloudEnvironmentInfo = { environmentId, instanceId: `${environmentId}-${randomUUID()}`, protocol: 2, promptAttachments: true };
 
 const port = Number(process.env.PORT ?? 3100);
 const sessionRoot = await realpath(process.env.SESSION_ROOT ?? "/data/omnibuddy/session");
@@ -37,12 +37,14 @@ function allowedOrigin(req: IncomingMessage) {
   return allowedCloudOrigin(webOrigin, req.headers.origin);
 }
 
-async function readArguments(req: IncomingMessage): Promise<{ args: unknown[]; requestId?: string }> {
+async function readArguments(req: IncomingMessage, turn: boolean): Promise<{ args: unknown[]; requestId?: string }> {
+  // Attachment chunks fit the ordinary request limit. No file content travels with a turn.
+  const limit = (turn ? 16 : 2) * 1024 * 1024;
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 2 * 1024 * 1024) throw new Error("请求过大。");
+    if (size > limit) throw new Error("请求过大。");
     chunks.push(chunk);
   }
   let body: unknown;
@@ -110,15 +112,15 @@ const server = createServer(async (req, res) => {
     return send(415, { error: "Expected application/json" });
   }
   try {
-    const { args, requestId } = await readArguments(req);
-    if (group === "conversations" && (
+    const turn = group === "conversations" && method === "startTurn";
+    const { args, requestId } = await readArguments(req, turn);
+    if ((group === "attachments" && args[1] != null) || (group === "conversations" && (
       (["list", "create", "listModels"].includes(method) && args[1] != null)
       || (["remove", "history", "getModelSettings", "getContextUsage"].includes(method) && args[2] != null)
-      || (method === "setModelSettings" && args[3] != null)
-    )) return send(400, { error: "云端环境不接受 SSH 主机。" });
+      || (["update", "setModelSettings", "compact"].includes(method) && args[3] != null)
+    ))) return send(400, { error: "云端环境不接受 SSH 主机。" });
     const target = agent.api[group];
     const handler = Reflect.get(target, method);
-    const turn = group === "conversations" && method === "startTurn";
     const input = turn ? args[0] as { requestId?: string } | undefined : undefined;
     if (input?.requestId !== undefined && requestId !== undefined && input.requestId !== requestId) {
       throw new RequestConflict("消息标识与请求标识不一致。");

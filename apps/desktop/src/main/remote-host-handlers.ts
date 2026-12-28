@@ -79,6 +79,6 @@ export function registerRemoteHostHandlers(manager: RemoteHostManager): void {
   ipcMain.handle(REMOTE_HOST_LIST_WORKSPACES_CHANNEL, (event, hostId: unknown) => { assertOwningWindow(event); return manager.listWorkspaces(requiredString(hostId, "主机 ID")); });
   ipcMain.handle(REMOTE_HOST_CREATE_WORKSPACE_CHANNEL, (event, hostId: unknown, name: unknown) => {
     assertOwningWindow(event);
-    return manager.createWorkspace(requiredString(hostId, "主机 ID"), requiredString(name, "项目目录名"));
+    return manager.createWorkspace(requiredString(hostId, "主机 ID"), requiredString(name, "项目名称"));
   });
 }

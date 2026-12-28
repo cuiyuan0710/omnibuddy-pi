@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronUp, Hash, Search, X } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { toast } from "sonner";
-import { useTextSearch } from "../use-text-search";
+import { useFindInputKeyDown, useTextSearch } from "../use-text-search";
 import { FileAction } from "./file-panel-controls";
 import { parseFileLines } from "./file-reference";
 import { updateFileView, type FileFinder, type FilePanelStore } from "./file-panel-state";
@@ -51,10 +51,12 @@ export function FileFindBar({ finder, viewport, text, store, onOpen, onClose }: 
     updateFileView(store, { previewMode: "source", lines });
     onClose();
   }
+  const onKeyDown = useFindInputKeyDown(submit);
 
   return (
     <div role="search" aria-label="当前文件" className="flex h-10 shrink-0 items-center gap-0.5 border-b border-border/70 px-1 text-xs">
-      <FileAction icon={jump ? Search : Hash} label={jump ? "搜索文件内容" : "跳转到行"} onClick={() => onOpen(jump ? "find" : "line")} />
+      <FileAction icon={jump ? Search : Hash} label={jump ? "搜索文件内容" : "跳转到行"}
+        shortcut={jump ? "file.search" : "file.goToLine"} onClick={() => onOpen(jump ? "find" : "line")} />
       <input
         ref={input}
         aria-label={jump ? "跳转到行" : "搜索文件内容"}
@@ -62,11 +64,7 @@ export function FileFindBar({ finder, viewport, text, store, onOpen, onClose }: 
         className="min-w-0 flex-1 bg-transparent px-1 outline-none placeholder:text-muted-foreground"
         value={jump ? line : query}
         onChange={(event) => (jump ? setLine : setQuery)(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          submit(event.shiftKey ? -1 : 1);
-        }}
+        onKeyDown={onKeyDown}
       />
       <span className="px-1 text-[11px] whitespace-nowrap text-muted-foreground tabular-nums" aria-live="polite">
         {jump ? "1–" + total : query && (count ? (current + 1) + "/" + count + (hasMore ? "+" : "") : "无匹配")}
@@ -75,11 +73,11 @@ export function FileFindBar({ finder, viewport, text, store, onOpen, onClose }: 
         <button type="button" className="px-1.5 text-blue-600 dark:text-blue-400" onClick={() => submit(1)}>跳转</button>
       ) : (
         <>
-          <FileAction icon={ChevronUp} label="上一个匹配项" disabled={!count} onClick={() => submit(-1)} />
-          <FileAction icon={ChevronDown} label="下一个匹配项" disabled={!count} onClick={() => submit(1)} />
+          <FileAction icon={ChevronUp} label="上一个匹配项" shortcut="find.previous" disabled={!count} onClick={() => submit(-1)} />
+          <FileAction icon={ChevronDown} label="下一个匹配项" shortcut="find.next" disabled={!count} onClick={() => submit(1)} />
         </>
       )}
-      <FileAction icon={X} label="关闭文件查找" onClick={onClose} />
+      <FileAction icon={X} label="关闭文件查找" shortcut="file.closeSearch" onClick={onClose} />
     </div>
   );
 }

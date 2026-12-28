@@ -12,6 +12,7 @@ declare global {
       windowControls: WindowControls;
       projects: ProjectControls;
       files: import("@omnibuddy/contracts").WorkspaceFileControls;
+      attachments: import("@omnibuddy/contracts").AttachmentControls;
       conversations: ConversationControls;
       modelSettings: ModelSettingsCapability;
       resourceSettings: AgentResourceSettingsCapability;

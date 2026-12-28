@@ -2,3 +2,4 @@ deploy/cloud/*.sh text eol=lf
 apps/agent-server/isolation/*.sh text eol=lf
 apps/agent-server/isolation/*.nft text eol=lf
 deploy/cloud/.env.example text eol=lf
+patches/*.patch text eol=lf

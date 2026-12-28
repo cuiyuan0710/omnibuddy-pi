@@ -34,6 +34,13 @@
   background: repeating-conic-gradient(color-mix(in oklab, var(--foreground) 9%, var(--background)) 0 25%, var(--background) 0 50%) 0 0 / 16px 16px;
 }
 
+/* The viewer measures its own scroll viewport to size the worksheet canvases. */
+.file-excel [role="grid"] {
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-neutral-400) transparent;
+}
+
 /* Keep scrolling on the file viewport so tall fractions and radicals can overflow freely. */
 .file-markdown .katex-display,
 .file-markdown .katex-display > .katex {
@@ -83,6 +90,27 @@
   font-size: var(--chat-font-size);
 }
 
+.transcript-fold {
+  overflow: hidden;
+  overflow-anchor: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .transcript-fold {
+    height: var(--collapsible-panel-height);
+    transition: height 180ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .transcript-fold[data-starting-style],
+  .transcript-fold[data-ending-style] {
+    height: 0;
+  }
+
+  .transcript-fold[data-ending-style] {
+    transition-duration: 150ms;
+  }
+}
+
 /* Keep Streamdown code, tables and headings relative to the response body. */
 .assistant-response {
   --text-sm: var(--chat-font-size);
@@ -93,6 +121,10 @@
 
 .assistant-response > * > :where(p:not(:last-child)) {
   margin-block-end: 12px;
+}
+
+.assistant-response [data-streamdown="list-item"] {
+  @apply py-0.5;
 }
 
 .assistant-response [data-streamdown^="heading-"] {
@@ -151,7 +183,7 @@
   height: 38px;
   padding: 7px 14px;
   border-bottom: 1px solid var(--border);
-  vertical-align: top;
+  vertical-align: middle;
   line-height: 1.6;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -430,7 +462,7 @@ body > div[id^="domnibuddy-mermaid-"] {
   --foreground: oklch(0.965 0 0);
   --card: oklch(0.238 0 0);
   --card-foreground: oklch(0.965 0 0);
-  --popover: oklch(0.220 0 0);
+  --popover: oklch(0.2503 0 0);
   --popover-foreground: oklch(0.965 0 0);
   --primary: oklch(0.922 0 0);
   --primary-foreground: oklch(0.205 0 0);
@@ -438,7 +470,7 @@ body > div[id^="domnibuddy-mermaid-"] {
   --secondary-foreground: oklch(0.965 0 0);
   --muted: oklch(0.269 0 0);
   --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
+  --accent: oklch(0.3485 0 0);
   --accent-foreground: oklch(0.965 0 0);
   --destructive: oklch(0.704 0.191 22.216);
   --success: oklch(0.75 0.15 150);

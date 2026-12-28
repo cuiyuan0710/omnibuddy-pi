@@ -27,6 +27,7 @@ export type { WorkspaceSection } from "@/components/navigation/navigation-model"
 
 interface AppSidebarProps {
   runtime: UiRuntime;
+  titleBarVisible: boolean;
   environmentMenu?: ReactNode;
   cloudStatus: string;
   activeSection: WorkspaceSection;
@@ -39,7 +40,7 @@ interface AppSidebarProps {
   onRemoveProject: (project: WorkspaceProject) => void;
   onSelectDailyConversation: (conversation: ConversationSummary) => void;
   onSelectProjectConversation: (conversation: ConversationSummary, project: WorkspaceProject) => void;
-  onConversationDeleted: (conversation: ConversationSummary) => void;
+  onCloseConversation: (conversation: ConversationSummary, project?: WorkspaceProject) => void;
   onCreateProjectConversation: (project: WorkspaceProject) => void;
 }
 
@@ -48,6 +49,7 @@ interface AppSidebarProps {
  */
 export function AppSidebar({
   runtime,
+  titleBarVisible,
   environmentMenu,
   cloudStatus,
   activeSection,
@@ -60,15 +62,13 @@ export function AppSidebar({
   onRemoveProject,
   onSelectDailyConversation,
   onSelectProjectConversation,
-  onConversationDeleted,
+  onCloseConversation,
   onCreateProjectConversation,
 }: AppSidebarProps) {
   const { isMobile, setOpenMobile, state, setOpen } = useSidebar();
   const [appVersion, setAppVersion] = useState("");
   const cloudLabel = appVersion ? `云环境 v${appVersion}` : "云环境";
-  // 标题栏由宿主提供时侧栏让出它的高度；浏览器构建没有标题栏，整屏起算。
-  const hasTitleBar = Boolean(runtime.windowControls);
-  const titleBarHeightPx = hasTitleBar ? windowChromeConfig.titleBarHeightPx : 0;
+  const titleBarHeightPx = titleBarVisible ? windowChromeConfig.titleBarHeightPx : 0;
 
   useEffect(() => {
     let active = true;
@@ -112,11 +112,8 @@ export function AppSidebar({
       >
         <PrimaryNavigation />
         <SidebarFooter className="shrink-0 items-center gap-1 p-1">
-          {hasTitleBar ? null : (
-            <SidebarTrigger
-              tooltipSide="right"
-              className="text-muted-foreground hover:text-foreground"
-            />
+          {!titleBarVisible && (
+            <SidebarTrigger tooltipSide="right" className="text-muted-foreground hover:text-foreground" />
           )}
           <SidebarMenu className="items-center">
             {environmentMenu && (
@@ -136,7 +133,8 @@ export function AppSidebar({
       <Sidebar
         collapsible="none"
         className={cn(
-          "min-w-0 flex-1 overflow-hidden border-r border-t border-r-sidebar-border border-t-sidebar-header-border pt-1",
+          "min-w-0 flex-1 overflow-hidden border-r border-r-sidebar-border pt-1",
+          titleBarVisible && "border-t border-t-sidebar-header-border",
           "[&:not(:hover)_[data-slot=scroll-area-scrollbar]]:invisible",
           state === "collapsed" && !isMobile && "hidden",
         )}
@@ -183,7 +181,7 @@ export function AppSidebar({
             onRemoveProject={onRemoveProject}
             onOpenSshSettings={() => onOpenSettings("ssh-hosts")}
             onSelectConversation={onSelectProjectConversation}
-            onConversationDeleted={onConversationDeleted}
+            onCloseConversation={onCloseConversation}
             onCreateConversation={onCreateProjectConversation}
           />
           <ConversationNavigation
@@ -191,7 +189,7 @@ export function AppSidebar({
             conversationLists={conversationLists}
             selectedConversation={selectedConversation}
             onSelectConversation={onSelectDailyConversation}
-            onConversationDeleted={onConversationDeleted}
+            onCloseConversation={onCloseConversation}
           />
         </ScrollArea>
       </Sidebar>

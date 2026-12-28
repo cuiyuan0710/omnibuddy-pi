@@ -2,10 +2,12 @@ import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import type {
   AgentModelOption,
   AgentModelSelection,
+  AgentPrompt,
   AgentThinkingLevel,
   AgentToolSettings,
   ContextUsageInfo,
   ConversationEvent,
+  ConversationHistoryItem,
   ConversationRun,
   ConversationSummary,
   ThinkingLevelPreference,
@@ -16,37 +18,37 @@ import type {
 import { agentThinkingLevelLabel, newCloudRequestId } from "@omnibuddy/contracts";
 import { Check, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
+import { useStore } from "zustand";
 import type { StickToBottomContext } from "use-stick-to-bottom";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import type { SettingsCache } from "@/components/app/settings/use-settings-cache";
 import { ConversationMinimap } from "./conversation-minimap";
 import { ConversationToolbar } from "./conversation-toolbar";
 import { HistoryContent } from "./history-content";
-import { Transcript } from "./transcript-run";
-import { updateTranscript } from "./transcript";
-import {
-  PromptInput,
-  PromptInputFooter,
-  PromptInputSubmit,
-  PromptInputTextarea,
-  type PromptInputMessage,
-} from "@/components/ai-elements/prompt-input";
+import { CompactionNotice, Transcript } from "./transcript-run";
+import { formatContextTokens, isConversationRun, promptLabel, trailingRun, updateTranscript } from "./transcript";
+import { PromptInputSubmit } from "@/components/ai-elements/prompt-input";
+import { CommandPrompt } from "./command-prompt";
+import { PromptAttachments } from "./prompt-attachments";
+import { exportConversation, parsePromptCommand } from "./prompt-commands";
+import { joinPrompts, promptDocument, type PromptDocument } from "./prompt-document";
 import { NewChatProjectBar } from "./new-chat-project-bar";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useShellStore } from "@/stores/shell-store";
+import type { ConversationDraftStore } from "@/hooks/use-conversation-tabs";
+import { conversationDisplayTitle } from "@/stores/conversation-lists";
 import { userFacingError } from "@/lib/user-facing-error";
 import { createFilePanelStore, refreshAfterRun, type FilePanelStore } from "./files/file-panel-state";
 import { fileNavigation, FileNavigationContext } from "./response-file-links";
 
 const RECENT_VIEW_LIMIT = 3;
-type ConversationView = { key: string; targetKey: string; sessionId?: string; runs: ConversationRun[]; files: FilePanelStore };
-type Draft = { text: string; restored?: { requestId: string; previous: string } };
+type ConversationView = { key: string; targetKey: string; sessionId?: string; history: ConversationHistoryItem[]; files: FilePanelStore };
 
-function conversationKey(hostId?: string, cwd?: string, sessionId?: string, projectId?: string) {
-  return JSON.stringify([hostId, cwd, sessionId, projectId]);
+function conversationKey(tabId: string, hostId?: string, cwd?: string, sessionId?: string, projectId?: string) {
+  return JSON.stringify([tabId, hostId, cwd, sessionId, projectId]);
 }
 
 function draftThinkingLevel(levels: AgentThinkingLevel[], preferred: ThinkingLevelPreference): AgentThinkingLevel {
@@ -60,6 +62,8 @@ function draftThinkingLevel(levels: AgentThinkingLevel[], preferred: ThinkingLev
 /** Agent composer and ordered transcript shared by local and remote sessions. */
 export function AgentWorkspacePanel({
   runtime,
+  tabId,
+  draft,
   toolCache,
   appName,
   projectName,
@@ -73,10 +77,13 @@ export function AgentWorkspacePanel({
   onOpenModelSettings,
   onSelectProject,
   onChooseRemoteHost,
+  onFirstPrompt,
   onConversationCreated,
   onStartTurn,
 }: {
   runtime: UiRuntime;
+  tabId: string;
+  draft: ConversationDraftStore;
   toolCache: SettingsCache<AgentToolSettings>;
   appName: string;
   projectName?: string;
@@ -90,12 +97,13 @@ export function AgentWorkspacePanel({
   onOpenModelSettings: () => void;
   onSelectProject: (project: WorkspaceProject) => Promise<boolean>;
   onChooseRemoteHost?: () => void;
+  onFirstPrompt: (prompt: string) => void;
   onConversationCreated: (conversation: ConversationSummary) => void;
-  onStartTurn: (conversation: ConversationSummary, prompt: string, model?: AgentModelSelection, requestId?: string) => Promise<void>;
+  onStartTurn: (conversation: ConversationSummary, message: AgentPrompt, model?: AgentModelSelection, requestId?: string) => Promise<void>;
 }) {
   const assistantFontSize = useShellStore((state) => state.assistantFontSize);
   const defaultThinkingLevel = useShellStore((state) => state.defaultThinkingLevel);
-  const contextKey = conversationKey(selectedHostId, selectedConversation?.cwd ?? selectedCwd, selectedConversation?.id, projectId);
+  const contextKey = conversationKey(tabId, selectedHostId, selectedConversation?.cwd ?? selectedCwd, selectedConversation?.id, projectId);
   const filePlatform = selectedHostId || runtime.cloud ? "linux" : runtime.platform;
   const targetKey = selectedHostId ? `remote:${selectedHostId}` : "local";
   const { load: loadTools } = toolCache;
@@ -110,10 +118,11 @@ export function AgentWorkspacePanel({
       if (change.type === "resources" || change.type === "snapshot") refresh(true);
     });
   }, [loadTools, runtime.cloud, runtime.resourceSettings, selectedHostId, targetKey]);
-  const [views, setViews] = useState<ConversationView[]>(() => [
-    { key: contextKey, targetKey, sessionId: selectedConversation?.id, runs: [], files: createFilePanelStore(filePlatform) },
-  ]);
-  const { runs } = views[0];
+  const [views, setViews] = useState<ConversationView[]>(() => {
+    const { creating } = draft.getState();
+    return [{ key: contextKey, targetKey, sessionId: selectedConversation?.id, history: creating ? [creating] : [], files: createFilePanelStore(filePlatform) }];
+  });
+  const { history } = views[0];
   const fileScope = useMemo<WorkspaceFileScope | undefined>(() => {
     if (!runtime.files || !cloudOnline) return undefined;
     if (projectId) return { kind: "project", projectId, hostId: selectedHostId };
@@ -130,41 +139,43 @@ export function AgentWorkspacePanel({
     }
   }, [selectedHostId, runtime.remoteHosts, onChooseRemoteHost]);
   const activeConversation = useRef<StickToBottomContext>(null);
-  const updateRuns = useCallback((update: (runs: ConversationRun[]) => ConversationRun[]) => {
+  const updateHistory = useCallback((update: (items: ConversationHistoryItem[]) => ConversationHistoryItem[]) => {
     setViews((previous) => {
       const [current, ...recent] = previous;
-      const next = update(current.runs);
-      return next === current.runs ? previous : [{ ...current, runs: next }, ...recent];
+      const next = update(current.history);
+      return next === current.history ? previous : [{ ...current, history: next }, ...recent];
     });
   }, []);
-  const lastRun = runs.at(-1);
+  const lastRun = trailingRun(history);
   const status = lastRun?.status !== "running" ? "ready" : lastRun.id ? "streaming" : "submitted";
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyFailed, setHistoryFailed] = useState(false);
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const historyEvents = useRef<ConversationEvent[] | undefined>(undefined);
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const draftPrompt = useStore(draft, (state) => state.prompt);
+  const compaction = useStore(draft, (state) => state.compaction);
+  const compacting = compaction === "running";
   const submitting = useRef(new Map<string, string | undefined>());
-  const acknowledge = useCallback((key: string | undefined, accepted: ConversationRun[]) => {
+  const acknowledge = useCallback((accepted: ConversationRun[], isCurrent = true) => {
     for (const [source, id] of submitting.current) {
       if (id && accepted.some((run) => run.requestId === id)) submitting.current.delete(source);
     }
-    if (!key) return;
+    if (!isCurrent) return;
     // An event or restored history can arrive after both HTTP attempts timed out.
     // Undo only our automatic draft restoration. Editing the text clears this marker.
-    setDrafts((current) => {
-      const receipt = current[key]?.restored;
-      if (!receipt || !accepted.some((run) => run.requestId === receipt.requestId)) return current;
-      return { ...current, [key]: { text: receipt.previous } };
-    });
-  }, []);
+    const receipt = draft.getState().restored;
+    if (receipt && accepted.some((run) => run.requestId === receipt.requestId)) {
+      draft.uploads.acknowledge(receipt.attachmentIds);
+      draft.setState({ prompt: receipt.previous, restored: undefined });
+    }
+  }, [draft]);
   const [stopping, setStopping] = useState<string>();
-  const [savingModel, setSavingModel] = useState<string>();
   const [modelRefresh, setModelRefresh] = useState(0);
   const [modelOptions, setModelOptions] = useState<AgentModelOption[]>([]);
   const [modelStatus, setModelStatus] = useState<"loading" | "ready" | "failed">("loading");
-  const [baseSelection, setModelSelection] = useState<AgentModelSelection>();
-  const [draftLevelOverride, setDraftLevelOverride] = useState<AgentThinkingLevel>();
+  const baseSelection = useStore(draft, (state) => state.model);
+  const savingModel = useStore(draft, (state) => state.savingModel);
+  const draftLevelOverride = useStore(draft, (state) => state.thinkingLevel);
   const currentModel = modelOptions.find((option) => option.providerId === baseSelection?.providerId && option.modelId === baseSelection?.modelId);
   // 仅在首条消息发送前应用偏好，手动调整的强度优先于默认值。
   const modelSelection = !selectedConversation && baseSelection && currentModel
@@ -176,23 +187,18 @@ export function AgentWorkspacePanel({
   const [contextUsage, setContextUsage] = useState<ContextUsageInfo | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const activeSessionId = useRef<string | undefined>(undefined);
-  const pendingCreation = useRef<ConversationRun | undefined>(undefined);
+  const activeContext = useRef<string | undefined>(undefined);
   const skipHistoryForSession = useRef<string | undefined>(undefined);
-  const modelSelectionRef = useRef<AgentModelSelection | undefined>(undefined);
-  const modelSelectionContextRef = useRef("");
-  const pendingNewSessionModelRef = useRef<{ contextKey: string; selection: AgentModelSelection } | undefined>(undefined);
-  const createdConversationModelRef = useRef<{ sessionId: string; selection: AgentModelSelection } | undefined>(undefined);
   const workingDirectory = selectedCwd ?? selectedConversation?.cwd;
   const fileStore = views[0].files;
   const navigation = useMemo(() => fileScope && workingDirectory
     ? fileNavigation(fileStore, workingDirectory)
     : undefined, [fileScope, fileStore, workingDirectory]);
-  const modelContextKey = `${selectedHostId ?? "local"}|${workingDirectory ?? ""}`;
-  const modelSelectionContextKey = `${modelContextKey}|${selectedConversation?.id ?? "new"}`;
   const cloudBusy = Boolean(runtime.cloud && (status !== "ready" || !cloudOnline || historyLoading || historyFailed));
-  const modelLocked = cloudBusy || savingModel === contextKey || Boolean(runtime.cloud && modelStatus !== "ready");
-  const sendBlocked = historyLoading || historyFailed || !cloudOnline || savingModel === contextKey
-    || Boolean(runtime.cloud && (modelStatus !== "ready" || !currentModel));
+  const modelLocked = !!compaction || cloudBusy || Boolean(runtime.cloud && modelStatus !== "ready");
+  const modelUnavailable = runtime.cloud && (modelStatus !== "ready" || !currentModel);
+  const sendBlocked = !!compaction || historyLoading || historyFailed || !cloudOnline
+    || Boolean(modelUnavailable && parsePromptCommand(draftPrompt.textContent)?.name !== "/export");
   useEffect(() => { if (cloudBusy) setModelPickerOpen(false); }, [cloudBusy]);
   const unavailableModel = runtime.cloud && modelSelection && !currentModel
     ? `${modelSelection.providerId}/${modelSelection.modelId}` : undefined;
@@ -206,33 +212,34 @@ export function AgentWorkspacePanel({
       setContextUsage(null);
       return;
     }
-    let active = true;
+    let revision = 0;
     const refresh = () => {
+      const request = ++revision;
       void runtime.conversations!.getContextUsage(selectedConversation.id, workingDirectory, selectedHostId)
-        .then((usage) => { if (active) setContextUsage(usage); })
-        .catch(() => { if (active) setContextUsage(null); });
+        .then((usage) => { if (request === revision) setContextUsage(usage); })
+        .catch(() => { if (request === revision) setContextUsage(null); });
     };
     refresh();
     const unsubscribe = runtime.conversations.subscribe((event) => {
       if (event.sessionId !== selectedConversation.id || event.hostId !== selectedHostId) return;
+      if (event.type === "context_changed" && event.compactions?.some((item) => !item.result)) return;
       if (event.type === "context_changed" || (event.type === "run" && event.run.status !== "running")) refresh();
     });
-    return () => { active = false; unsubscribe(); };
+    return () => { revision++; unsubscribe(); };
   }, [runtime.conversations, snapshotRevision, cloudOnline, modelSettingsRevision, selectedConversation?.id, selectedHostId, workingDirectory]);
 
   useEffect(() => {
-    if (!cloudOnline) return;
-    if (runtime.cloud) setModelStatus("loading");
+    if (!cloudOnline) {
+      setModelStatus("loading");
+      return;
+    }
     if (!runtime.conversations || (selectedHostId && !workingDirectory)) {
       setModelOptions([]);
-      setModelSelection(undefined);
-      modelSelectionRef.current = undefined;
-      modelSelectionContextRef.current = "";
-      pendingNewSessionModelRef.current = undefined;
-      createdConversationModelRef.current = undefined;
+      draft.setState({ model: undefined, awaitingModelConfirmation: false });
       return;
     }
     let active = true;
+    const { model: requestedModel } = draft.getState();
     void Promise.all([
       runtime.conversations.listModels(workingDirectory, selectedHostId),
       selectedConversation && workingDirectory
@@ -242,23 +249,13 @@ export function AgentWorkspacePanel({
       if (!active) return;
       setModelOptions(options);
       setModelStatus("ready");
-      const pending = pendingNewSessionModelRef.current;
-      const createdConversation = createdConversationModelRef.current;
-      const createdConversationIsCurrent = Boolean(createdConversation && selectedConversation
-        && createdConversation.sessionId === selectedConversation.id);
-      const currentMatchesCreatedSelection = Boolean(createdConversation && createdConversationIsCurrent && current
-        && current?.providerId === createdConversation.selection.providerId
-        && current.modelId === createdConversation.selection.modelId
-        && current.thinkingLevel === createdConversation.selection.thinkingLevel);
-      const preservedCreatedSelection = !runtime.cloud && createdConversation && selectedConversation
-        && createdConversation.sessionId === selectedConversation.id
-        && !currentMatchesCreatedSelection
-        ? createdConversation.selection
-        : undefined;
-      const preserved = preservedCreatedSelection
-        ?? current
-        ?? (pending?.contextKey === modelContextKey ? pending.selection : undefined)
-        ?? (modelSelectionContextRef.current === modelSelectionContextKey ? modelSelectionRef.current : undefined);
+      const { model, awaitingModelConfirmation } = draft.getState();
+      // A background refresh can overlap a save or return after a newer selection.
+      if (draft.getState().savingModel || model !== requestedModel) return;
+      // Local and SSH sessions can still report the default model while their first turn starts.
+      const confirmed = current && model && current.providerId === model.providerId
+        && current.modelId === model.modelId && current.thinkingLevel === model.thinkingLevel;
+      const preserved = awaitingModelConfirmation && !confirmed ? model : current ?? model;
       const preservedOption = preserved
         ? options.find((option) => option.providerId === preserved.providerId && option.modelId === preserved.modelId)
         : undefined;
@@ -276,13 +273,7 @@ export function AgentWorkspacePanel({
             modelId: options[0].modelId,
             thinkingLevel: options[0].supportedThinkingLevels[0] ?? "off",
           } : undefined);
-      if (initial) {
-        modelSelectionRef.current = initial;
-        modelSelectionContextRef.current = modelSelectionContextKey;
-      }
-      if (pending?.contextKey === modelContextKey) pendingNewSessionModelRef.current = undefined;
-      if (createdConversation && currentMatchesCreatedSelection) createdConversationModelRef.current = undefined;
-      setModelSelection(initial);
+      draft.setState({ model: initial, awaitingModelConfirmation: awaitingModelConfirmation && !confirmed });
     }).catch((error: unknown) => {
       if (!active) return;
       setModelStatus("failed");
@@ -290,28 +281,31 @@ export function AgentWorkspacePanel({
     });
     return () => { active = false; };
   }, [runtime.conversations, runtime.cloud, cloudOnline, workingDirectory, selectedConversation?.id, selectedHostId,
-    modelContextKey, modelSelectionContextKey, modelSettingsRevision, snapshotRevision, modelRefresh]);
+    draft, modelSettingsRevision, snapshotRevision, modelRefresh]);
 
   // Restore the existing transcript and its decoded diagrams before the first paint.
   // Only keep settled views; a live run needs a fresh snapshot after switching back.
   useLayoutEffect(() => {
     const sessionId = selectedConversation?.id;
+    activeContext.current = contextKey;
     activeSessionId.current = sessionId;
-    setDraftLevelOverride(undefined);
+    setModelPickerOpen(false);
+    setModelStatus("loading");
     const created = skipHistoryForSession.current === contextKey;
+    const { creating } = draft.getState();
     setViews((previous) => {
       if (previous[0].key === contextKey) return previous;
       const current = previous.find((view) => view.key === contextKey) ?? {
-        key: contextKey, targetKey, sessionId, runs: created ? previous[0].runs : [],
+        key: contextKey, targetKey, sessionId, history: created ? previous[0].history : creating ? [creating] : [],
         files: created ? previous[0].files : createFilePanelStore(filePlatform),
       };
       const recent = previous.filter((view) =>
-        view.sessionId && view.key !== contextKey && view.runs.length > 0 && view.runs.at(-1)?.status !== "running",
+        view.sessionId && view.key !== contextKey && view.history.length > 0 && trailingRun(view.history)?.status !== "running",
       );
       return [current, ...recent.slice(0, RECENT_VIEW_LIMIT - 1)];
     });
-    return () => { pendingCreation.current = undefined; };
-  }, [contextKey, selectedConversation?.id, targetKey, filePlatform]);
+    return () => { activeContext.current = undefined; };
+  }, [contextKey, selectedConversation?.id, targetKey, filePlatform, draft]);
 
   // Re-read persisted turns after reconnect. A turn may have finished while the client was offline.
   useEffect(() => {
@@ -336,11 +330,11 @@ export function AgentWorkspacePanel({
       if (!active) return;
       historyEvents.current = undefined;
       const restored = events.reduce(updateTranscript, history);
-      if (runtime.cloud) acknowledge(contextKey, restored);
+      if (runtime.cloud) acknowledge(restored.filter(isConversationRun));
       setViews((previous) => {
         const [current, ...recent] = previous;
         if (current.key !== contextKey) return previous;
-        return [{ ...current, runs: restored }, ...recent];
+        return [{ ...current, history: restored }, ...recent];
       });
     }).catch((reason: unknown) => {
       if (!active) return;
@@ -363,78 +357,152 @@ export function AgentWorkspacePanel({
     const live = change.active.find((item) => item.sessionId === activeSessionId.current);
     if (!live) return;
     const { sessionId, run } = live;
-    acknowledge(contextKey, [run]);
-    updateRuns((current) => updateTranscript(current, {
+    acknowledge([run]);
+    updateHistory((current) => updateTranscript(current, {
       type: "run", sessionId, runId: run.id, run, sequence: run.sequence,
     }));
-  }), [runtime.cloud, updateRuns, acknowledge, contextKey]);
+  }), [runtime.cloud, updateHistory, acknowledge]);
 
   useEffect(() => {
     if (!runtime.conversations) return;
     return runtime.conversations.subscribe((event) => {
       const current = event.sessionId === activeSessionId.current && event.hostId === selectedHostId;
-      if (event.type === "run" && event.run.requestId) acknowledge(current ? contextKey : undefined, [event.run]);
+      if (event.type === "run" && event.run.requestId) acknowledge([event.run], current);
       if (!current) return;
-      if (event.type === "context_changed") return;
+      if (event.type === "context_changed") {
+        if (event.compactionError) toast.error("自动压缩上下文失败", {
+          id: `compaction-${event.runId}`,
+          description: userFacingError(event.compactionError, "请稍后使用 /compact 重试，或切换到上下文窗口更大的模型。"),
+        });
+        if (!event.compactions && !event.manualCompaction) return;
+      }
       historyEvents.current?.push(event);
-      updateRuns((current) => updateTranscript(current, event));
+      updateHistory((current) => updateTranscript(current, event));
       if (event.type === "run" && event.run.status !== "running") refreshAfterRun(fileStore, Boolean(runtime.files?.watchDirectory));
       if (event.type === "run" && event.run.status === "failed") {
         toast.error("本轮运行失败", { description: "请检查模型配置及运行日志。" });
       }
     });
-  }, [runtime.conversations, runtime.files, selectedHostId, updateRuns, acknowledge, contextKey, fileStore]);
+  }, [runtime.conversations, runtime.files, selectedHostId, updateHistory, acknowledge, contextKey, fileStore]);
 
-  async function submit(message: PromptInputMessage): Promise<void> {
-    const prompt = message.text.trim();
-    if (!prompt || !runtime.conversations || sendBlocked || status !== "ready" || submitting.current.has(contextKey)) return;
+  function blockWhileSavingModel() {
+    if (!savingModel && !draft.getState().savingModel) return false;
+    toast.info("模型设置正在保存，请稍后再试", { id: "model-saving" });
+    return true;
+  }
+
+  async function submit(submitted: PromptDocument): Promise<void> {
+    const prompt = submitted.textContent.trim();
+    const files = draft.uploads.items.getState();
+    if ((!prompt && !files.length) || prompt === "/" || !runtime.conversations || draft.getState().compaction || submitting.current.has(contextKey)) return;
+    const command = parsePromptCommand(prompt);
+    if (command?.name !== "/export" && blockWhileSavingModel()) return;
+    if (command) {
+      if (status !== "ready" || historyLoading) {
+        toast.info("请等当前操作完成后再使用命令。");
+        return;
+      }
+      if (!cloudOnline || historyFailed) {
+        toast.error("请先恢复连接并加载对话记录。");
+        return;
+      }
+      if (!selectedConversation || !history.length) {
+        toast.info("当前对话还没有消息。");
+        return;
+      }
+      if (command.name === "/export") {
+        try {
+          exportConversation(selectedConversation, history, command.args);
+          draft.setState({ prompt: promptDocument(), restored: undefined });
+        } catch {
+          toast.error("对话导出失败，请重试。");
+        }
+        return;
+      }
+      if (modelUnavailable) {
+        toast.error("请先选择可用的模型再压缩上下文。");
+        return;
+      }
+      // Track the originating tab even if the user switches conversations during preparation.
+      const unsubscribe = runtime.conversations.subscribe((event) => {
+        if (event.type === "manual_compaction_start" && event.sessionId === selectedConversation.id && event.hostId === selectedHostId) {
+          draft.setState({ compaction: "running" });
+        }
+      });
+      draft.setState({ prompt: promptDocument(), restored: undefined, compaction: "checking" });
+      try {
+        const result = await runtime.conversations.compact(
+          selectedConversation.id, selectedConversation.cwd, command.args || undefined, selectedHostId,
+        );
+        if ("skipped" in result) {
+          if (command.args && !draft.getState().prompt.content.size) draft.setState({ prompt: submitted });
+          if (result.skipped === "too_short") {
+            toast.info("暂时没有可压缩的旧消息", {
+              description: "最近的对话会原样保留，只压缩更早的内容。再聊几轮后可以重试。",
+            });
+          } else if (result.skipped === "already_compacted") {
+            toast.info("上下文已压缩", { description: "上次压缩后还没有新消息，可以直接继续聊天。" });
+          } else {
+            toast.info("当前对话还没有消息。");
+          }
+        }
+      } catch (error) {
+        if (command.args && !draft.getState().prompt.content.size) draft.setState({ prompt: submitted });
+        toast.error("上下文压缩失败", { description: userFacingError(error, "未能生成对话摘要，请稍后重试。") });
+      } finally {
+        unsubscribe();
+        draft.setState({ compaction: undefined });
+      }
+      return;
+    }
+    if (sendBlocked || status !== "ready") return;
+    let batch;
+    try {
+      batch = draft.uploads.take(currentModel?.imageInput);
+    } catch (reason) {
+      toast.info(userFacingError(reason, "请等附件上传完成后再发送。"));
+      return;
+    }
+    const attachments = batch?.attachments;
     const requestId = runtime.cloud ? newCloudRequestId() : undefined;
     submitting.current.set(contextKey, requestId);
-    const pending: ConversationRun = { id: "", prompt, status: "running", steps: [], startedAt: Date.now() };
-    let draftKey = contextKey;
+    const pending: ConversationRun = { id: "", prompt, attachments, status: "running", steps: [], startedAt: Date.now() };
     let conversation = selectedConversation;
-    if (runtime.cloud) setDrafts((previous) => ({ ...previous, [contextKey]: { text: "" } }));
-    updateRuns((current) => [...current, pending]);
+    draft.setState({ prompt: promptDocument(), restored: undefined, creating: conversation ? undefined : pending });
+    updateHistory((current) => [...current, pending]);
     try {
       if (!conversation) {
-        pendingCreation.current = pending;
-        conversation = await runtime.conversations.create(selectedHostId ? undefined : projectId, selectedHostId, selectedHostId ? selectedCwd : undefined);
-        // A slow create (e.g. over SSH) must not take focus back from another view.
-        if (pendingCreation.current === pending) {
-          if (modelSelection && !runtime.cloud) {
-            createdConversationModelRef.current = { sessionId: conversation.id, selection: modelSelection };
-          }
+        conversation = await runtime.conversations.create(selectedHostId ? undefined : projectId, selectedHostId, selectedHostId ? selectedCwd : undefined, batch?.reservation);
+        draft.setState({ creating: undefined, model: modelSelection, awaitingModelConfirmation: !runtime.cloud && !!modelSelection });
+        // Keep the optimistic transcript only when its original tab is still visible.
+        if (activeContext.current === contextKey) {
           activeSessionId.current = conversation.id;
-          skipHistoryForSession.current = conversationKey(selectedHostId, conversation.cwd, conversation.id, projectId);
-          draftKey = skipHistoryForSession.current;
-          if (runtime.cloud) {
-            const key = draftKey;
-            setDrafts((previous) => previous[contextKey]?.text
-              ? { ...previous, [key]: previous[contextKey], [contextKey]: { text: "" } }
-              : previous);
-          }
-          onConversationCreated(conversation);
+          skipHistoryForSession.current = conversationKey(tabId, selectedHostId, conversation.cwd, conversation.id, projectId);
         }
+        onConversationCreated(conversation);
       }
-      await onStartTurn(conversation, prompt, selectedConversation ? undefined : modelSelection, requestId);
+      await onStartTurn(conversation, { prompt, attachments }, selectedConversation ? undefined : modelSelection, requestId);
+      if (batch) draft.uploads.finish(true);
       if (requestId && submitting.current.get(contextKey) === requestId && activeSessionId.current === conversation.id) {
         // A replayed acknowledgement may have no new event on this socket.
         skipHistoryForSession.current = undefined;
         setHistoryRefresh((value) => value + 1);
       }
     } catch (reason) {
-      if (requestId && submitting.current.get(contextKey) !== requestId) return;
+      if (!conversation) draft.setState({ creating: undefined });
+      const acknowledged = !!requestId && submitting.current.get(contextKey) !== requestId;
+      if (batch) draft.uploads.finish(acknowledged);
+      if (acknowledged) return;
       toast.error("发送消息失败", { description: userFacingError(reason, "请稍后重试。") });
-      if (runtime.cloud) {
-        // Another device can win the race. Keep its run and return only our unsent prompt to this draft.
-        updateRuns((current) => current.filter((run) => run !== pending));
-        setDrafts((current) => {
-          const previous = current[draftKey]?.text ?? "";
-          return { ...current, [draftKey]: {
-            text: [message.text, previous].filter(Boolean).join("\n"),
-            restored: requestId && conversation ? { requestId, previous } : undefined,
-          } };
+      if (runtime.cloud || files.length) {
+        // Return only the unsent draft, preserving anything typed while it was in flight.
+        updateHistory((current) => current.filter((item) => item !== pending));
+        const { prompt: previous } = draft.getState();
+        draft.setState({
+          prompt: joinPrompts(submitted, previous),
+          restored: requestId && conversation ? { requestId, previous, attachmentIds: attachments?.map(({ id }) => id) ?? [] } : undefined,
         });
+        if (!runtime.cloud) return;
         if (conversation && activeSessionId.current === conversation.id) {
           skipHistoryForSession.current = undefined;
           setHistoryRefresh((value) => value + 1);
@@ -442,7 +510,7 @@ export function AgentWorkspacePanel({
         setModelRefresh((value) => value + 1);
         return;
       }
-      updateRuns((current) => current.map((run) => run === pending ? { ...run, id: `failed-${pending.startedAt}`, status: "failed" } : run));
+      updateHistory((current) => current.map((item) => item === pending ? { ...pending, id: `failed-${pending.startedAt}`, status: "failed" } : item));
     } finally {
       if (submitting.current.get(contextKey) === requestId) submitting.current.delete(contextKey);
     }
@@ -463,39 +531,30 @@ export function AgentWorkspacePanel({
   }
 
   async function updateModelSelection(next: AgentModelSelection): Promise<void> {
-    if (modelLocked) return;
+    if (modelLocked || blockWhileSavingModel()) return;
+    if (!selectedConversation || !workingDirectory || !runtime.conversations) {
+      draft.setState({ model: next });
+      return;
+    }
     const previous = modelSelection;
-    modelSelectionRef.current = next;
-    modelSelectionContextRef.current = modelSelectionContextKey;
-    const selectedSessionId = selectedConversation?.id;
-    if (selectedSessionId && createdConversationModelRef.current?.sessionId === selectedSessionId) {
-      createdConversationModelRef.current = { sessionId: selectedSessionId, selection: next };
-    }
-    if (!selectedConversation) {
-      pendingNewSessionModelRef.current = { contextKey: modelContextKey, selection: next };
-    }
-    setModelSelection(next);
-    if (!selectedConversation || !workingDirectory || !runtime.conversations) return;
-    if (runtime.cloud) setSavingModel(contextKey);
+    draft.setState({ model: next, savingModel: true });
     try {
       await runtime.conversations.setModelSettings(selectedConversation.id, workingDirectory, next, selectedHostId);
     } catch (reason) {
-      if (previous && activeSessionId.current === selectedSessionId) {
-        modelSelectionRef.current = previous;
-        modelSelectionContextRef.current = modelSelectionContextKey;
-        if (!selectedConversation) pendingNewSessionModelRef.current = { contextKey: modelContextKey, selection: previous };
-        setModelSelection(previous);
-      }
+      if (previous && draft.getState().model === next) draft.setState({ model: previous });
       if (runtime.cloud) setModelRefresh((value) => value + 1);
       toast.error("模型设置未保存", { description: userFacingError(reason, "请检查模型的登录状态后重试。") });
     } finally {
-      if (runtime.cloud) setSavingModel((key) => key === contextKey ? undefined : key);
+      draft.setState({ savingModel: false });
     }
   }
 
-  const conversationStarted = Boolean(selectedConversation || runs.length > 0);
-  const title = selectedConversation?.title?.trim();
-  const conversationTitle = title && title !== "新对话" ? title : runs[0]?.prompt.trim() || "新对话";
+  const conversationStarted = Boolean(selectedConversation || history.length > 0);
+  const firstPrompt = promptLabel(history.find(isConversationRun));
+  const conversationTitle = conversationDisplayTitle(selectedConversation, firstPrompt);
+  useLayoutEffect(() => {
+    if (views[0].key === contextKey && firstPrompt) onFirstPrompt(firstPrompt);
+  }, [contextKey, views[0].key, firstPrompt, onFirstPrompt]);
   const modelGroups = modelOptions.reduce<Array<{ providerId: string; providerName: string; models: AgentModelOption[] }>>((groups, model) => {
     let group = groups.find((item) => item.providerId === model.providerId);
     if (!group) {
@@ -519,25 +578,29 @@ export function AgentWorkspacePanel({
             onChooseRemoteHost={runtime.remoteHosts ? onChooseRemoteHost : undefined}
           />
         ) : null}
-        <PromptInput className="relative w-full" maxFiles={0} onSubmit={(message: PromptInputMessage) => submit(message)}>
-          <PromptInputTextarea
-            {...(runtime.cloud ? {
-              value: drafts[contextKey]?.text ?? "",
-              onKeyDown: (event) => {
-                if ((status !== "ready" || sendBlocked) && event.key === "Enter" && !event.shiftKey
-                  && !event.nativeEvent.isComposing) event.preventDefault();
-              },
-              onChange: (event) => {
-                const value = event.currentTarget.value;
-                setDrafts((previous) => ({ ...previous, [contextKey]: { text: value } }));
-              },
-            } : {})}
-            className="chat-text leading-[30px]"
-            placeholder={historyLoading && !runs.length ? "正在加载对话..." : "今天帮你做些什么？"}
-          />
-          <PromptInputFooter>
+        <CommandPrompt
+          key={contextKey}
+          runtime={runtime}
+          hostId={selectedHostId}
+          projectId={projectId}
+          fileScope={fileScope}
+          cwd={workingDirectory}
+          value={draftPrompt}
+          onChange={(prompt) => draft.setState({ prompt, restored: undefined })}
+          onAddFiles={(files) => {
+            if (!runtime.attachments) return toast.error("当前环境不支持上传附件。");
+            if (draft.getState().creating) return toast.info("对话正在创建，请稍后添加附件。");
+            const session = selectedConversation && { sessionId: selectedConversation.id, cwd: selectedConversation.cwd };
+            draft.uploads.add({ controls: runtime.attachments, session, hostId: selectedHostId }, files);
+          }}
+          attachments={<PromptAttachments uploads={draft.uploads} />}
+          onSubmit={submit}
+          submitDisabled={status !== "ready" || sendBlocked}
+          placeholder={historyLoading && !history.length ? "正在加载对话..."
+            : "今天帮你做些什么？/ 可以查看命令，@ 可以引用文件或文件夹"}
+        >
             <div className="ml-auto flex min-w-0 items-center gap-2">
-              {conversationStarted && runs.length > 0 && contextUsage?.percent != null && (!runtime.cloud || currentModel)
+              {conversationStarted && history.length > 0 && contextUsage?.percent != null && (!runtime.cloud || currentModel)
                 ? <ContextUsageIndicator usage={contextUsage} />
                 : null}
               {runtime.cloud && !cloudOnline ? (
@@ -556,17 +619,20 @@ export function AgentWorkspacePanel({
                   <PopoverTrigger
                     disabled={modelLocked}
                     render={
-                      <Button type="button" variant="ghost" size="xs" className="h-8 max-w-56 gap-1.5 self-center px-2 text-sm text-foreground" />
+                      <Button type="button" variant="ghost" size="xs" className="h-8 max-w-56 gap-1.5 self-center px-2 text-sm text-foreground dark:hover:bg-accent dark:aria-expanded:bg-accent" />
                     }
                   >
                     <span className="max-w-40 truncate">{currentModelLabel}</span>
                     {thinkingLevels.length > 1 ? <span className="shrink-0">· {thinkingLevelLabel(modelSelection.thinkingLevel)}</span> : null}
                     <ChevronDown aria-hidden="true" className="size-3.5 shrink-0" />
                   </PopoverTrigger>
-                  <PopoverContent side="top" align="end" sideOffset={8} className="w-[min(18rem,calc(100vw-2rem))] gap-1 p-1">
-                    <Command className="h-auto bg-transparent p-0" shouldFilter>
-                      <CommandInput placeholder="搜索模型或服务商" wrapperClassName="border-0 bg-transparent" />
-                      <ScrollArea className="h-48">
+                  <PopoverContent
+                    side="top" align="end" sideOffset={8}
+                    className="corner-squircle w-[min(18rem,calc(100vw-2rem))] gap-1 px-0 py-1 dark:border dark:border-foreground/10 dark:bg-popover dark:ring-0"
+                  >
+                    <Command className="h-auto rounded-none! bg-transparent p-0" shouldFilter>
+                      <CommandInput placeholder="搜索模型或服务商" wrapperClassName="mx-1 w-auto border-0 bg-transparent dark:bg-transparent" />
+                      <ScrollArea className="h-48" contentProps={{ className: "px-1", style: { minWidth: 0 } }}>
                         <CommandList className="max-h-none overflow-visible">
                           <CommandEmpty>没有匹配的模型。</CommandEmpty>
                           {modelGroups.map((group) => (
@@ -588,7 +654,8 @@ export function AgentWorkspacePanel({
                                       });
                                     }}
                                     showIndicator={false}
-                                    className="gap-2 px-2 py-1.5"
+                                    highlightSelected={false}
+                                    className="data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground"
                                   >
                                     <span className="min-w-0 flex-1 truncate">{model.name || model.modelId}</span>
                                     {selected ? <Check aria-hidden="true" className="size-4 shrink-0" /> : null}
@@ -609,7 +676,7 @@ export function AgentWorkspacePanel({
                         commitOnRelease={Boolean(runtime.cloud && selectedConversation)}
                         onChange={(level) => {
                           if (selectedConversation) void updateModelSelection({ ...modelSelection, thinkingLevel: level });
-                          else setDraftLevelOverride(level);
+                          else draft.setState({ thinkingLevel: level });
                         }}
                       />
                     ) : null}
@@ -617,12 +684,12 @@ export function AgentWorkspacePanel({
                 </Popover>
               ) : null}
               <div className="flex min-w-0 items-center gap-1">
-              <PromptInputSubmit aria-label={status === "streaming" ? "停止任务" : "发送消息"} status={status} onStop={() => void stop()}
+              <PromptInputSubmit aria-label={compacting ? "正在压缩上下文" : status === "streaming" ? "停止任务" : "发送消息"}
+                status={compacting ? "submitted" : status} onStop={() => void stop()}
                 disabled={status === "submitted" || (status === "ready" ? sendBlocked : !cloudOnline || stopping === lastRun?.id)} />
               </div>
             </div>
-          </PromptInputFooter>
-        </PromptInput>
+        </CommandPrompt>
       </div>
     </div>
   );
@@ -632,17 +699,15 @@ export function AgentWorkspacePanel({
       className="@container relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)]"
       style={{ "--chat-font-size": `${assistantFontSize}px` } as CSSProperties}
     >
-      {(conversationStarted || (runtime.files && fileScope)) && (
-        <ConversationToolbar
-          key={views[0].key}
-          title={conversationStarted ? conversationTitle : undefined}
-          conversation={activeConversation}
-          fileStore={views[0].files}
-          files={views[0].key === contextKey && runtime.files && fileScope
-            ? { controls: runtime.files, scope: fileScope, projectName, cwd: workingDirectory, onReconnect: selectedHostId ? reconnectFiles : undefined }
-            : undefined}
-        />
-      )}
+      <ConversationToolbar
+        key={views[0].key}
+        title={conversationStarted ? conversationTitle : undefined}
+        conversation={activeConversation}
+        fileStore={views[0].files}
+        files={views[0].key === contextKey && runtime.files && fileScope
+          ? { controls: runtime.files, scope: fileScope, projectName, cwd: workingDirectory, onReconnect: selectedHostId ? reconnectFiles : undefined }
+          : undefined}
+      />
       <div className="relative col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col pb-4">
         {views.map((view, index) => (
           <Activity key={view.key} mode={index === 0 && conversationStarted ? "visible" : "hidden"}>
@@ -654,16 +719,17 @@ export function AgentWorkspacePanel({
               aria-label="对话记录"
             >
               <HistoryContent
-                hasRuns={view.runs.length > 0}
-                live={view.runs.at(-1)?.status === "running"}
-                minimap={view.runs.length > 1 && <ConversationMinimap runs={view.runs} />}
+                hasRuns={view.history.length > 0}
+                live={trailingRun(view.history)?.status === "running"}
+                minimap={view.history.length > 1 && <ConversationMinimap history={view.history} />}
               >
                 <ConversationContent
                   scrollClassName="px-4"
                   className="mx-auto w-full max-w-4xl gap-6 px-0 pt-5 pb-8"
                 >
                   <FileNavigationContext value={index === 0 && view.key === contextKey ? navigation : undefined}>
-                    <Transcript runs={view.runs} plugins={toolCache.entries[view.targetKey]?.value?.plugins} />
+                    <Transcript history={view.history} attachments={runtime.attachments} conversation={index === 0 && view.key === contextKey ? selectedConversation : undefined} plugins={toolCache.entries[view.targetKey]?.value?.plugins} />
+                    {index === 0 && compacting && lastRun && <CompactionNotice />}
                   </FileNavigationContext>
                 </ConversationContent>
                 <ConversationScrollButton aria-label="回到最新消息" />
@@ -707,7 +773,7 @@ function ThinkingLevelSlider({
   } as CSSProperties;
 
   return (
-    <div className="border-t border-border/70 px-2.5 pt-2.5 pb-1">
+    <div className="mx-1 border-t border-border/70 p-2.5">
       <div className="mb-2 flex items-center justify-between text-xs">
         <span className="text-muted-foreground">思考强度</span>
         <span className="font-medium text-foreground">{thinkingLevelLabel(display)}</span>
@@ -758,14 +824,15 @@ function ThinkingLevelSlider({
 }
 
 function ContextUsageIndicator({ usage }: { usage: ContextUsageInfo }) {
-  const percent = Math.max(0, Math.min(100, usage.percent ?? 0));
+  const percent = Math.max(0, usage.percent ?? 0);
+  const label = `${usage.estimated ? "约 " : ""}${formatContextTokens(usage.tokens ?? 0)} / ${formatContextTokens(usage.contextWindow)} tokens · ${percent.toFixed(0)}%`;
   const color = percent < 60 ? "stroke-muted-foreground" : percent < 85 ? "stroke-amber-500" : "stroke-destructive";
   const radius = 7;
   const circumference = 2 * Math.PI * radius;
 
   return (
     <div className="group relative flex h-8 self-center items-center">
-      <svg width="20" height="20" viewBox="0 0 20 20" className="-rotate-90" role="img" aria-label={`${percent.toFixed(0)}%`}>
+      <svg width="20" height="20" viewBox="0 0 20 20" className="-rotate-90" role="img" aria-label={label}>
         <circle cx="10" cy="10" r={radius} className="fill-none stroke-border" strokeWidth="2.5" />
         <circle
           cx="10"
@@ -774,18 +841,14 @@ function ContextUsageIndicator({ usage }: { usage: ContextUsageInfo }) {
           className={`fill-none ${color}`}
           strokeWidth="2.5"
           strokeLinecap="round"
-          strokeDasharray={`${(percent / 100) * circumference} ${circumference}`}
+          strokeDasharray={`${(Math.min(percent, 100) / 100) * circumference} ${circumference}`}
         />
       </svg>
       <div className="pointer-events-none absolute bottom-full left-1/2 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-popover px-2 py-1 text-xs text-popover-foreground opacity-0 shadow-md group-hover:opacity-100">
-        {formatContextTokens(usage.tokens ?? 0)} / {formatContextTokens(usage.contextWindow)} tokens · {percent.toFixed(0)}%
+        {label}
       </div>
     </div>
   );
-}
-
-function formatContextTokens(tokens: number): string {
-  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
 }
 
 function thinkingLevelLabel(level: string): string {

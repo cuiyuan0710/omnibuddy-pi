@@ -8,12 +8,12 @@ import { format } from "node:util";
 // Keep the runtime version available without starting a Pi session.  The
 // desktop client uses this lightweight command to distinguish a preinstalled
 // worker from a container that still needs the OmniBuddy runtime.
-const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.20";
+const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.27";
 if (process.argv.includes("--version")) {
   process.stdout.write(`${JSON.stringify({
     name: "omnibuddy-remote-worker",
     version: workerVersion,
-    protocolVersion: 4,
+    protocolVersion: 9,
     node: process.versions.node,
   })}\n`);
   process.exit(0);
@@ -26,9 +26,13 @@ const workspaceRoot = await realpath(process.env.OMNIBUDDY_WORKSPACE_ROOT ?? "/w
 const agentDir = resolve(process.env.OMNIBUDDY_AGENT_DIR ?? "/var/lib/omnibuddy/agent");
 process.env.PI_CODING_AGENT_DIR = agentDir;
 await mkdir(agentDir, { recursive: true });
-const { readPiRuns, runPiPrompt } = await import("./transcript.ts");
+const { openAttachmentStore } = await import("./attachments.ts");
+const { ATTACHMENT_METHODS, attachmentPolicy, parseAgentPrompt } = await import("./prompt.ts");
+const { compactPiSession, getPiContextUsage, manualCompactionPrepared, piPromptTitle, readPiRuns, startPiPrompt } = await import("./transcript.ts");
 const resourceSettings = await import("./resources.mjs");
 const { workspaceFiles } = await import("./workspace-files.ts");
+const { openProjectStore } = await import("./project-store.ts");
+const projects = openProjectStore(agentDir, "ssh");
 
 // stdout is the machine-readable SSH protocol; keep library diagnostics on stderr.
 for (const method of ["log", "info", "debug", "warn", "error"]) {
@@ -37,6 +41,13 @@ for (const method of ["log", "info", "debug", "warn", "error"]) {
 
 const sessions = new Map();
 const pendingSessions = new Map();
+const created = new Map();
+const attachments = openAttachmentStore(projects.db, resolve(agentDir, "..", "attachments"), attachmentPolicy, async ({ sessionId, cwd }) => {
+  const project = await resolveWorkspace(cwd);
+  if (project !== cwd || (created.get(sessionId) !== cwd && !SessionManager.findById(cwd, sessionId, sessionDirectory(cwd)))) {
+    throw new Error("会话不存在或与工作目录不匹配。");
+  }
+});
 const activeRuns = new Map();
 const activeBySession = new Map();
 const staleSessions = new Set();
@@ -72,37 +83,22 @@ function writeLine(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
 }
 
-function validateWorkspaceName(name) {
-  if (typeof name !== "string" || name.length === 0 || name !== name.trim()) {
-    throw new Error("Workspace name must be a non-empty single directory name.");
-  }
-  if (name === "." || name === ".." || /[\\/\0\x00-\x1f\x7f]/u.test(name) || Buffer.byteLength(name, "utf8") > 255) {
-    throw new Error("Workspace name contains unsupported characters or is too long.");
-  }
-
-  const candidate = resolve(workspaceRoot, name);
-  if (dirname(candidate) !== workspaceRoot) {
-    throw new Error("Workspace must be a single directory directly inside /workspaces.");
-  }
-  return candidate;
-}
-
 async function listWorkspaces() {
   const entries = await readdir(workspaceRoot, { withFileTypes: true });
+  const names = new Map(projects.list().map(({ path, name }) => [path, name]));
   return entries
     .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .sort((left, right) => left.localeCompare(right));
+    .map((entry) => {
+      const path = resolve(workspaceRoot, entry.name);
+      // Folders placed on the host directly have no catalog entry.
+      return { name: names.get(path) ?? entry.name, path };
+    })
+    .sort((left, right) => left.name.localeCompare(right.name));
 }
 
-async function createWorkspace(name) {
-  const path = validateWorkspaceName(name);
-  await mkdir(path);
-  const actualPath = await realpath(path);
-  if (dirname(actualPath) !== workspaceRoot) {
-    throw new Error("Workspace must be created directly inside /workspaces.");
-  }
-  return { name, cwd: name };
+function createWorkspace(value) {
+  const { name, path } = projects.openWorkspace(workspaceRoot, value);
+  return { name, path };
 }
 
 async function createConfiguredSession(projectCwd, sessionManager, hasExistingSession) {
@@ -110,6 +106,7 @@ async function createConfiguredSession(projectCwd, sessionManager, hasExistingSe
     cwd: projectCwd,
     agentDir,
     resourcesDir: agentDir,
+    onManualCompactionPrepared: () => manualCompactionPrepared(sessionManager),
   });
   return createAgentSession({
     cwd: projectCwd,
@@ -129,6 +126,7 @@ async function listModels(cwd) {
     providerName: providerNames.get(model.provider) ?? model.provider,
     modelId: model.id,
     name: model.name,
+    imageInput: model.input.includes("image"),
     supportedThinkingLevels: getSupportedThinkingLevels(model),
   }));
 }
@@ -143,6 +141,7 @@ async function getModelSettings(cwd, sessionId) {
 }
 
 async function setModelSettings(cwd, sessionId, settings) {
+  if (activeBySession.get(sessionId) === "compact") throw new Error("请在上下文压缩完成后更换模型。");
   const session = await openSession(cwd, sessionId);
   const runtime = await createAgentModelRuntime(agentDir);
   const model = runtime.getModel(settings?.providerId, settings?.modelId);
@@ -152,8 +151,19 @@ async function setModelSettings(cwd, sessionId, settings) {
 }
 
 async function getContextUsage(cwd, sessionId) {
-  const usage = (await openSession(cwd, sessionId)).getContextUsage();
-  return usage ? { tokens: usage.tokens, contextWindow: usage.contextWindow, percent: usage.percent } : null;
+  return getPiContextUsage(await openSession(cwd, sessionId));
+}
+
+async function compactSession({ id, cwd, sessionId, instructions }) {
+  if (activeBySession.has(sessionId)) throw new Error("当前对话正在处理其他任务，请稍后再压缩。");
+  activeBySession.set(sessionId, "compact");
+  try {
+    return await compactPiSession(await openSession(cwd, sessionId), instructions, () => {
+      writeLine({ type: "manual_compaction_start", id, sessionId });
+    });
+  } finally {
+    await releaseSession(sessionId, "compact");
+  }
 }
 
 function isWithinRoot(path) {
@@ -161,47 +171,22 @@ function isWithinRoot(path) {
   return pathFromRoot === "" || (pathFromRoot !== ".." && !pathFromRoot.startsWith(`..${sep}`) && !isAbsolute(pathFromRoot));
 }
 
+// Only create-workspace allocates project directories. Session requests use the returned path.
 async function resolveWorkspace(cwd) {
   if (typeof cwd !== "string" || cwd.trim() === "") {
     throw new Error("A workspace directory is required.");
   }
   const candidate = isAbsolute(cwd) ? resolve(cwd) : resolve(workspaceRoot, cwd);
   if (!isWithinRoot(candidate)) throw new Error("Workspace must be inside /workspaces.");
-  let existingParent = candidate;
-  let actualParent;
-  while (!actualParent) {
-    try {
-      actualParent = await realpath(existingParent);
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
-      if (dirname(existingParent) === existingParent) throw error;
-      existingParent = dirname(existingParent);
-    }
-  }
-  if (!isWithinRoot(actualParent)) throw new Error("Workspace must be inside /workspaces.");
-  await mkdir(candidate, { recursive: true });
   const actual = await realpath(candidate);
-  if (!isWithinRoot(actual) || actual === workspaceRoot) {
-    throw new Error("Choose a project folder inside /workspaces.");
-  }
-  return actual;
-}
-
-async function resolveExistingWorkspace(cwd) {
-  if (typeof cwd !== "string" || cwd.trim() === "") {
-    throw new Error("A workspace directory is required.");
-  }
-  const candidate = isAbsolute(cwd) ? resolve(cwd) : resolve(workspaceRoot, cwd);
-  if (!isWithinRoot(candidate)) throw new Error("Workspace must be inside /workspaces.");
-  const actual = await realpath(candidate);
-  if (!isWithinRoot(actual) || actual === workspaceRoot || !(await stat(actual)).isDirectory()) {
+  if (actual !== candidate || actual === workspaceRoot || !(await stat(actual)).isDirectory()) {
     throw new Error("Choose an existing project folder inside /workspaces.");
   }
   return actual;
 }
 
 async function projectFiles(cwd) {
-  const root = await resolveExistingWorkspace(cwd);
+  const root = await resolveWorkspace(cwd);
   // Only the exact registered directory is a valid root, including after a rename.
   if (root !== cwd || dirname(root) !== workspaceRoot) throw new Error("Invalid project directory.");
   return workspaceFiles(root);
@@ -214,13 +199,13 @@ function sessionDirectory(cwd) {
 }
 
 function toSummary(info) {
-  return {
+  return projects.conversations.apply({
     id: info.id,
     cwd: info.cwd,
-    title: info.name || info.firstMessage || "新对话",
+    title: info.name || piPromptTitle(info.firstMessage) || "新对话",
     createdAt: info.created.getTime(),
     modifiedAt: info.modified.getTime(),
-  };
+  });
 }
 
 async function listSessionInfos(projectCwd) {
@@ -266,6 +251,15 @@ async function sessionHistory(cwd, sessionId, format) {
   });
 }
 
+async function updateSession(cwd, sessionId, changes) {
+  const projectCwd = await resolveWorkspace(cwd);
+  if (typeof sessionId !== "string" || !sessionId ||
+    !SessionManager.findById(projectCwd, sessionId, sessionDirectory(projectCwd))) {
+    throw new Error("会话不存在或与工作目录不匹配。");
+  }
+  projects.conversations.update(sessionId, projectCwd, changes);
+}
+
 async function deleteSession(cwd, sessionId) {
   if (typeof sessionId !== "string" || !sessionId) throw new Error("A session ID is required.");
   if (activeBySession.has(sessionId)) throw new Error("A running session cannot be deleted.");
@@ -282,16 +276,20 @@ async function deleteSession(cwd, sessionId) {
     sessions.delete(sessionId);
     if (cached) await disposePiSession(cached.session);
     await Promise.all(infos.filter((info) => info.id === sessionId).map((info) => unlink(info.path)));
+    created.delete(sessionId);
+    attachments.remove(sessionId, projectCwd);
+    projects.conversations.remove(sessionId, projectCwd);
   } finally {
     deletingSessions.delete(sessionId);
   }
 }
 
-async function createSession(cwd) {
+async function createSession(cwd, sessionId) {
   const projectCwd = await resolveWorkspace(cwd);
   const directory = sessionDirectory(projectCwd);
   await mkdir(directory, { recursive: true });
-  const manager = SessionManager.create(projectCwd, directory);
+  const manager = SessionManager.create(projectCwd, directory, { id: sessionId });
+  created.set(sessionId, projectCwd);
   manager.appendSessionInfo("新对话");
   // Pi creates the JSONL file lazily, after the first user or assistant message.
   // Reserve and return the session ID so the first prompt can create that same session.
@@ -347,24 +345,33 @@ async function initializeSession(projectCwd, sessionId) {
 }
 
 async function startPrompt(request) {
-  const prompt = request.prompt;
-  if (typeof prompt !== "string" || prompt.trim() === "") throw new Error("Prompt cannot be empty.");
+  const message = parseAgentPrompt(request.prompt, request.attachments);
   if (deletingSessions.has(request.sessionId)) throw new Error("The session is being deleted.");
   if (activeBySession.has(request.sessionId)) throw new Error("This session already has a running turn.");
   const runId = randomUUID();
   activeBySession.set(request.sessionId, runId);
-  let session;
+  let session, prepared;
   try {
     session = await openSession(request.cwd, request.sessionId);
     if (request.model) await setModelSettings(request.cwd, request.sessionId, request.model);
+    if (message.attachments?.length) {
+      prepared = await attachments.prepare({ sessionId: request.sessionId, cwd: request.cwd, ...message }, !!session.model?.input.includes("image"));
+    }
   } catch (error) {
-    if (activeBySession.get(request.sessionId) === runId) activeBySession.delete(request.sessionId);
+    await releaseSession(request.sessionId, runId);
     throw error;
   }
   const run = { id: request.id, runId, sessionId: request.sessionId, aborted: false };
   activeRuns.set(runId, run);
-  writeLine({ type: "response", id: request.id, ok: true, result: { accepted: true, runId } });
-  void runPiPrompt(session, prompt, runId, () => run.aborted, (event) => {
+  function onEvent(event) {
+    // Desktop already has the attachments. Pi's aggregate events can include the same images again.
+    if (message.attachments) {
+      if (event.type === "agent_end" || event.type === "agent_settled") return;
+      if (event.message?.role === "user" && Array.isArray(event.message.content)) {
+        const content = event.message.content.filter((part) => part.type === "text");
+        event = { ...event, message: { ...event.message, content } };
+      }
+    }
     writeLine({
       type: "event",
       id: request.id,
@@ -373,20 +380,37 @@ async function startPrompt(request) {
       sequence: ++sequence,
       payload: event,
     });
-  }).then(
+  }
+  let pending;
+  try {
+    pending = await startPiPrompt(session, message, runId, () => run.aborted, onEvent, prepared);
+  } catch (error) {
+    activeRuns.delete(runId);
+    await releaseSession(request.sessionId, runId);
+    throw error;
+  }
+  writeLine({ type: "response", id: request.id, ok: true, result: { accepted: true, runId } });
+  void pending.completion.then(
     (status) => finishPrompt(run, true, status),
     (error) => finishPrompt(run, false, "failed", error),
   );
 }
 
-async function finishPrompt(run, ok, status, error) {
-  activeRuns.delete(run.runId);
-  if (activeBySession.get(run.sessionId) === run.runId) activeBySession.delete(run.sessionId);
-  if (staleSessions.delete(run.sessionId)) {
-    const staleSession = sessions.get(run.sessionId)?.session;
-    sessions.delete(run.sessionId);
+async function releaseSession(sessionId, operation) {
+  if (activeBySession.get(sessionId) !== operation) return;
+  activeBySession.delete(sessionId);
+  if (staleSessions.delete(sessionId)) {
+    const staleSession = sessions.get(sessionId)?.session;
+    sessions.delete(sessionId);
     if (staleSession) await disposePiSession(staleSession);
   }
+}
+
+async function finishPrompt(run, ok, status, error) {
+  activeRuns.delete(run.runId);
+  const cwd = created.get(run.sessionId);
+  if (cwd && SessionManager.findById(cwd, run.sessionId, sessionDirectory(cwd))) created.delete(run.sessionId);
+  await releaseSession(run.sessionId, run.runId);
   writeLine({
     type: "response",
     id: run.id,
@@ -407,8 +431,8 @@ async function handleRequest(request) {
       return (await projectFiles(request.cwd)).listDirectory(request.path);
     case "file-preview":
       return (await projectFiles(request.cwd)).readPreview(request.path);
-    case "file-pdf-range":
-      return (await projectFiles(request.cwd)).readPdfRange(request.path, request.range);
+    case "file-document-range":
+      return (await projectFiles(request.cwd)).readDocumentRange(request.path, request.range);
     case "file-media-range":
       return (await projectFiles(request.cwd)).readMediaRange(request.path, request.range);
     case "file-git":
@@ -456,7 +480,7 @@ async function handleRequest(request) {
       await invalidateResourceSessions();
       return { updated: true };
     case "resource-list-skills": {
-      const cwd = request.cwd === undefined ? undefined : await resolveExistingWorkspace(request.cwd);
+      const cwd = request.cwd === undefined ? undefined : await resolveWorkspace(request.cwd);
       return resourceSettings.listGlobalSkills(agentDir, { cwd });
     }
     case "resource-set-skill-enabled":
@@ -464,7 +488,7 @@ async function handleRequest(request) {
         throw new Error("Skill enabled setting is invalid.");
       }
       {
-        const cwd = request.cwd === undefined ? undefined : await resolveExistingWorkspace(request.cwd);
+        const cwd = request.cwd === undefined ? undefined : await resolveWorkspace(request.cwd);
         resourceSettings.setGlobalSkillEnabled(agentDir, request.skillId, request.enabled, { cwd });
       }
       await invalidateResourceSessions();
@@ -486,6 +510,7 @@ async function handleRequest(request) {
     case "model-get-session": return getModelSettings(request.cwd, request.sessionId);
     case "model-set-session": return setModelSettings(request.cwd, request.sessionId, request.settings);
     case "context-usage": return getContextUsage(request.cwd, request.sessionId);
+    case "compact": return compactSession(request);
     case "workspace-root":
       return workspaceRoot;
     case "list-workspaces":
@@ -517,12 +542,17 @@ async function handleRequest(request) {
       return modelSettings.updateCustomProvider(request.input).then(() => ({ saved: true }));
     case "model-remove-custom-provider":
       return modelSettings.removeCustomProvider(request.providerId).then(() => ({ saved: true }));
+    case "attachment":
+      if (!ATTACHMENT_METHODS.includes(request.method)) throw new Error("附件操作无效。");
+      return attachments.controls[request.method](request.input);
     case "create-session":
-      return createSession(request.cwd);
+      return attachments.create(request.reservation, (id) => createSession(request.cwd, id));
     case "list-sessions":
       return listSessions(request.cwd);
     case "session-history":
       return sessionHistory(request.cwd, request.sessionId, request.format);
+    case "update-session":
+      return updateSession(request.cwd, request.sessionId, request.changes);
     case "delete-session":
       return deleteSession(request.cwd, request.sessionId);
     case "prompt":
@@ -539,7 +569,7 @@ async function handleRequest(request) {
   }
 }
 
-writeLine({ type: "ready" });
+writeLine({ type: "ready", promptAttachments: true });
 
 async function respond(request) {
   try {
@@ -567,12 +597,14 @@ for await (const line of input) {
     writeLine({ type: "response", id: "", ok: false, error: "Invalid request JSON." });
     continue;
   }
-  // Directory walks and Git subprocesses must not block previews or Pi commands.
-  if (request?.command === "file-search" || request?.command === "file-git") void respond(request);
+  // Long operations must not block previews or commands for other sessions.
+  if (["file-search", "file-git", "compact"].includes(request?.command)) void respond(request);
   else await respond(request);
 }
 
 for (const stop of fileWatches.values()) stop();
+attachments.close();
+projects.close();
 for (const controller of fileSearches.values()) controller.abort();
 const sessionsToDispose = [...sessions.values()].map(({ session }) => session);
 sessions.clear();

@@ -1,14 +1,14 @@
-import { ChevronLeft, ChevronRight, Minus, MoveHorizontal, Plus } from "lucide-react";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/TextLayer.css";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { TooltipTrigger } from "@/components/ui/tooltip";
 import { useDiagramViewport } from "../use-diagram-viewport";
-import { FileAction, fileReadError } from "./file-panel-controls";
-import type { FileBrowserProps, FileFinder, FileScrollPosition } from "./file-panel-state";
+import { DocumentLoading, fileReadError } from "./file-panel-controls";
+import type { DocumentReaderProps } from "./file-document-source";
+import type { FileFinder, FileScrollPosition } from "./file-panel-state";
+import { PageControls, ZoomControls } from "./file-reader-controls";
 import { PdfSearch } from "./file-pdf-search";
 import { pdfSource, type PdfPreview } from "./file-pdf-source";
 
@@ -20,18 +20,13 @@ const options = {
   wasmUrl: assets + "wasm/",
   iccUrl: assets + "iccs/",
 };
-const loading = <p className="text-center text-xs text-muted-foreground">正在加载 PDF…</p>;
+const loading = <DocumentLoading label="PDF" />;
 
 type PdfSearchProps = { finder?: FileFinder; onCloseFinder: () => void };
 
-export default function FilePdf({ preview, position, controls, scope, path, store, finder, onCloseFinder }: FileBrowserProps & PdfSearchProps & {
-  preview: PdfPreview;
-  position: FileScrollPosition;
-  path: string;
-}) {
+export default function FilePdf({ preview, position, read, path, store, finder, onCloseFinder }: DocumentReaderProps & PdfSearchProps & { preview: PdfPreview }) {
   const [error, setError] = useState<unknown>();
-  const file = useMemo(() => pdfSource(preview, (range) => controls.readPdfRange(scope, path, range), setError),
-    [preview, controls, scope, path]);
+  const file = useMemo(() => pdfSource(preview, read, setError), [preview, read]);
 
   useEffect(() => {
     if (error) return fileReadError(store, "无法预览 PDF", path, error);
@@ -69,13 +64,11 @@ function PdfReader({ pdf, position, onError, finder, onCloseFinder }: PdfSearchP
   const reader = useRef<HTMLDivElement>(null);
   const [layerRevision, onTextLayer] = useReducer((revision: number) => revision + 1, 0);
   const [page, setPage] = useState(Math.min(position.page ?? 1, total));
-  const [input, setInput] = useState(String(page));
   const [size, setSize] = useState<PageSize>();
   const view = useDiagramViewport(size, "pdf", position);
 
   function goTo(target: number) {
     const next = Number.isInteger(target) ? Math.min(total, Math.max(1, target)) : page;
-    setInput(String(next));
     if (next === page) return;
     position.page = next;
     position.left = position.top = 0;
@@ -83,7 +76,6 @@ function PdfReader({ pdf, position, onError, finder, onCloseFinder }: PdfSearchP
     setPage(next);
   }
 
-  const commit = () => goTo(/^\d+$/.test(input.trim()) ? Number(input) : page);
   return (
     <div
       ref={reader}
@@ -109,38 +101,8 @@ function PdfReader({ pdf, position, onError, finder, onCloseFinder }: PdfSearchP
         <PdfPage key={page} page={page} size={size} onSize={setSize} zoom={view.scale} onError={onError} onTextLayer={onTextLayer} />
       </ScrollArea>
       <div className="flex shrink-0 flex-wrap items-center justify-center gap-x-2 border-t border-border/70 px-1 py-1.5 text-xs text-muted-foreground tabular-nums">
-        <div role="group" aria-label="PDF 翻页" className="flex items-center gap-1">
-          <FileAction icon={ChevronLeft} label="上一页" disabled={page === 1} onClick={() => goTo(page - 1)} />
-          <input
-            aria-label="跳转到页码"
-            inputMode="numeric"
-            className="corner-squircle h-6 w-10 rounded-md border bg-background px-1 text-center text-foreground outline-none focus:border-ring"
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            onFocus={(event) => event.currentTarget.select()}
-            onBlur={commit}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") commit();
-              if (event.key === "Escape") setInput(String(page));
-            }}
-          />
-          <span>/ {total}</span>
-          <FileAction icon={ChevronRight} label="下一页" disabled={page === total} onClick={() => goTo(page + 1)} />
-        </div>
-        <div role="group" aria-label="PDF 缩放" className="flex items-center gap-0.5">
-          <FileAction icon={Minus} label="缩小" onClick={view.zoomOut} disabled={!size || !view.canZoomOut} />
-          <TooltipTrigger
-            type="button"
-            className="corner-squircle h-7 min-w-11 rounded-lg hover:bg-muted hover:text-foreground"
-            payload="原始大小"
-            aria-label="原始大小"
-            onClick={view.actualSize}
-          >
-            {size ? Math.round(view.scale * 100) + "%" : "—"}
-          </TooltipTrigger>
-          <FileAction icon={Plus} label="放大" onClick={view.zoomIn} disabled={!size || !view.canZoomIn} />
-          <FileAction icon={MoveHorizontal} label="适应宽度" onClick={view.fit} />
-        </div>
+        <PageControls page={page} total={total} goTo={goTo} />
+        <ZoomControls view={view} ready={!!size} />
       </div>
     </div>
   );

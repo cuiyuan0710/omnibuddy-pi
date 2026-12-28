@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, RefObject } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
 import { EnvironmentForm, EnvironmentMenu, EnvironmentPicker, type EnvironmentProps } from "@/components/app/environment-picker";
@@ -7,21 +7,23 @@ import { EnvironmentForm, EnvironmentMenu, EnvironmentPicker, type EnvironmentPr
 import { UpdatePrompt } from "@/features/about/update-prompt";
 import { AppSidebar, type WorkspaceSection } from "@/components/app/app-sidebar";
 import { AppTitleBar } from "@/components/app/app-title-bar";
+import { ConversationTabs } from "@/components/app/conversation-tabs";
 import { SettingsDialog, type SettingsEntry } from "@/components/app/settings-dialog";
 import { useSettingsCache } from "@/components/app/settings/use-settings-cache";
 import { AgentWorkspacePanel } from "@/features/agent/agent-workspace-panel";
 import { CapabilityCenterPanel } from "@/features/capabilities/capability-center-panel";
 import { UiShowcasePanel } from "@/features/showcase/ui-showcase-panel";
-import {
-  SidebarInset,
-  SidebarProvider,
-  SidebarTrigger,
-} from "./components/ui/sidebar";
+import { Button } from "@/components/ui/button";
+import { SidebarInset, SidebarProvider, SidebarTrigger } from "./components/ui/sidebar";
 import { TooltipProvider } from "./components/ui/tooltip";
+import { useAttachmentTransfer, type AttachmentTransfer } from "@/hooks/use-attachment-transfer";
 import { useCloudEnvironment } from "@/hooks/use-cloud-environment";
+import { useConversationTabs } from "@/hooks/use-conversation-tabs";
+import { ShortcutProvider } from "@/hooks/use-shortcut";
 import { ResolvedThemeContext, useTheme } from "@/hooks/use-theme";
+import { cn } from "@/lib/utils";
 import type { AgentToolSettings, ConversationSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
-import { createConversationLists, sameConversation } from "@/stores/conversation-lists";
+import { connectRemoteHost, createConversationLists } from "@/stores/conversation-lists";
 import { useShellStore } from "@/stores/shell-store";
 
 interface RootProps {
@@ -37,6 +39,7 @@ const SIDEBAR_WIDTH_STYLE = {
 export function Root({ runtime }: RootProps) {
   const { theme } = useTheme();
   const { host, pendingId, retryId, recentIds, connect, disconnect } = useCloudEnvironment(runtime);
+  const transfer = useRef<AttachmentTransfer | null>(null);
   const selected = useMemo(() => host ? { ...runtime, ...host, remoteHosts: undefined, files: host.files } : runtime, [host, runtime]);
   const environment = runtime.environments && {
     currentId: host?.cloud.environmentId,
@@ -50,7 +53,9 @@ export function Root({ runtime }: RootProps) {
   return (
     <ResolvedThemeContext value={theme}>
       {selected.conversations || !environment ? (
-        <Workspace key={host?.cloud.environmentId ?? "local"} runtime={selected} environment={environment} />
+        <ShortcutProvider runtime={selected}>
+          <Workspace key={host?.cloud.environmentId ?? "local"} runtime={selected} environment={environment} transfer={transfer} />
+        </ShortcutProvider>
       ) : (
         <EnvironmentPicker><EnvironmentForm {...environment} /></EnvironmentPicker>
       )}
@@ -60,14 +65,15 @@ export function Root({ runtime }: RootProps) {
 }
 
 /** Remount host-specific lists, model settings and transcripts when the environment changes. */
-function Workspace({ runtime, environment }: RootProps & { environment?: EnvironmentProps }) {
+function Workspace({ runtime, environment: access, transfer }: RootProps & { environment?: EnvironmentProps; transfer: RefObject<AttachmentTransfer | null> }) {
   const theme = useContext(ResolvedThemeContext);
   const sidebarExpanded = useShellStore((state) => state.sidebarExpanded);
   const setSidebarExpanded = useShellStore((state) => state.setSidebarExpanded);
+  const showConversationTabs = useShellStore((state) => state.showConversationTabs);
   const [activeSection, setActiveSection] = useState<WorkspaceSection>("agent");
-  const [selectedProject, setSelectedProject] = useState<WorkspaceProject>();
-  const [selectedConversation, setSelectedConversation] = useState<ConversationSummary>();
-  const [selectedRemote, setSelectedRemote] = useState<{ hostId: string; cwd: string }>();
+  // 桌面端的窗口按钮和拖动区域始终需要标题栏。
+  const titleBarVisible = Boolean(runtime.windowControls) || showConversationTabs;
+  const tabsVisible = showConversationTabs && activeSection === "agent";
   const [modelSettingsRevision, setModelSettingsRevision] = useState(0);
   const [cloudStatus, setCloudStatus] = useState<"连接中" | "已连接" | "重连中">(runtime.cloud ? "连接中" : "已连接");
   const instanceId = useRef<string | undefined>(undefined);
@@ -77,8 +83,12 @@ function Workspace({ runtime, environment }: RootProps & { environment?: Environ
   const [settingsOpen, setSettingsOpen] = useState(false);
   const toolCache = useSettingsCache<AgentToolSettings>();
   const [settingsEntry, setSettingsEntry] = useState<SettingsEntry>("general");
-  const conversationLists = useMemo(() => createConversationLists(runtime.conversations), [runtime.conversations]);
+  const conversationLists = useMemo(() => createConversationLists(runtime), [runtime]);
   useEffect(() => conversationLists.subscribe(), [conversationLists]);
+  const tabs = useConversationTabs(runtime.cloud?.environmentId ?? "local", conversationLists, access?.busy);
+  const { selectProject: applyProject, environment, dialog } = useAttachmentTransfer(runtime, tabs, access, transfer, cloudStatus === "已连接");
+  const { active, closeSession, closeProject } = tabs;
+  const { project: selectedProject, conversation: selectedConversation, restoring } = active;
   useEffect(() => () => { toast.dismiss("cloud-stream"); }, [runtime.cloud]);
   useEffect(() => runtime.cloud?.subscribe((change) => {
     if (change.type === "offline") {
@@ -90,13 +100,10 @@ function Workspace({ runtime, environment }: RootProps & { environment?: Environ
         action: { label: "立即重连", onClick: () => runtime.cloud?.reconnect() },
       });
     } else if (change.type === "sessions" && change.removedId) {
-      setSelectedConversation((current) => current?.id === change.removedId ? undefined : current);
+      closeSession(change.removedId, change.projectId);
     } else if (change.type === "projects" && change.removedId) {
       conversationLists.removeProject(change.removedId);
-      if (selectedProject?.id === change.removedId) {
-        setSelectedProject(undefined);
-        setSelectedConversation(undefined);
-      }
+      closeProject(change.removedId);
     } else if (change.type === "models" && (!change.sessionId || change.sessionId === selectedConversation?.id)) {
       setModelSettingsRevision((value) => value + 1);
     } else if (change.type === "snapshot") {
@@ -115,16 +122,15 @@ function Workspace({ runtime, environment }: RootProps & { environment?: Environ
       setSnapshotRevision((value) => value + 1);
       conversationLists.reconcile(change.active);
     }
-  }), [runtime.cloud, conversationLists, selectedProject?.id, selectedConversation?.id]);
+  }), [runtime.cloud, conversationLists, selectedConversation?.id, closeSession, closeProject]);
 
-  // 宿主不提供窗口能力（浏览器构建）时整条标题栏不渲染。
-  const windowControls = runtime.windowControls;
-
-  function openNewConversation(project?: WorkspaceProject): void {
-    setSelectedProject(project);
-    setSelectedRemote(project?.hostId ? { hostId: project.hostId, cwd: project.path } : undefined);
-    setSelectedConversation(undefined);
+  function openConversation(project?: WorkspaceProject, conversation?: ConversationSummary): void {
+    tabs.open(project, conversation);
     setActiveSection("agent");
+  }
+
+  function openNewConversation(): void {
+    openConversation();
   }
 
   function openSettings(entry: SettingsEntry): void {
@@ -141,12 +147,7 @@ function Workspace({ runtime, environment }: RootProps & { environment?: Environ
   async function selectProject(project: WorkspaceProject): Promise<boolean> {
     if (project.hostId) {
       if (!runtime.remoteHosts) throw new Error("当前环境不支持 SSH 远程项目");
-      const host = await runtime.remoteHosts.connect(project.hostId);
-      if (host.hostKeyVerification) {
-        openSshHostSettings();
-        return true;
-      }
-      if (host.status !== "connected" || host.runtimeStatus !== "ready") {
+      if (!(await connectRemoteHost(runtime.remoteHosts, project.hostId))) {
         openSshHostSettings();
         return true;
       }
@@ -154,13 +155,14 @@ function Workspace({ runtime, environment }: RootProps & { environment?: Environ
       if (!group || group.status === "unavailable" || group.status === "error") void conversationLists.load(project);
     }
 
-    openNewConversation(project);
+    applyProject(project);
     return true;
   }
 
   return (
       <div className="flex h-svh w-full flex-col overflow-hidden">
         <TooltipProvider delay={250}>
+          {dialog}
           <UpdatePrompt updater={runtime.updater} appName={runtime.appName} />
           <SettingsDialog
             runtime={runtime}
@@ -181,77 +183,89 @@ function Workspace({ runtime, environment }: RootProps & { environment?: Environ
             className="min-h-0 flex-1 flex-col"
             style={SIDEBAR_WIDTH_STYLE}
           >
-            {windowControls && (
+            {titleBarVisible ? (
               <AppTitleBar
-                controls={windowControls}
+                controls={runtime.windowControls}
                 platform={runtime.platform}
                 aboutLabel={aboutLabel}
                 onOpenAbout={() => openSettings("about")}
-              />
+                onOpenSettings={() => openSettings("general")}
+              >
+                {tabsVisible && (
+                  <ConversationTabs
+                    lists={conversationLists}
+                    tabs={tabs.tabs}
+                    activeId={active.id}
+                    onSelect={tabs.activate}
+                    onMove={tabs.move}
+                    onClose={tabs.close}
+                    onNewConversation={openNewConversation}
+                  />
+                )}
+              </AppTitleBar>
+            ) : (
+              <nav aria-label="移动端导航" className="flex h-11 shrink-0 items-center justify-between gap-2 px-2 md:hidden">
+                <SidebarTrigger />
+                <span className="truncate text-sm font-medium">{runtime.appName}</span>
+                <Button variant="ghost" size="sm" className="transition-none" onClick={() => openSettings("general")}>
+                  设置
+                </Button>
+              </nav>
             )}
             <div className="flex min-h-0 flex-1 bg-sidebar">
               <AppSidebar
                 runtime={runtime}
+                titleBarVisible={titleBarVisible}
                 environmentMenu={environment && <EnvironmentMenu {...environment} />}
                 cloudStatus={cloudStatus}
                 activeSection={activeSection}
                 settingsOpen={settingsOpen}
                 onSectionChange={setActiveSection}
                 onOpenSettings={openSettings}
-                onNewConversation={() => openNewConversation()}
+                onNewConversation={openNewConversation}
                 selectedConversation={selectedConversation}
                 conversationLists={conversationLists}
-                onRemoveProject={(project) => {
-                  if (selectedProject?.id !== project.id) return;
-                  setSelectedProject(undefined);
-                  setSelectedRemote(undefined);
-                  setSelectedConversation(undefined);
-                }}
-                onSelectDailyConversation={(conversation) => {
-                  setSelectedProject(undefined);
-                  setSelectedRemote(undefined);
-                  setSelectedConversation(conversation);
-                  setActiveSection("agent");
-                }}
-                onSelectProjectConversation={(conversation, project) => {
-                  setSelectedProject(project);
-                  setSelectedRemote(project.hostId ? { hostId: project.hostId, cwd: project.path } : undefined);
-                  setSelectedConversation(conversation);
-                  setActiveSection("agent");
-                }}
-                onConversationDeleted={(conversation) => {
-                  setSelectedConversation((current) => sameConversation(conversation, current) ? undefined : current);
-                }}
-                onCreateProjectConversation={openNewConversation}
+                onRemoveProject={(project) => closeProject(project.id)}
+                onSelectDailyConversation={(conversation) => openConversation(undefined, conversation)}
+                onSelectProjectConversation={(conversation, project) => openConversation(project, conversation)}
+                onCloseConversation={(conversation, project) => closeSession(conversation.id, project?.id)}
+                onCreateProjectConversation={openConversation}
               />
-              <SidebarInset className="min-w-0 overflow-hidden rounded-tl-none border-t border-sidebar-header-border">
-                {!windowControls && (
-                  <div className="flex items-center justify-between gap-2 px-3 py-2 md:hidden">
-                    <SidebarTrigger />
-                    <span className="truncate text-sm font-medium">{runtime.appName}</span>
-                    <button type="button" className="text-sm" onClick={() => openSettings("general")}>设置</button>
+              <SidebarInset
+                id={activeSection === "agent" ? "conversation-panel" : undefined}
+                aria-labelledby={tabsVisible && tabs.tabs.length > 0 ? `conversation-tab-${active.id}` : undefined}
+                aria-busy={activeSection === "agent" && restoring && !active.failed}
+                className={cn("min-w-0 overflow-hidden rounded-tl-none", titleBarVisible && "border-t border-sidebar-header-border")}
+              >
+                {activeSection === "agent" && restoring && active.failed && (
+                  <div className="grid flex-1 place-items-center">
+                    <Button variant="outline" size="sm" className="transition-none" onClick={tabs.retry}>重新加载对话</Button>
                   </div>
                 )}
-                {activeSection === "agent" ? (
+                {activeSection === "agent" && !restoring && (
                   <AgentWorkspacePanel
                     runtime={runtime}
+                    tabId={active.id}
+                    draft={active.draft}
                     toolCache={toolCache}
                     appName={runtime.appName}
                     projectName={selectedProject?.name}
                     projectId={selectedProject?.id}
                     selectedConversation={selectedConversation}
-                    selectedHostId={selectedRemote?.hostId ?? selectedConversation?.hostId}
-                    selectedCwd={selectedRemote?.cwd ?? selectedProject?.path ?? selectedConversation?.cwd}
+                    selectedHostId={selectedProject?.hostId ?? selectedConversation?.hostId}
+                    selectedCwd={selectedProject?.path ?? selectedConversation?.cwd}
                     modelSettingsRevision={modelSettingsRevision}
                     cloudOnline={cloudStatus === "已连接"}
                     snapshotRevision={snapshotRevision}
                     onOpenModelSettings={() => openSettings("models")}
                     onSelectProject={selectProject}
                     onChooseRemoteHost={runtime.remoteHosts ? openSshHostSettings : undefined}
-                    onConversationCreated={setSelectedConversation}
-                    onStartTurn={(conversation, prompt, model, requestId) => conversationLists.startTurn(selectedProject, conversation, prompt, model, requestId)}
+                    onFirstPrompt={tabs.setFirstPrompt}
+                    onConversationCreated={tabs.attachConversation}
+                    onStartTurn={(conversation, message, model, requestId) => conversationLists.startTurn(selectedProject, conversation, message, model, requestId)}
                   />
-                ) : (
+                )}
+                {activeSection !== "agent" && (
                   <div className="min-h-0 flex-1 overflow-y-auto p-4">
                     <div className="mx-auto w-full max-w-4xl">
                       {activeSection === "capabilities" && <CapabilityCenterPanel />}

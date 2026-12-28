@@ -1,18 +1,33 @@
 import type { LucideIcon } from "lucide-react";
-import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import type { ShortcutId } from "@omnibuddy/contracts";
+import { isValidElement, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import { toast } from "sonner";
 import { AppIcon } from "@/components/app/app-icon";
+import { ShortcutKeys } from "@/components/app/shortcut-keys";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useShortcuts } from "@/hooks/use-shortcut";
 import { errorMessage } from "@/lib/user-facing-error";
 import { refreshFiles, type FilePanelStore, type FileScrollPosition } from "./file-panel-state";
 
-export function fileReadError(store: FilePanelStore, title: string, fallback: string, reason?: unknown) {
+export function FilePreviewStatus({ children }: { children: ReactNode }) {
+  return <p role="status" className="m-auto px-4 text-center text-xs text-muted-foreground tabular-nums">{children}</p>;
+}
+
+export function DocumentLoading({ label, progress }: { label: string; progress?: number }) {
+  return (
+    <FilePreviewStatus>
+      {progress !== undefined && progress < 100 ? "正在读取 " + label + "… " + progress + "%" : "正在加载 " + label + "…"}
+    </FilePreviewStatus>
+  );
+}
+
+export function fileReadError(store: FilePanelStore | undefined, title: string, fallback: string, reason?: unknown) {
   const message = errorMessage(reason);
   const id = toast.error(title, {
     description: /^[\u3400-\u9fff]/u.test(message) ? message : fallback,
-    action: { label: "重试", onClick: () => refreshFiles(store) },
+    action: store ? { label: "重试", onClick: () => refreshFiles(store) } : undefined,
   });
   return () => { toast.dismiss(id); };
 }
@@ -28,7 +43,7 @@ export function FileTooltips({ children, disabled, side }: {
       {({ payload }) => (
         <>
           {children}
-          {typeof payload === "string" && (
+          {(typeof payload === "string" || isValidElement(payload)) && (
             <TooltipContent side={side} className="corner-squircle animate-none! wrap-anywhere">{payload}</TooltipContent>
           )}
         </>
@@ -37,21 +52,24 @@ export function FileTooltips({ children, disabled, side }: {
   );
 }
 
-export function FileAction({ label, icon, pressed, disabled, "aria-expanded": ariaExpanded, "aria-controls": ariaControls, onClick }: {
+export function FileAction({ label, icon, shortcut, pressed, disabled, "aria-expanded": ariaExpanded, "aria-controls": ariaControls, onClick }: {
   label: string;
   icon: LucideIcon;
+  shortcut?: ShortcutId;
   pressed?: boolean;
   disabled?: boolean;
   "aria-expanded"?: boolean;
   "aria-controls"?: string;
   onClick: () => void;
 }) {
+  const shortcuts = useShortcuts();
   return (
     <TooltipTrigger
       render={<Button type="button" variant="ghost" size="icon-sm" />}
       className="corner-squircle rounded-lg text-muted-foreground transition-none aria-pressed:bg-muted aria-pressed:text-foreground"
-      payload={label}
+      payload={shortcut ? <>{label}<ShortcutKeys action={shortcut} /></> : label}
       aria-label={label}
+      aria-keyshortcuts={shortcut && shortcuts[shortcut].keys.join("+")}
       aria-pressed={pressed}
       disabled={disabled}
       aria-expanded={ariaExpanded}

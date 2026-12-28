@@ -1,6 +1,6 @@
-import { parseSkillBlock, type AgentSession, type AgentSessionEvent, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { AssistantMessage, StopReason, ToolResultMessage } from "@earendil-works/pi-ai";
-import type { AgentRunTerminalStatus, ConversationPart, ConversationRun, ConversationStep, ConversationTool } from "@omnibuddy/contracts";
+import { buildSessionProjection, estimateTokens, getLatestCompactionEntry, parseSkillBlock, type AgentSession, type AgentSessionEvent, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { AssistantMessage, ImageContent, StopReason, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { AgentAttachment, PreparedAttachments, AgentPrompt, AgentRunTerminalStatus, ContextUsageInfo, ConversationHistoryItem, ConversationPart, ConversationRun, ConversationStep, ConversationTool, ManualCompactionResult } from "@omnibuddy/contracts";
 
 // Also shipped to the standalone worker. Keep this module compatible with Node's type stripping.
 export const RUN_START = "omnibuddy.run-start";
@@ -20,6 +20,53 @@ function visibleText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content.filter((part) => part?.type === "text" && typeof part.text === "string").map((part) => part.text).join("");
+}
+
+function escapeAttribute(value: string) {
+  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+// Keep /skill at the beginning. Pi can then expand it and preserve the references in userMessage.
+function toPiPrompt(prompt: string, files?: PreparedAttachments["files"]) {
+  if (!files?.length) return { text: prompt };
+  const images: ImageContent[] = [];
+  const blocks = files.map(({ id, name, path, size, image }) => {
+    if (image) images.push({ type: "image", ...image });
+    return '<file name="' + escapeAttribute(name) + '" path="' + escapeAttribute(path) + '" id="' + id + '" size="' + size + '" />';
+  });
+  const separator = !prompt ? "" : /^\/skill:\S+$/.test(prompt) ? " " : "\n\n";
+  return { text: prompt + separator + "<attachments>\n" + blocks.join("\n") + "\n</attachments>", images };
+}
+
+/** Recover only the final, structured attachment block, never a user-supplied path. */
+function displayPrompt(text: string) {
+  const skill = parseSkillBlock(text);
+  let prompt = skill ? skill.userMessage ?? "" : text;
+  let attachments: AgentAttachment[] | undefined;
+  const start = prompt.lastIndexOf("<attachments>\n");
+  const end = prompt.lastIndexOf("\n</attachments>");
+  if (start >= 0 && end > start && (!start || prompt.slice(0, start).endsWith("\n\n") || /^\/skill:\S+ $/.test(prompt.slice(0, start)))) {
+    const tail = prompt.slice(end + "\n</attachments>".length);
+    const lines = prompt.slice(start + "<attachments>\n".length, end).split("\n");
+    const files: AgentAttachment[] = [];
+    for (const line of lines) {
+      const match = /^<file name="([^"]+)" path="[^"]+" id="([0-9a-f-]{36})" size="(\d+)" \/>$/.exec(line);
+      if (!match) break;
+      const name = match[1].replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+      files.push({ name, id: match[2], size: Number(match[3]) });
+    }
+    if (files.length === lines.length && (!tail || tail.startsWith("\n\n[Image"))) {
+      attachments = files;
+      prompt = prompt.slice(0, start).trimEnd();
+    }
+  }
+  if (skill) prompt = `/skill:${skill.name}${prompt ? " " + prompt : ""}`;
+  return { prompt, attachments, skill: skill?.name };
+}
+
+export function piPromptTitle(text: string) {
+  const { prompt, attachments } = displayPrompt(text);
+  return prompt || attachments?.[0]?.name || "";
 }
 
 function textPhase(signature?: string) {
@@ -76,32 +123,167 @@ function stopStatus(reason?: StopReason): AgentRunTerminalStatus {
 // Metadata reads also open sessions. Only start extensions (including MCP) on first use.
 const boundSessions = new WeakSet<AgentSession>();
 
-/** Store only the boundary; Pi already persists the ordered messages and results. */
-export async function runPiPrompt(
-  session: AgentSession, prompt: string, runId: string, aborted: () => boolean,
-  onEvent: (event: AgentSessionEvent) => void,
+async function bindSession(session: AgentSession) {
+  if (boundSessions.has(session)) return;
+  await session.bindExtensions({});
+  boundSessions.add(session);
+}
+
+export function getPiContextUsage(session: AgentSession): ContextUsageInfo | null {
+  const usage = session.getContextUsage();
+  if (!usage) return null;
+  const { tokens, contextWindow, percent } = usage;
+  if (tokens != null) return { tokens, contextWindow, percent };
+
+  // Until the next reply, use the same estimate as Pi's compaction result.
+  const messages = session.sessionManager.buildSessionProjection().messages;
+  const estimate = messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+  return { tokens: estimate, contextWindow, percent: (estimate / contextWindow) * 100, estimated: true };
+}
+
+/** Scope overrides to one operation so a smaller window or a short history never lowers future budgets. */
+function applyCompactionBudget(session: AgentSession) {
+  const { model, settingsManager } = session;
+  const usage = session.getContextUsage();
+  if (!model || !usage) return;
+  const original = settingsManager.getCompactionSettings(model);
+  // Cap each budget at 20% of the active window, retaining Pi's smaller defaults or user settings.
+  const limit = Math.floor(usage.contextWindow / 5);
+  const reserveTokens = Math.min(original.reserveTokens, limit);
+  let keepRecentTokens = Math.min(original.keepRecentTokens, limit);
+
+  // Pi triggers on provider usage but cuts by character estimates. System prompts and
+  // previous summaries can fill the window without adding any summarizable history.
+  if (usage.tokens != null && usage.tokens > usage.contextWindow - reserveTokens) {
+    const history = session.sessionManager.buildSessionProjection().messages
+      .filter((message) => message.role !== "system" && message.role !== "compactionSummary");
+    // Only shorten the retained tail when there is history beyond the first exchange.
+    if (history.length > 2) {
+      const size = history.reduce((sum, message) => sum + estimateTokens(message), 0);
+      const tail = size - estimateTokens(history[0]) - estimateTokens(history[1]);
+      keepRecentTokens = Math.min(keepRecentTokens, Math.floor(size / 2), tail);
+    }
+  }
+
+  if (original.reserveTokens === reserveTokens && original.keepRecentTokens === keepRecentTokens) return;
+  const key = `${model.provider}/${model.id}`;
+  const apply = (reserveTokens: number, keepRecentTokens: number) => {
+    settingsManager.applyOverrides({ compaction: { modelOverrides: { [key]: { reserveTokens, keepRecentTokens } } } });
+  };
+  apply(reserveTokens, keepRecentTokens);
+  return () => apply(original.reserveTokens, original.keepRecentTokens);
+}
+
+// Pi emits manual compaction_start before it checks for a usable cut point.
+// Only session_before_compact confirms that there are messages to summarize.
+const pendingCompactions = new WeakMap<AgentSession["sessionManager"], () => void>();
+
+export function manualCompactionPrepared(manager: AgentSession["sessionManager"]) {
+  pendingCompactions.get(manager)?.();
+}
+
+/** Caller holds the session lock. Pi aborts an active prompt on manual compaction. */
+export async function compactPiSession(
+  session: AgentSession, instructions?: string, onStart?: () => void,
+): Promise<ManualCompactionResult> {
+  if (instructions != null && typeof instructions !== "string") throw new Error("压缩要求必须是文本。");
+  if (session.isStreaming || session.isCompacting) throw new Error("当前对话正在处理其他任务，请稍后再压缩。");
+  // Run boundaries and model changes can follow a compaction without adding any messages.
+  const last = session.sessionManager.getBranch().reverse().find((entry) =>
+    entry.type === "compaction" || (entry.type === "message" && entry.message.role !== "system"));
+  if (!last) return { skipped: "empty" };
+  if (last.type === "compaction") return { skipped: "already_compacted" };
+  await bindSession(session);
+  const restoreBudget = applyCompactionBudget(session);
+  if (onStart) pendingCompactions.set(session.sessionManager, onStart);
+  try {
+    const { tokensBefore, estimatedTokensAfter } = await session.compact(instructions?.trim() || undefined);
+    const entryId = getLatestCompactionEntry(session.sessionManager.getBranch())?.id;
+    return { entryId, tokensBefore, estimatedTokensAfter };
+  } catch (error) {
+    if (error instanceof Error) {
+      if (error.message === "Already compacted") return { skipped: "already_compacted" };
+      if (error.message === "Nothing to compact (session too small)") return { skipped: "too_short" };
+    }
+    throw error;
+  } finally {
+    pendingCompactions.delete(session.sessionManager);
+    restoreBudget?.();
+  }
+}
+
+// Pi saves the entry before compaction_end. Carry its ID on the live event only.
+type PiTranscriptEvent = AgentSessionEvent & { compactionEntryId?: string };
+
+// The host may acknowledge a turn before Pi finishes streaming. With attachments,
+// wait for Pi's preflight so a rejected prompt can reuse its uploaded draft.
+export async function startPiPrompt(
+  session: AgentSession, message: AgentPrompt, runId: string, aborted: () => boolean,
+  onEvent: (event: PiTranscriptEvent) => void, prepared?: PreparedAttachments,
+) {
+  if (!prepared) return { completion: runPiPrompt(session, message, runId, aborted, onEvent) };
+  let accept!: () => void;
+  const accepted = new Promise<void>((resolve) => { accept = resolve; });
+  const buffered: PiTranscriptEvent[] = [];
+  let started = false;
+  const completion = runPiPrompt(session, message, runId, aborted, (event) => {
+    if (started) return onEvent(event);
+    // Pi can start a long automatic compaction after auth but before the user message.
+    if (event.type === "compaction_start") accept();
+    buffered.push(event);
+  }, prepared.files, accept);
+  await Promise.race([accepted, completion.then(() => { throw new Error("消息未发送，附件已保留。请检查命令或重试。"); })]);
+  try {
+    prepared.commit();
+  } catch (error) {
+    await session.abort();
+    throw error;
+  }
+  started = true;
+  buffered.forEach(onEvent);
+  return { completion };
+}
+
+/** Store only the boundary. Pi already persists the ordered messages and results. */
+async function runPiPrompt(
+  session: AgentSession, message: AgentPrompt, runId: string, aborted: () => boolean,
+  onEvent: (event: PiTranscriptEvent) => void, files?: PreparedAttachments["files"], onStarted?: () => void,
 ): Promise<AgentRunTerminalStatus> {
   let status: AgentRunTerminalStatus = "completed";
   let hasUserMessage = false;
+  let restoreBudget: (() => void) | undefined;
   const unsubscribe = session.subscribe((event) => {
+    // Pi checks again between tool calls and after the final response.
+    if (event.type === "turn_end" || (event.type === "compaction_end" && event.result)) {
+      restoreBudget?.();
+      restoreBudget = applyCompactionBudget(session);
+    }
     if (event.type === "message_end") {
       if (event.message.role === "user") hasUserMessage = true;
       if (event.message.role === "assistant") status = stopStatus(event.message.stopReason);
     }
     if (event.type === "agent_settled" && event.aborted) status = "cancelled";
-    onEvent(event);
+    if (event.type === "compaction_end" && event.result) {
+      const compactionEntryId = getLatestCompactionEntry(session.sessionManager.getBranch())?.id;
+      onEvent({ ...event, compactionEntryId });
+    } else onEvent(event);
   });
   try {
-    if (!boundSessions.has(session)) {
-      await session.bindExtensions({});
-      boundSessions.add(session);
+    await bindSession(session);
+    restoreBudget = applyCompactionBudget(session);
+    if (!aborted()) {
+      const { text, images } = toPiPrompt(message.prompt, files);
+      await session.prompt(text, files ? {
+        images: images?.length ? images : undefined,
+        preflightResult: (result) => { if (result === "started") onStarted?.(); },
+      } : undefined);
     }
-    if (!aborted()) await session.prompt(prompt);
   } catch (error) {
     status = "failed";
     if (!aborted()) throw error;
   } finally {
     unsubscribe();
+    restoreBudget?.();
     if (aborted()) status = "cancelled";
     if (hasUserMessage) session.sessionManager.appendCustomEntry(RUN_END, { runId, status });
   }
@@ -111,11 +293,38 @@ export async function runPiPrompt(
 /** One mutable projection per host run. IPC copies snapshots, never provider objects. */
 export class PiRunTranscript {
   readonly run: ConversationRun;
+  compactionError?: string;
   private readonly calls = new Map<string, ConversationTool>();
   private lastStop?: StopReason;
+  private receivedPrompt = false;
 
-  constructor(id: string, prompt: string, startedAt = Date.now()) {
+  constructor(id: string, { prompt, attachments }: AgentPrompt, startedAt = Date.now()) {
     this.run = { id, prompt, startedAt, status: "running", steps: [] };
+    if (attachments?.length) this.run.attachments = attachments;
+  }
+
+  /** Overlay the live response on a freshly read transcript. */
+  mergeHistory(history: ConversationHistoryItem[]) {
+    const last = history.at(-1);
+    const live = this.run;
+    if (last && "steps" in last && (last.id === live.id || last.startedAt === live.startedAt
+      || (!last.startedAt && last.prompt === live.prompt))) history.pop();
+
+    // A pre-prompt compaction may already be present in the saved branch.
+    while (history.length) {
+      const prior = history.at(-1);
+      if (!prior || "steps" in prior || !prior.result.entryId) break;
+      if (!live.compactions?.some((item) => item.afterSteps === null && item.result?.entryId === prior.result.entryId)) break;
+      history.pop();
+    }
+    history.push(live);
+    return history;
+  }
+
+  private clearPendingCompaction() {
+    // Overflow recovery can report a failure without another start event.
+    const records = this.run.compactions;
+    if (records?.length && !records.at(-1)?.result) records.pop();
   }
 
   private result(message: ToolResultMessage) {
@@ -134,16 +343,19 @@ export class PiRunTranscript {
   }
 
   accept(payload: unknown): "run" | "step" | "context_changed" | undefined {
-    const event = payload as AgentSessionEvent;
+    const event = payload as PiTranscriptEvent;
     const steps = this.run.steps;
     if (event.type === "message_start" || event.type === "message_update" || event.type === "message_end") {
       const { message } = event;
       if (message.role === "user" && event.type === "message_end") {
-        const text = visibleText(message.content);
-        const skill = parseSkillBlock(text);
+        this.receivedPrompt = true;
         this.run.startedAt = message.timestamp;
-        this.run.skill = skill?.name;
-        if (skill) this.run.prompt = `/skill:${skill.name}${skill.userMessage ? ` ${skill.userMessage}` : ""}`;
+        const display = displayPrompt(visibleText(message.content));
+        this.run.skill = display.skill;
+        if (!this.run.attachments && (!this.run.prompt || display.skill)) {
+          this.run.prompt = display.prompt;
+          this.run.attachments = display.attachments;
+        }
         return "run";
       }
       if (message.role === "toolResult" && event.type === "message_end") {
@@ -176,7 +388,22 @@ export class PiRunTranscript {
       if (event.type === "tool_execution_end") tool.output = preview(visibleText(event.result?.content));
       return "step";
     }
-    if (event.type === "turn_end" || event.type === "compaction_end" || event.type === "session_info_changed") return "context_changed";
+    if ((event.type === "compaction_start" || event.type === "compaction_end") && event.reason !== "manual") {
+      this.clearPendingCompaction();
+      const compactions = this.run.compactions ??= [];
+      const afterSteps = this.receivedPrompt || steps.length ? steps.length : null;
+      this.compactionError = undefined;
+      if (event.type === "compaction_start") compactions.push({ afterSteps });
+      else if (!event.aborted && event.result) {
+        const { tokensBefore, estimatedTokensAfter } = event.result;
+        compactions.push({ afterSteps, result: { entryId: event.compactionEntryId, tokensBefore, estimatedTokensAfter } });
+      } else if (!event.aborted && event.errorMessage) this.compactionError = preview(event.errorMessage, 512);
+      return "context_changed";
+    }
+    if (event.type === "turn_end" || event.type === "compaction_end" || event.type === "session_info_changed") {
+      this.compactionError = undefined;
+      return "context_changed";
+    }
   }
 
   /** Without a run boundary, a lone prompt or trailing tool turn may have been interrupted. */
@@ -190,6 +417,7 @@ export class PiRunTranscript {
   }
 
   finish(status: AgentRunTerminalStatus, at = Date.now()): ConversationRun {
+    this.clearPendingCompaction();
     const last = this.run.steps.at(-1);
     this.run.status = status === "completed" ? stopStatus(this.lastStop) : status;
     if (this.run.status === "completed" && last?.streaming) this.run.status = "interrupted";
@@ -211,8 +439,9 @@ export class PiRunTranscript {
   }
 }
 
-export function readPiRuns(entries: SessionEntry[]): ConversationRun[] {
-  const runs: ConversationRun[] = [];
+export function readPiRuns(entries: SessionEntry[]): ConversationHistoryItem[] {
+  const history: ConversationHistoryItem[] = [];
+  let byId: Map<string, SessionEntry> | undefined;
   let current: PiRunTranscript | undefined;
   let start: { runId: string; requestId: string } | undefined;
   let lastAt = 0;
@@ -222,13 +451,27 @@ export function readPiRuns(entries: SessionEntry[]): ConversationRun[] {
     if (current.run.requestId) {
       const interrupted = current.finish("interrupted");
       delete interrupted.finishedAt; // No reliable completion timestamp survived the process.
-      runs.push(interrupted);
+      history.push(interrupted);
     } else {
-      runs.push(current.finishLegacy(lastAt));
+      history.push(current.finishLegacy(lastAt));
     }
     current = undefined;
   }
   for (const entry of entries) {
+    if (entry.type === "compaction") {
+      // Pi records both automatic and manual compactions. Project at this entry
+      // so later messages and later summaries cannot change its token estimate.
+      byId ??= new Map(entries.map((item) => [item.id, item]));
+      const { messages } = buildSessionProjection(entries, entry.id, byId);
+      const estimatedTokensAfter = messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+      const result = { entryId: entry.id, tokensBefore: entry.tokensBefore, estimatedTokensAfter };
+      if (current) {
+        (current.run.compactions ??= []).push({ afterSteps: current.run.steps.length, result });
+      } else {
+        history.push({ type: "compaction", result });
+      }
+      continue;
+    }
     if (entry.type === "custom" && entry.customType === RUN_START) {
       const data = entry.data as typeof start;
       if (typeof data?.runId !== "string" || typeof data.requestId !== "string") continue;
@@ -241,7 +484,7 @@ export function readPiRuns(entries: SessionEntry[]): ConversationRun[] {
       if (!end?.runId || !end.status) continue;
       if (current.run.requestId && current.run.id !== end.runId) continue;
       current.run.id = end.runId;
-      runs.push(current.finish(end.status, Date.parse(entry.timestamp)));
+      history.push(current.finish(end.status, Date.parse(entry.timestamp)));
       current = undefined;
       continue;
     }
@@ -249,14 +492,14 @@ export function readPiRuns(entries: SessionEntry[]): ConversationRun[] {
     const { message } = entry;
     if (message.role === "user") {
       finishUnclosed();
-      current = new PiRunTranscript(start?.runId ?? entry.id, visibleText(message.content), message.timestamp);
+      current = new PiRunTranscript(start?.runId ?? entry.id, { prompt: "" }, message.timestamp);
       if (start) current.run.requestId = start.requestId;
       start = undefined;
     } else if (message.role !== "assistant" && message.role !== "toolResult") continue;
     lastAt = Date.parse(entry.timestamp);
-    current ??= new PiRunTranscript(entry.id, "", message.timestamp);
+    current ??= new PiRunTranscript(entry.id, { prompt: "" }, message.timestamp);
     current.accept({ type: "message_end", message });
   }
   finishUnclosed();
-  return runs;
+  return history;
 }

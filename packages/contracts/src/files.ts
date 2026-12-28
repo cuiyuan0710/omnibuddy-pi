@@ -23,6 +23,8 @@ export interface WorkspaceGitEntry {
 export interface WorkspaceSearchOptions {
   refresh?: boolean;
   changedOnly?: boolean;
+  /** Complete a relative path. An empty query or a trailing slash lists the directory. */
+  pathCompletion?: boolean;
 }
 
 export type WorkspaceFileChange =
@@ -34,8 +36,9 @@ export type WorkspaceFilePreview = { size: number } & (
   | { kind: "text"; format: "text" | "markdown" | "svg" | "mermaid"; text: string; truncated: boolean }
   | { kind: "image"; dataUrl: string }
   | { kind: "audio" | "video"; mime: string; version: string }
-  /** Base64 of the entire PDF or its first chunk. The version pins subsequent reads. */
+  /** Base64 of the entire document or its first chunk. The version pins subsequent reads. */
   | { kind: "pdf"; data: string; version: string }
+  | { kind: "office"; format: "docx" | "doc" | "pptx" | "xlsx" | "xlsm" | "xls"; data: string; version: string }
   | { kind: "empty" | "unsupported" | "too-large" }
 );
 
@@ -52,7 +55,7 @@ export interface WorkspaceFileControls {
   listDirectory(scope: WorkspaceFileScope, path: string): Promise<WorkspaceFileEntry[] | null>;
   readPreview(scope: WorkspaceFileScope, path: string): Promise<WorkspaceFilePreview | null>;
   /** Base64 bytes in [start, end), at most the size of the initial chunk. */
-  readPdfRange(scope: WorkspaceFileScope, path: string, range: WorkspaceFileRange): Promise<string>;
+  readDocumentRange(scope: WorkspaceFileScope, path: string, range: WorkspaceFileRange): Promise<string>;
   /** Temporary, seekable source owned by the current viewer. */
   openMedia?(scope: WorkspaceFileScope, path: string, preview: WorkspaceMediaPreview): Promise<{ url: string; release(): void }>;
   searchFiles(scope: WorkspaceFileScope, query: string, options?: WorkspaceSearchOptions): Promise<WorkspaceFileSearch>;

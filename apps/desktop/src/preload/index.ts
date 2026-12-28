@@ -1,26 +1,26 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { WorkspaceFileChange, WorkspaceFileControls } from "@omnibuddy/contracts";
-import { normalizeRecentEnvironmentIds, type CloudConnection, type CloudEvent, type EnvironmentAccess } from "@omnibuddy/contracts";
+import type { AttachmentControls, WorkspaceFileChange, WorkspaceFileControls } from "@omnibuddy/contracts";
+import { normalizeRecentEnvironmentIds, type CloudConnection, type CloudEvent, type EnvironmentAccess, type WindowShortcut } from "@omnibuddy/contracts";
 import { connectCloudHost } from "@omnibuddy/remote";
 import type { AgentResourceSettingsCapability, AppInfo, AppUpdater, AppUpdateState, BuiltinModelLimitsPatch, ConversationControls, ConversationEvent, HostPlatform, ModelProviderInput, ModelSettingsCapability, ModelSettingsControls, ModelSettingsTarget, ModelUpstreamModelsInput, RemoteHostControls, RemoteRuntimeInstallProgressEvent, RemoteWorkspaceSummary, UiPreferencesControls, WindowControls, WindowState } from "@omnibuddy/contracts";
 import { appConfig } from "../../../../app.config.js";
 import {
-  APP_INFO_CHANNEL,
+  APP_INFO_CHANNEL, ATTACHMENT_CHANNEL,
   CLOUD_EVENT_CHANNEL, CLOUD_INFO_CHANNEL, CLOUD_LISTEN_CHANNEL, CLOUD_REQUEST_CHANNEL, CLOUD_USAGE_CHANNEL,
   UI_PREFERENCES_LOAD_CHANNEL, UI_PREFERENCES_SAVE_CHANNEL,
-  WINDOW_STATE_CHANNEL, WINDOW_STATE_CHANGED_CHANNEL, WINDOW_MINIMIZE_CHANNEL,
+  WINDOW_STATE_CHANNEL, WINDOW_STATE_CHANGED_CHANNEL, WINDOW_SHORTCUT_CHANNEL, WINDOW_MINIMIZE_CHANNEL,
   WINDOW_DEVTOOLS_AVAILABLE_CHANNEL, WINDOW_TOGGLE_MAXIMIZE_CHANNEL,
   WINDOW_TOGGLE_DEVTOOLS_CHANNEL, WINDOW_CLOSE_CHANNEL,
   WINDOW_RELOAD_CHANNEL, WINDOW_ZOOM_IN_CHANNEL, WINDOW_ZOOM_OUT_CHANNEL,
   WINDOW_RESET_ZOOM_CHANNEL,
   PROJECT_LIST_CHANNEL, PROJECT_CHOOSE_CHANNEL, PROJECT_ADD_REMOTE_CHANNEL, PROJECT_RENAME_CHANNEL, PROJECT_REMOVE_CHANNEL,
-  FILE_CHANGE_CHANNEL, FILE_GIT_CHANNEL, FILE_LIST_CHANNEL, FILE_PDF_RANGE_CHANNEL,
+  FILE_CHANGE_CHANNEL, FILE_GIT_CHANNEL, FILE_LIST_CHANNEL, FILE_DOCUMENT_RANGE_CHANNEL,
   FILE_MEDIA_OPEN_CHANNEL, FILE_MEDIA_CLOSE_CHANNEL, CLOUD_MEDIA_OPEN_CHANNEL,
   FILE_PREVIEW_CHANNEL, FILE_REVEAL_CHANNEL, FILE_SEARCH_CHANNEL, FILE_WATCH_CHANNEL,
-  CONVERSATION_LIST_CHANNEL, CONVERSATION_CREATE_CHANNEL, CONVERSATION_REMOVE_CHANNEL, CONVERSATION_HISTORY_CHANNEL,
+  CONVERSATION_LIST_CHANNEL, CONVERSATION_CREATE_CHANNEL, CONVERSATION_UPDATE_CHANNEL, CONVERSATION_REMOVE_CHANNEL, CONVERSATION_HISTORY_CHANNEL,
   CONVERSATION_START_CHANNEL, CONVERSATION_ABORT_CHANNEL, CONVERSATION_EVENT_CHANNEL,
   CONVERSATION_LIST_MODELS_CHANNEL, CONVERSATION_GET_MODEL_SETTINGS_CHANNEL, CONVERSATION_SET_MODEL_SETTINGS_CHANNEL,
-  CONVERSATION_GET_CONTEXT_USAGE_CHANNEL,
+  CONVERSATION_GET_CONTEXT_USAGE_CHANNEL, CONVERSATION_COMPACT_CHANNEL,
   REMOTE_HOST_LIST_CHANNEL, REMOTE_HOST_ADD_CHANNEL, REMOTE_HOST_REMOVE_CHANNEL,
   REMOTE_HOST_CONNECT_CHANNEL, REMOTE_HOST_TRUST_KEY_CHANNEL, REMOTE_HOST_DISCONNECT_CHANNEL,
   REMOTE_HOST_LIST_WORKSPACES_CHANNEL, REMOTE_HOST_CREATE_WORKSPACE_CHANNEL,
@@ -56,6 +56,11 @@ const windowControls: WindowControls = {
     const listener = (_event: Electron.IpcRendererEvent, state: WindowState) => handler(state);
     ipcRenderer.on(WINDOW_STATE_CHANGED_CHANNEL, listener);
     return () => { ipcRenderer.removeListener(WINDOW_STATE_CHANGED_CHANNEL, listener); };
+  },
+  subscribeShortcut: (handler) => {
+    const listener = (_event: Electron.IpcRendererEvent, action: WindowShortcut) => handler(action);
+    ipcRenderer.on(WINDOW_SHORTCUT_CHANNEL, listener);
+    return () => { ipcRenderer.removeListener(WINDOW_SHORTCUT_CHANNEL, listener); };
   },
 };
 const modelSettings: ModelSettingsCapability = {
@@ -181,7 +186,7 @@ contextBridge.exposeInMainWorld("omniBuddy", {
   files: {
     listDirectory: (scope, path) => ipcRenderer.invoke(FILE_LIST_CHANNEL, scope, path),
     readPreview: (scope, path) => ipcRenderer.invoke(FILE_PREVIEW_CHANNEL, scope, path),
-    readPdfRange: (scope, path, range) => ipcRenderer.invoke(FILE_PDF_RANGE_CHANNEL, scope, path, range),
+    readDocumentRange: (scope, path, range) => ipcRenderer.invoke(FILE_DOCUMENT_RANGE_CHANNEL, scope, path, range),
     openMedia: mediaOpener(),
     searchFiles: (scope, query, options) => ipcRenderer.invoke(FILE_SEARCH_CHANNEL, scope, query, options),
     gitStatus: (scope) => ipcRenderer.invoke(FILE_GIT_CHANNEL, scope),
@@ -196,15 +201,25 @@ contextBridge.exposeInMainWorld("omniBuddy", {
       };
     },
   } satisfies WorkspaceFileControls,
+  attachments: {
+    reserve: (session, hostId) => ipcRenderer.invoke(ATTACHMENT_CHANNEL, "reserve", session, hostId),
+    begin: (input, hostId) => ipcRenderer.invoke(ATTACHMENT_CHANNEL, "begin", input, hostId),
+    write: (input, hostId) => ipcRenderer.invoke(ATTACHMENT_CHANNEL, "write", input, hostId),
+    discard: (input, hostId) => ipcRenderer.invoke(ATTACHMENT_CHANNEL, "discard", input, hostId),
+    touch: (input, hostId) => ipcRenderer.invoke(ATTACHMENT_CHANNEL, "touch", input, hostId),
+    read: (input, hostId) => ipcRenderer.invoke(ATTACHMENT_CHANNEL, "read", input, hostId),
+  } satisfies AttachmentControls,
   conversations: {
     list: (projectId?: string, hostId?: string, cwd?: string) => ipcRenderer.invoke(CONVERSATION_LIST_CHANNEL, projectId, hostId, cwd),
-    create: (projectId?: string, hostId?: string, cwd?: string) => ipcRenderer.invoke(CONVERSATION_CREATE_CHANNEL, projectId, hostId, cwd),
+    create: (projectId, hostId, cwd, reservation) => ipcRenderer.invoke(CONVERSATION_CREATE_CHANNEL, projectId, hostId, cwd, reservation),
+    update: (sessionId, cwd, changes, hostId) => ipcRenderer.invoke(CONVERSATION_UPDATE_CHANNEL, sessionId, cwd, changes, hostId),
     remove: (sessionId: string, cwd: string, hostId?: string) => ipcRenderer.invoke(CONVERSATION_REMOVE_CHANNEL, sessionId, cwd, hostId),
     history: (sessionId: string, cwd: string, hostId?: string) => ipcRenderer.invoke(CONVERSATION_HISTORY_CHANNEL, sessionId, cwd, hostId),
     listModels: (cwd, hostId) => ipcRenderer.invoke(CONVERSATION_LIST_MODELS_CHANNEL, cwd, hostId),
     getModelSettings: (sessionId, cwd, hostId) => ipcRenderer.invoke(CONVERSATION_GET_MODEL_SETTINGS_CHANNEL, sessionId, cwd, hostId),
     setModelSettings: (sessionId, cwd, settings, hostId) => ipcRenderer.invoke(CONVERSATION_SET_MODEL_SETTINGS_CHANNEL, sessionId, cwd, settings, hostId),
     getContextUsage: (sessionId, cwd, hostId) => ipcRenderer.invoke(CONVERSATION_GET_CONTEXT_USAGE_CHANNEL, sessionId, cwd, hostId),
+    compact: (sessionId, cwd, instructions, hostId) => ipcRenderer.invoke(CONVERSATION_COMPACT_CHANNEL, sessionId, cwd, instructions, hostId),
     startTurn: (request) => ipcRenderer.invoke(CONVERSATION_START_CHANNEL, request),
     abort: (runId) => ipcRenderer.invoke(CONVERSATION_ABORT_CHANNEL, runId),
     subscribe: (handler) => {

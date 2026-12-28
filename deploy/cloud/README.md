@@ -209,7 +209,7 @@ bun run dev:web
 2. 在浏览器打开 `http://127.0.0.1:5173/`，首次使用时在连接对话框填写环境 ID。Web 仅提供官方环境。开发服务器把同源的 HTTP 和 WebSocket 请求转给 APISIX。
 3. 在另一个终端运行 `bun run dev:desktop`，进入“设置 → 远程主机 → 官方云端环境”，填写同一个环境 ID，点击“连接环境”。桌面端在本机模式下还会显示同级的“SSH 主机”菜单，私有 SSH 主机不经过平台。
 4. 首次使用点击“配置云端模型”，或在“设置 → 模型设置 → 官方云端环境”配置服务商并启用模型。桌面本机的模型密钥不会自动上传。真实请求可能产生模型费用。
-5. 可以直接发起日常对话，也可以在项目旁点“+ → 新建或打开工作区”，输入 `/workspace` 下的单个目录名。移除项目会保留目录，再次输入相同目录名即可重新添加。勾选删除会话会永久删除对应历史。
+5. 可以直接发起日常对话，也可以在项目旁点“+ → 新建或打开项目”，输入项目名称。云端为新项目创建 `/workspace/<项目 UUID>` 目录。移除项目会保留目录，再次输入同一项目名称即可重新添加。勾选删除会话会永久删除对应历史。
 
 鼠标悬停在一级菜单的云朵图标上，右侧列出最近成功连接的 4 个云端环境，桌面端还会列出“本机”。当前环境带有对勾，点击其他环境即可切换。需要输入新的环境 ID 时，点击云朵图标或侧栏顶部的环境标识，打开“设置 → 远程主机 → 官方云端环境”。
 
@@ -269,7 +269,7 @@ bun run cloud:env remove "env-<uuid>"
 |---|---|
 | `~/.omnibuddy-dev/catalog.sqlite` | Desktop 的本机和 SSH 项目列表。正式版使用 `~/.omnibuddy/catalog.sqlite` |
 | `~/.omnibuddy-dev/cloud/environments/<id>/session` | 挂载到 `/data/omnibuddy/session`，保存项目库 `catalog.sqlite`、Pi JSONL 会话及模型选择、服务商配置、凭证、用户技能和 MCP 设置 |
-| `~/.omnibuddy-dev/cloud/environments/<id>/workspace` | 挂载到 `/workspace`，日常对话使用 `.daily/<sessionId>`，项目使用各自的目录 |
+| `~/.omnibuddy-dev/cloud/environments/<id>/workspace` | 挂载到 `/workspace`，日常对话使用 `.daily/<sessionId>`，项目使用 `<projectId>`，会话附件使用 `.attachments/<sessionId>` |
 | `~/.omnibuddy-dev/cloud/manager/environments.sqlite` | 保存环境记录、镜像、重建代次和期望状态 |
 | Compose 卷 `etcd`、`consul` | 分别保存网关配置和服务目录 |
 

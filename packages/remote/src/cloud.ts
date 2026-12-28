@@ -1,6 +1,6 @@
 import {
   CLOUD_METHODS, isCloudEnvironmentId, isCloudMethod, isCloudRead, newCloudRequestId,
-  type CloudApi, type CloudConnection, type CloudEnvironmentInfo, type CloudEnvironmentUsage, type CloudEvent,
+  type AgentPrompt, type CloudApi, type CloudConnection, type CloudEnvironmentInfo, type CloudEnvironmentUsage, type CloudEvent,
   type CloudHost, type CloudWriteRequest, type ModelSettingsTarget,
 } from "@omnibuddy/contracts";
 import { createRemoteAgentTransport } from "./index.js";
@@ -37,13 +37,15 @@ export function createCloudConnection(gateway: string, environmentId: string): C
   async function read(path: string, init: RequestInit, retry: boolean, source = transport) {
     const started = generation;
     for (let attempt = 0; ; attempt++) {
-      const signal = AbortSignal.timeout(init.method === "POST" ? 60_000 : 8000);
+      const signal = AbortSignal.timeout(path === "conversations/compact" ? 300_000 : init.method === "POST" ? 60_000 : 8000);
       try {
         const response = await source.request(path, { ...init, redirect: "error", cache: "no-store", signal });
         const body = await response.json().catch(() => undefined);
         // An older Agent returns this JSON for unknown methods. A missing gateway route is a different 404.
-        if (response.status === 404 && path.startsWith("files/") && body?.error === "Not found") {
-          throw new Error("当前云端 Agent 不支持文件浏览，请升级该环境的 Agent 后重试。");
+        if (response.status === 404 && body?.error === "Not found") {
+          if (path.startsWith("attachments/")) throw new Error("请升级该环境的云端 Agent 后再上传附件。");
+          if (path.startsWith("files/")) throw new Error("当前云端 Agent 不支持文件浏览，请升级该环境的 Agent 后重试。");
+          if (path === "conversations/compact") throw new Error("当前云端 Agent 不支持上下文压缩，请升级该环境的 Agent 后重试。");
         }
         if (!response.ok) throw responseError(response.status, typeof body?.error === "string" ? body.error : undefined);
         if (!body || typeof body !== "object") throw new TemporaryFailure("网关没有返回完整的云端响应。");
@@ -78,10 +80,13 @@ export function createCloudConnection(gateway: string, environmentId: string): C
       if (!readonly && !current) throw new Error("云端连接尚未恢复，请连接后再操作。");
       const protectedWrite = !readonly && current?.protocol === 2;
       const turn = group === "conversations" && method === "startTurn";
-      const turnId = turn ? (args[0] as { requestId?: string })?.requestId : undefined;
+      const message = turn ? args[0] as AgentPrompt & { requestId?: string } : undefined;
+      if (message?.attachments?.length && !current?.promptAttachments) {
+        throw new Error("当前云端 Agent 不支持附件，请升级该环境的 Agent 后重试。");
+      }
       // A legacy Agent rejects the envelope instead of accidentally replaying a write on rollback.
       const payload = protectedWrite
-        ? { requestId: turnId ?? newCloudRequestId(), args } satisfies CloudWriteRequest
+        ? { requestId: message?.requestId ?? newCloudRequestId(), args } satisfies CloudWriteRequest
         : args;
       try {
         const reply = await read(`${group}/${method}`, {
@@ -160,6 +165,7 @@ export async function connectCloudHost(environmentId: string, connection: CloudC
         if (message.type !== "conversation") handler(message);
       }),
     },
+    attachments: methods("attachments"),
     projects: methods("projects"),
     files: methods("files"),
     conversations: {

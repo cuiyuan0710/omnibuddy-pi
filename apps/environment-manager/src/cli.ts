@@ -132,6 +132,7 @@ async function checkAgent(info: CloudEnvironmentInfo) {
     socket.close();
   }
   const project = await agent<WorkspaceProject>(id, "projects/openWorkspace", "sample");
+  assert.equal(project.path, `/workspace/${project.id}`);
   const requestId = crypto.randomUUID().replaceAll("-", "");
   const createSession = () => agentRequest<ConversationSummary>(id, "conversations/create", [project.id], requestId);
   const [session, duplicate] = await Promise.all([createSession(), createSession()]);

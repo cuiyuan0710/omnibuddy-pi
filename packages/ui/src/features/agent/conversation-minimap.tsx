@@ -1,9 +1,9 @@
-import { memo, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { PreviewCard } from "@base-ui/react/preview-card";
-import type { ConversationRun } from "@omnibuddy/contracts";
+import type { ConversationHistoryItem, ConversationRun } from "@omnibuddy/contracts";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
-import { transcriptRows } from "./transcript";
+import { isConversationRun, promptLabel, transcriptRows } from "./transcript";
 
 const TURN_INSET = 24;
 // Keep 64px on either side of the 896px transcript when the sidebar is open.
@@ -29,14 +29,15 @@ function TurnPreview({ run, index }: { run: ConversationRun; index: number }) {
   return (
     <HoverCardContent side="right" sideOffset={4} alignOffset={0} className="corner-squircle w-80 animate-none! rounded-xl p-2">
       <div className="line-clamp-2 font-semibold [overflow-wrap:anywhere]">
-        {run.prompt || `第 ${index + 1} 轮对话`}
+        {promptLabel(run) || `第 ${index + 1} 轮对话`}
       </div>
       <p className="mt-1 line-clamp-4 leading-6 whitespace-pre-line [overflow-wrap:anywhere]">{responsePreview(run)}</p>
     </HoverCardContent>
   );
 }
 
-export function ConversationMinimap({ runs }: MinimapProps) {
+export function ConversationMinimap({ history }: { history: ConversationHistoryItem[] }) {
+  const runs = useMemo(() => history.filter(isConversationRun), [history]);
   const { scrollRef } = useStickToBottomContext();
   const card = useRef<PreviewCard.Root.Actions>(null);
   const [visible, setVisible] = useState(false);
@@ -51,7 +52,7 @@ export function ConversationMinimap({ runs }: MinimapProps) {
     return () => observer.disconnect();
   }, [scrollRef]);
 
-  if (!visible) return null;
+  if (!visible || runs.length < 2) return null;
   return (
     <HoverCard actionsRef={card}>
       {({ payload }) => (

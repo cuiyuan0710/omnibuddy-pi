@@ -1,6 +1,7 @@
 FROM oven/bun:1.4.0 AS deps
 WORKDIR /opt/omnibuddy
 COPY package.json bun.lock ./
+COPY patches patches
 COPY apps/agent-server/package.json apps/agent-server/
 COPY apps/desktop/package.json apps/desktop/
 COPY apps/environment-manager/package.json apps/environment-manager/
@@ -11,6 +12,7 @@ COPY packages/project-store/package.json packages/project-store/
 COPY packages/agent-runtime/package.json packages/agent-runtime/
 COPY packages/agent-pi/package.json packages/agent-pi/
 COPY packages/remote/package.json packages/remote/
+COPY packages/office-preview/package.json packages/office-preview/
 COPY packages/ui/package.json packages/ui/
 RUN bun install --frozen-lockfile --production --ignore-scripts --filter @omnibuddy/agent-server
 COPY packages/contracts packages/contracts

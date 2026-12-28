@@ -1,26 +1,57 @@
-import type { ConversationEvent, ConversationPart, ConversationRun, ConversationTool } from "@omnibuddy/contracts";
+import type { ContextCompactionResult, ConversationEvent, ConversationHistoryItem, ConversationPart, ConversationRun, ConversationTool } from "@omnibuddy/contracts";
 
-export function updateTranscript(runs: ConversationRun[], event: ConversationEvent): ConversationRun[] {
-  const last = runs.at(-1);
-  if (last?.id === event.runId) {
-    if (last.status !== "running") return runs;
-    if (event.sequence != null && last.sequence != null && event.sequence <= last.sequence) return runs;
+export function formatContextTokens(tokens: number): string {
+  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
+}
+
+export function isConversationRun(item: ConversationHistoryItem): item is ConversationRun {
+  return "steps" in item;
+}
+
+export function promptLabel(run?: ConversationRun) {
+  return run?.prompt || run?.attachments?.[0]?.name;
+}
+
+export function trailingRun(history: ConversationHistoryItem[]) {
+  const item = history.at(-1);
+  return item && isConversationRun(item) ? item : undefined;
+}
+
+export function updateTranscript(history: ConversationHistoryItem[], event: ConversationEvent): ConversationHistoryItem[] {
+  if (event.type === "manual_compaction_start") return history;
+  const last = trailingRun(history);
+  if (event.type === "context_changed" && event.manualCompaction) {
+    const { entryId } = event.manualCompaction;
+    // A reconnect can deliver both the saved entry and the live notification.
+    if (entryId && history.some((item) => !isConversationRun(item) && item.result.entryId === entryId)) return history;
+    if (last?.status === "running" || (!entryId && !last && history.length)) return history;
+    return [...history, { type: "compaction", result: event.manualCompaction }];
+  }
+  if (last && last.id === event.runId) {
+    if (last.status !== "running") return history;
+    if (event.sequence != null && last.sequence != null && event.sequence <= last.sequence) return history;
   }
   if (event.type === "run") {
-    if (last?.id !== event.runId && runs.some((run) => run.id === event.runId)) return runs;
+    if (last?.id !== event.runId && history.some((item) => isConversationRun(item) && item.id === event.runId)) return history;
     const replace = last && (!last.id || last.id === event.runId);
-    return [...(replace ? runs.slice(0, -1) : runs), event.run];
+    return [...(replace ? history.slice(0, -1) : history), event.run];
   }
-  if (event.type !== "step" || last?.id !== event.runId || last.status !== "running") return runs;
-  if (event.index > last.steps.length) return runs;
+  if (!last || last.id !== event.runId || last.status !== "running") return history;
+  const sequence = event.sequence ?? last.sequence;
+  if (event.type === "context_changed") {
+    if (!event.compactions) return history;
+    return [...history.slice(0, -1), { ...last, compactions: event.compactions, sequence }];
+  }
+  if (event.index > last.steps.length) return history;
   const steps = last.steps.slice();
   steps[event.index] = event.step;
-  return [...runs.slice(0, -1), { ...last, steps, sequence: event.sequence ?? last.sequence }];
+  return [...history.slice(0, -1), { ...last, steps, sequence }];
 }
 
 type Row = { key: string; streaming: boolean } & (
   | Exclude<ConversationPart, ConversationTool>
   | { type: "tools"; tools: ConversationTool[] }
+  | { type: "compaction"; result?: ContextCompactionResult }
 );
 
 /** Providers can emit reasoning between or after answer blocks, even in a separate step. */
@@ -50,8 +81,22 @@ function answerStart(run: ConversationRun) {
 
 export function transcriptRows(run: ConversationRun) {
   const answer = answerStart(run);
+  const beforePrompt: Row[] = [];
   const process: Row[] = [];
-  const final: Extract<Row, { type: "text" }>[] = [];
+  const final: Row[] = [];
+  let nextCompaction = 0;
+  // Only a compaction following the actual answer belongs below the answer.
+  function addCompactions(afterSteps: number | null) {
+    const items = run.compactions;
+    while (items?.[nextCompaction]?.afterSteps === afterSteps) {
+      const key = `compact-${nextCompaction}`;
+      const { result } = items[nextCompaction++];
+      const rows = afterSteps === null ? beforePrompt : final.length ? final : process;
+      rows.push({ type: "compaction", key, streaming: false, result });
+    }
+  }
+  addCompactions(null);
+  addCompactions(0);
   run.steps.forEach((step, index) => {
     step.parts.forEach((part, i) => {
       const key = `${index}.${i}`;
@@ -66,6 +111,8 @@ export function transcriptRows(run: ConversationRun) {
         else process.push(row);
       }
     });
+    addCompactions(index + 1);
   });
-  return { process, final, answerText: final.map((row) => row.text).join("\n\n") };
+  const answerText = final.filter((row) => row.type === "text").map((row) => row.text).join("\n\n");
+  return { beforePrompt, process, final, answerText };
 }
