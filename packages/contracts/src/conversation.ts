@@ -1,5 +1,34 @@
-import type { AgentAttachment } from "./prompt.js";
+import type { AgentAttachment, AgentPrompt, PromptDelivery, QueuedPrompt } from "./prompt.js";
 import type { AgentRunTerminalStatus } from "./agent.js";
+
+/** Only summaries travel with the transcript. Hunk lines keep unified diff prefixes. */
+export interface FileChangeSummary {
+  path: string;
+  kind: "added" | "modified";
+  additions: number;
+  deletions: number;
+}
+
+export interface FileChangeDiff extends FileChangeSummary {
+  hunks: { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] }[];
+}
+
+export type ChangeAction = "undo" | "redo";
+export interface ChangePreviewFile {
+  path: string;
+  operation: "create" | "modify" | "delete";
+  /** Present when this file blocks the entire operation. */
+  reason?: string;
+  /** The current contents differ from the expected version, regardless of who edited them. */
+  contentChanged?: boolean;
+}
+
+export interface RunChanges {
+  files: FileChangeSummary[];
+  state: "applied" | "undone" | "review-only";
+  /** External writes split the recorded patches. Summing them would misrepresent the net change. */
+  discontinuous?: boolean;
+}
 
 export interface ConversationTool {
   type: "tool";
@@ -12,6 +41,7 @@ export interface ConversationTool {
   output?: string;
   status: "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
   children?: ConversationTool[];
+  change?: FileChangeSummary;
 }
 
 export type ConversationPart =
@@ -32,6 +62,16 @@ export interface ConversationCompaction {
   result?: ContextCompactionResult;
 }
 
+/** User input delivered inside an existing run, in transcript order. */
+export interface ConversationInput extends AgentPrompt {
+  requestId?: string;
+  mode?: PromptDelivery;
+  skill?: string;
+  deliveredAt: number;
+  afterSteps: number;
+  afterCompactions: number;
+}
+
 export interface ConversationRun {
   id: string;
   /** Correlate an accepted cloud turn even if the HTTP acknowledgement was lost. */
@@ -46,7 +86,11 @@ export interface ConversationRun {
   finishedAt?: number;
   status: "running" | AgentRunTerminalStatus;
   steps: ConversationStep[];
+  inputs?: ConversationInput[];
+  queue?: QueuedPrompt[];
   compactions?: ConversationCompaction[];
+  changes?: RunChanges;
+  changeWarning?: string;
 }
 
 export interface ContextCompactionResult {
@@ -67,8 +111,10 @@ export type ConversationHistoryItem =
 
 /** Model changes and manual compaction can update context outside a turn. */
 export type ConversationEvent = { sessionId: string; hostId?: string; sequence?: number } & (
-  | { type: "run"; runId: string; run: ConversationRun }
+  | { type: "run"; runId: string; run: ConversationRun; undelivered?: QueuedPrompt[] }
+  | { type: "queue"; runId: string; queue: QueuedPrompt[] }
   | { type: "step"; runId: string; index: number; step: ConversationStep }
+  | { type: "change_state"; runId: string; state: RunChanges["state"] }
   | { type: "manual_compaction_start" }
   | { type: "context_changed"; runId?: string; compactions?: ConversationCompaction[]; manualCompaction?: ContextCompactionResult; compactionError?: string }
 );

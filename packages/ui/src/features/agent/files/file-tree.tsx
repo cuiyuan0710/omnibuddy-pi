@@ -57,9 +57,7 @@ const DirectoryLoader = memo(function DirectoryLoader({ path, controls, scope, s
   return null;
 });
 
-function useGitTree({ controls, scope, store }: FileBrowserProps) {
-  const revision = useStore(store, (state) => state.gitRevision);
-  const [changes, setChanges] = useState<WorkspaceGitEntry[] | null>();
+export function useGitRevision(store: FileBrowserProps["store"]) {
   useEffect(() => {
     // Staging or committing elsewhere may only touch the repository metadata.
     const refresh = () => store.setState((state) => ({
@@ -69,6 +67,12 @@ function useGitTree({ controls, scope, store }: FileBrowserProps) {
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
   }, [store]);
+  return useStore(store, (state) => state.gitRevision);
+}
+
+function useGitTree({ controls, scope, store }: FileBrowserProps) {
+  const revision = useGitRevision(store);
+  const [changes, setChanges] = useState<WorkspaceGitEntry[] | null>();
   useEffect(() => {
     let active = true;
     const timer = window.setTimeout(() => {

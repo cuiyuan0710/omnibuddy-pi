@@ -51,10 +51,10 @@ export interface CloudApi {
 // This is also the server allowlist. Never dispatch arbitrary properties of the Pi adapter.
 export const CLOUD_METHODS = {
   attachments: ATTACHMENT_METHODS,
-  files: ["listDirectory", "readPreview", "readDocumentRange", "readMediaRange", "prepareMedia", "searchFiles", "gitStatus"],
+  files: ["listDirectory", "readPreview", "readDocumentRange", "readMediaRange", "prepareMedia", "searchFiles", "gitStatus", "gitReview"],
   projects: ["list", "openWorkspace", "rename", "remove"],
-  conversations: ["list", "create", "update", "remove", "history", "listModels", "getModelSettings",
-    "setModelSettings", "getContextUsage", "compact", "startTurn", "abort"],
+  conversations: ["list", "create", "fork", "update", "remove", "history", "readChanges", "previewChanges", "applyChanges", "listModels", "getModelSettings",
+    "setModelSettings", "getContextUsage", "compact", "startTurn", "updateQueue", "abort"],
   models: ["listProviders", "listApis", "listUpstreamModels", "setBuiltinModelLimits", "setModelEnabled",
     "testNetwork", "testModel", "removeCredential", "saveProviderSettings", "addCustomProvider",
     "updateCustomProvider", "removeCustomProvider"],
@@ -71,7 +71,8 @@ export function isCloudMethod(group: string, method: string): group is keyof Clo
 const reads = new Set([
   "attachments/read",
   "files/listDirectory", "files/readPreview", "files/readDocumentRange", "files/readMediaRange", "files/prepareMedia", "files/searchFiles", "files/gitStatus",
-  "projects/list", "conversations/list", "conversations/history", "conversations/listModels",
+  "files/gitReview",
+  "projects/list", "conversations/list", "conversations/history", "conversations/readChanges", "conversations/previewChanges", "conversations/listModels",
   "conversations/getModelSettings", "conversations/getContextUsage", "models/listProviders",
   "models/listApis", "models/listUpstreamModels", "models/testNetwork", "resources/readToolSettings",
   "resources/listSkills", "resources/readMcpConfig",

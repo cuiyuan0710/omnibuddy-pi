@@ -37,7 +37,7 @@ function allowedOrigin(req: IncomingMessage) {
   return allowedCloudOrigin(webOrigin, req.headers.origin);
 }
 
-async function readArguments(req: IncomingMessage, turn: boolean): Promise<{ args: unknown[]; requestId?: string }> {
+async function readArguments(req: IncomingMessage, turn: boolean, maxArgs: number): Promise<{ args: unknown[]; requestId?: string }> {
   // Attachment chunks fit the ordinary request limit. No file content travels with a turn.
   const limit = (turn ? 16 : 2) * 1024 * 1024;
   let size = 0;
@@ -57,7 +57,7 @@ async function readArguments(req: IncomingMessage, turn: boolean): Promise<{ arg
   const { args, requestId } = array
     ? { args: body, requestId: req.headers["idempotency-key"] }
     : (body ?? {}) as CloudWriteRequest;
-  if (!Array.isArray(args) || args.length > 4) throw new Error("请求参数无效。");
+  if (!Array.isArray(args) || args.length > maxArgs) throw new Error("请求参数无效。");
   if ((!array || requestId !== undefined) && typeof requestId !== "string") {
     throw new Error("云端请求标识无效。");
   }
@@ -113,15 +113,19 @@ const server = createServer(async (req, res) => {
   }
   try {
     const turn = group === "conversations" && method === "startTurn";
-    const { args, requestId } = await readArguments(req, turn);
+    const queue = group === "conversations" && method === "updateQueue";
+    // An omitted SSH host in the fifth argument is serialized as null by the shared client.
+    const changes = group === "conversations" && ["readChanges", "previewChanges", "applyChanges"].includes(method);
+    const { args, requestId } = await readArguments(req, turn || queue, changes ? 5 : 4);
     if ((group === "attachments" && args[1] != null) || (group === "conversations" && (
       (["list", "create", "listModels"].includes(method) && args[1] != null)
       || (["remove", "history", "getModelSettings", "getContextUsage"].includes(method) && args[2] != null)
-      || (["update", "setModelSettings", "compact"].includes(method) && args[3] != null)
+      || (["fork", "update", "setModelSettings", "compact"].includes(method) && args[3] != null)
+      || (changes && args[4] != null)
     ))) return send(400, { error: "云端环境不接受 SSH 主机。" });
     const target = agent.api[group];
     const handler = Reflect.get(target, method);
-    const input = turn ? args[0] as { requestId?: string } | undefined : undefined;
+    const input = turn || queue ? args[queue ? 1 : 0] as { requestId?: string } | undefined : undefined;
     if (input?.requestId !== undefined && requestId !== undefined && input.requestId !== requestId) {
       throw new RequestConflict("消息标识与请求标识不一致。");
     }

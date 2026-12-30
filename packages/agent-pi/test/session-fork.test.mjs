@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { attachmentPolicy } from "../../contracts/src/prompt.ts";
+import { openAttachmentStore } from "../../project-store/src/attachments.ts";
+import { findPiSessionFile, getPiSessionDirectory, listPiSessions } from "../src/session-files.ts";
+import { forkPiSession } from "../src/session-fork.ts";
+import { readPiRuns, RUN_START } from "../src/transcript.ts";
+
+test("fork keeps the selected reply, numbers related copies and owns its attachments", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "omnibuddy-fork-"));
+  const db = new DatabaseSync(":memory:");
+  const attachments = openAttachmentStore(db, join(cwd, "uploads"), attachmentPolicy, async () => {});
+  t.after(async () => {
+    attachments.close();
+    db.close();
+    await rm(cwd, { recursive: true, force: true });
+  });
+  const options = { agentDir: cwd, cwd };
+  const source = SessionManager.create(cwd, getPiSessionDirectory(options));
+  const sessionId = source.getSessionId();
+  const draft = await attachments.controls.reserve({ sessionId, cwd });
+  const file = await attachments.controls.begin({ ...draft, name: "notes.txt", size: 3 });
+  await attachments.controls.write({ ...draft, id: file.id, offset: 0, data: "YWJj" });
+  const prepared = await attachments.prepare({ sessionId, cwd, attachments: [file] }, false);
+  prepared.commit();
+  const prompt = 'one\n\n<attachments>\n<file name="notes.txt" path="' + prepared.files[0].path +
+    '" id="' + file.id + '" size="3" />\n</attachments>';
+  const runId = "original";
+  source.appendCustomEntry(RUN_START, { runId, requestId: "first" });
+  source.appendMessage({ role: "user", content: [{ type: "text", text: prompt }], timestamp: 1 });
+  source.appendMessage({ role: "assistant", content: [{ type: "text", text: "A" }], stopReason: "stop", timestamp: 2 });
+  source.appendCustomEntry("omnibuddy.run-input", { runId, requestId: "second", mode: "followUp", deliveredAt: 3 });
+  source.appendMessage({ role: "user", content: "two", timestamp: 3 });
+  source.appendMessage({ role: "assistant", content: [{ type: "text", text: "B" }], stopReason: "stop", timestamp: 4 });
+  source.appendCustomEntry("omnibuddy.run-end", { runId, status: "completed" });
+  source.appendThinkingLevelChange("high");
+  const before = await readFile(source.getSessionFile(), "utf8");
+  const list = async () => (await listPiSessions(options)).map((item) => ({
+    id: item.id, cwd, title: item.name ?? "设计", archived: item.name === "设计 (2)",
+  }));
+  const fork = (id, turnIndex) => forkPiSession(options, id, { runId, turnIndex }, { attachments, list });
+  const first = await fork(sessionId, 0);
+  const full = await fork(sessionId, 1);
+  const nested = await fork(first.id, 0);
+  assert.deepEqual([first.title, full.title, nested.title], ["设计 (2)", "设计 (3)", "设计 (4)"]);
+  const open = (id) => SessionManager.open(findPiSessionFile(options, id));
+  assert.equal(open(first.id).getHeader().parentSession, source.getSessionFile());
+  const [run] = readPiRuns(open(first.id).getBranch());
+  assert.equal(run.status, "completed");
+  assert.equal(run.steps.length, 1);
+  assert.equal(run.inputs, undefined);
+  assert.equal(readPiRuns(open(full.id).getBranch())[0].inputs[0].prompt, "two");
+  assert.equal(open(full.id).buildSessionContext().thinkingLevel, "high");
+  const continued = open(full.id);
+  continued.appendCustomEntry(RUN_START, { runId: "later", requestId: "third" });
+  continued.appendMessage({ role: "user", content: "three", timestamp: 5 });
+  continued.appendMessage({ role: "assistant", content: [{ type: "text", text: "C" }], stopReason: "stop", timestamp: 6 });
+  continued.appendCustomEntry("omnibuddy.run-end", { runId: "later", status: "completed" });
+  const dailyRoot = join(cwd, "daily");
+  const daily = await forkPiSession(options, full.id, { runId, turnIndex: 1 }, { attachments, list, dailyRoot });
+  assert.equal(daily.cwd, join(dailyRoot, daily.id));
+  const saved = SessionManager.open(findPiSessionFile({ ...options, cwd: daily.cwd }, daily.id));
+  assert.equal(saved.getCwd(), daily.cwd);
+  assert.equal(readPiRuns(saved.getBranch()).length, 1);
+  assert.equal(readPiRuns(continued.getBranch()).length, 2);
+  assert.equal(await readFile(source.getSessionFile(), "utf8"), before);
+  assert.notEqual(run.attachments[0].id, file.id);
+  attachments.remove(sessionId, cwd);
+  assert.equal(await attachments.controls.read({ cwd, sessionId: first.id, id: run.attachments[0].id, offset: 0, end: 3 }), "YWJj");
+  await assert.rejects(fork(first.id, 1), /未找到/);
+});

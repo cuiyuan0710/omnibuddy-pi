@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { AgentRuntime } from "@omnibuddy/agent-runtime";
+import { openTurnChangeStore } from "@omnibuddy/turn-changes";
 import {
   PiAgentRunner, PiModelSettings, PiRunTranscript,
   listGlobalSkills, readGlobalMcpConfig, readToolSettings, saveGlobalMcpConfig, setAgentPreamble,
   setCodemodeEnabled, setGlobalSkillEnabled, setNarrationMode, setPluginEnabled,
 } from "@omnibuddy/agent-pi";
 import {
-  isAgentThinkingLevel, parseAgentPrompt, type AgentModelSelection, type CloudApi, type CloudEvent, type ConversationEvent,
+  isAgentThinkingLevel, parseAgentPrompt, parsePromptQueueAction, type AgentModelSelection, type AgentRunHandle, type CloudApi, type CloudEvent, type ConversationEvent,
   type ConversationRun,
 } from "@omnibuddy/contracts";
 import { openCatalog } from "./catalog.ts";
@@ -24,7 +25,8 @@ function sameSelection(a: AgentModelSelection | undefined, b: AgentModelSelectio
 export async function createAgent(agentDir: string, workspace: string, publish: (message: CloudEvent) => void) {
   process.env.PI_CODING_AGENT_DIR = agentDir;
   const catalog = await openCatalog(agentDir, workspace, publish);
-  const pi = new PiAgentRunner((_, cwd) => ({ cwd, agentDir, persistEmptySessions: true }), catalog.attachments.prepare);
+  const changes = openTurnChangeStore(agentDir);
+  const pi = new PiAgentRunner((_, cwd) => ({ cwd, agentDir, persistEmptySessions: true }), catalog.attachments.prepare, changes);
   const runtime = new AgentRuntime(pi);
   const models = cloudModelSettings(new PiModelSettings(agentDir), async (providerId) => {
     await pi.invalidateModelSettings();
@@ -32,7 +34,7 @@ export async function createAgent(agentDir: string, workspace: string, publish: 
   });
   const active = new Map<string, PiRunTranscript>();
   const pending = new Set<string>();
-  const running = new Map<string, Promise<void>>();
+  const running = new Map<string, { completion: Promise<void>; updateQueue: AgentRunHandle["updateQueue"] }>();
   const stopping = new Map<string, Promise<void>>();
   let upgradeUntil = 0;
   let writes = 0;
@@ -94,6 +96,22 @@ export async function createAgent(agentDir: string, workspace: string, publish: 
   const conversations: CloudApi["conversations"] = {
     async list(id) { return catalog.list(id); },
     create: (id, _host, _cwd, reservation) => catalog.attachments.create(reservation, (sessionId) => catalog.create(id, sessionId)),
+    async fork(id, cwd, point) {
+      if (pending.has(id) || active.has(id)) throw new Error("请等待当前任务结束后再新建对话。");
+      pending.add(id);
+      try {
+        const projectId = await catalog.sessionProject(id, cwd);
+        const result = await pi.forkSession(id, cwd, point, {
+          attachments: catalog.attachments,
+          dailyRoot: projectId ? undefined : catalog.dailyRoot,
+          list: () => catalog.list(projectId),
+        });
+        publish({ type: "sessions", projectId });
+        return result;
+      } finally {
+        pending.delete(id);
+      }
+    },
     async update(id, cwd, changes) {
       const { projectId } = await inspectSession(id, cwd);
       catalog.conversations.update(id, cwd, changes);
@@ -114,8 +132,28 @@ export async function createAgent(agentDir: string, workspace: string, publish: 
     },
     async history(id, cwd) {
       const session = await inspectSession(id, cwd);
-      const runs = session.history();
+      const runs = await session.history();
       return active.get(id)?.mergeHistory(runs) ?? runs;
+    },
+    async readChanges(id, cwd, runId, toolId) {
+      await inspectSession(id, cwd);
+      return changes.read(id, cwd, runId, toolId);
+    },
+    async previewChanges(id, cwd, runId, action) {
+      await inspectSession(id, cwd);
+      return changes.preview(id, cwd, runId, action);
+    },
+    async applyChanges(id, cwd, runId, action) {
+      if (pending.has(id) || active.has(id)) throw new Error("请等待当前任务结束。");
+      pending.add(id);
+      try {
+        await inspectSession(id, cwd);
+        const state = await changes.apply(id, cwd, runId, action);
+        publish({ type: "conversation", event: { type: "change_state", sessionId: id, runId, state } });
+        return state;
+      } finally {
+        pending.delete(id);
+      }
     },
     listModels: () => pi.listModels(workspace),
     async getModelSettings(id, cwd) {
@@ -193,9 +231,9 @@ export async function createAgent(agentDir: string, workspace: string, publish: 
           if (type === "step") {
             const index = run.steps.length - 1;
             send(run, { type, sessionId, runId, index, step: run.steps[index] });
+          } else if (type === "queue") {
+            send(run, { type, sessionId, runId, queue: run.queue ?? [] });
           } else if (type === "run") {
-            // Pi notifies us immediately before persisting the user message.
-            session.recordRunStart(runId, requestId);
             send(run, { type, sessionId, runId, run });
             queueMicrotask(() => publish({ type: "sessions", projectId: session.projectId }));
           } else if (type === "context_changed") send(run, {
@@ -208,15 +246,21 @@ export async function createAgent(agentDir: string, workspace: string, publish: 
         const completion = handle.completion.catch(() => "failed" as const).then((status) => {
           active.delete(sessionId);
           running.delete(runId);
-          send(transcript.run, { type: "run", sessionId, runId, run: transcript.finish(status) });
+          const undelivered = transcript.run.queue;
+          send(transcript.run, { type: "run", sessionId, runId, run: transcript.finish(status), undelivered });
           publish({ type: "sessions", projectId: session.projectId });
         });
-        running.set(runId, completion);
+        running.set(runId, { completion, updateQueue: handle.updateQueue });
         if (!saved || model || changeModel) publish({ type: "models", sessionId });
         return { runId };
       } finally {
         pending.delete(sessionId);
       }
+    },
+    async updateQueue(runId, action) {
+      const run = running.get(runId);
+      if (!run || stopping.has(runId)) throw new Error("当前任务已结束或正在停止。");
+      await run.updateQueue(parsePromptQueueAction(action));
     },
     async abort(id) {
       if (!running.has(id)) return;
@@ -249,7 +293,7 @@ export async function createAgent(agentDir: string, workspace: string, publish: 
     snapshot: () => Array.from(active, ([sessionId, transcript]) => ({ sessionId, run: transcript.run })),
     async dispose() {
       await Promise.allSettled([...running.keys()].map((id) => runtime.abort(id)));
-      await Promise.allSettled(running.values());
+      await Promise.allSettled([...running.values()].map((run) => run.completion));
       await pi.dispose();
       catalog.close();
     },

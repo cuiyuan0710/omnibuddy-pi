@@ -27,7 +27,8 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { diagramPlugins } from "@/plugins";
+import { diagramPlugins } from "@/plugins/diagrams";
+import { RESOURCE_LABELS, ResourceLabel } from "./resource-label";
 import { SegmentedSettingRow } from "./segmented-setting-row";
 import { SettingsItemActions, SettingsRemovalDialog } from "./settings-removal";
 import { useSettingsCache, type SettingsCache } from "./use-settings-cache";
@@ -43,23 +44,6 @@ interface ResourceSettingsPanelProps {
 }
 
 type McpEditor = { targetKey: string; serverName?: string };
-
-const RESOURCE_LABELS = {
-  tools: { name: "智能体", suffix: "Agent" },
-  plugins: { name: "图表与图示", suffix: "" },
-  skills: { name: "技能", suffix: "Skills" },
-  mcp: { name: "连接器", suffix: "MCP" },
-};
-
-export function ResourceLabel({ type }: { type: ResourceSettingsPanelProps["resourceType"] }) {
-  const { name, suffix } = RESOURCE_LABELS[type];
-  return (
-    <span>
-      {name}
-      {suffix && <span className="text-[length:calc(1em_-_2px)] font-normal text-muted-foreground"> {suffix}</span>}
-    </span>
-  );
-}
 
 const NARRATION_OPTIONS: { value: AgentNarrationMode; label: string; description: string }[] = [
   { value: "auto", label: "自动", description: "根据任务需要，适时说明进展和重要发现。" },

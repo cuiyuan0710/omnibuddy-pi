@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, RefObject } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
@@ -8,11 +8,10 @@ import { UpdatePrompt } from "@/features/about/update-prompt";
 import { AppSidebar, type WorkspaceSection } from "@/components/app/app-sidebar";
 import { AppTitleBar } from "@/components/app/app-title-bar";
 import { ConversationTabs } from "@/components/app/conversation-tabs";
-import { SettingsDialog, type SettingsEntry } from "@/components/app/settings-dialog";
+import type { SettingsEntry } from "@/components/app/settings-dialog";
 import { useSettingsCache } from "@/components/app/settings/use-settings-cache";
 import { AgentWorkspacePanel } from "@/features/agent/agent-workspace-panel";
 import { CapabilityCenterPanel } from "@/features/capabilities/capability-center-panel";
-import { UiShowcasePanel } from "@/features/showcase/ui-showcase-panel";
 import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "./components/ui/sidebar";
 import { TooltipProvider } from "./components/ui/tooltip";
@@ -22,9 +21,12 @@ import { useConversationTabs } from "@/hooks/use-conversation-tabs";
 import { ShortcutProvider } from "@/hooks/use-shortcut";
 import { ResolvedThemeContext, useTheme } from "@/hooks/use-theme";
 import { cn } from "@/lib/utils";
-import type { AgentToolSettings, ConversationSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
+import type { AgentToolSettings, ConversationForkPoint, ConversationSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
 import { connectRemoteHost, createConversationLists } from "@/stores/conversation-lists";
 import { useShellStore } from "@/stores/shell-store";
+
+const SettingsDialog = lazy(() => import("@/components/app/settings-dialog").then(({ SettingsDialog }) => ({ default: SettingsDialog })));
+const UiShowcasePanel = lazy(() => import("@/features/showcase/ui-showcase-panel").then(({ UiShowcasePanel }) => ({ default: UiShowcasePanel })));
 
 interface RootProps {
   runtime: UiRuntime;
@@ -82,13 +84,18 @@ function Workspace({ runtime, environment: access, transfer }: RootProps & { env
   const aboutLabel = `关于 ${runtime.appName}`;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const toolCache = useSettingsCache<AgentToolSettings>();
-  const [settingsEntry, setSettingsEntry] = useState<SettingsEntry>("general");
+  // Keep the dialog mounted after the first open so it can restore focus on close.
+  const [settingsEntry, setSettingsEntry] = useState<SettingsEntry>();
   const conversationLists = useMemo(() => createConversationLists(runtime), [runtime]);
   useEffect(() => conversationLists.subscribe(), [conversationLists]);
-  const tabs = useConversationTabs(runtime.cloud?.environmentId ?? "local", conversationLists, access?.busy);
+  const tabs = useConversationTabs(runtime, conversationLists, access?.busy);
   const { selectProject: applyProject, environment, dialog } = useAttachmentTransfer(runtime, tabs, access, transfer, cloudStatus === "已连接");
   const { active, closeSession, closeProject } = tabs;
   const { project: selectedProject, conversation: selectedConversation, restoring } = active;
+  const forkConversation = useCallback(async (source: ConversationSummary, point: ConversationForkPoint) => {
+    const conversation = await conversationLists.fork(selectedProject, source, point);
+    tabs.open(selectedProject, conversation);
+  }, [conversationLists, selectedProject, tabs.open]);
   useEffect(() => () => { toast.dismiss("cloud-stream"); }, [runtime.cloud]);
   useEffect(() => runtime.cloud?.subscribe((change) => {
     if (change.type === "offline") {
@@ -164,19 +171,23 @@ function Workspace({ runtime, environment: access, transfer }: RootProps & { env
         <TooltipProvider delay={250}>
           {dialog}
           <UpdatePrompt updater={runtime.updater} appName={runtime.appName} />
-          <SettingsDialog
-            runtime={runtime}
-            aboutLabel={aboutLabel}
-            environmentForm={environment && (
-              <EnvironmentForm {...environment} status={cloudStatus} cloud={settingsOpen ? runtime.cloud : undefined} />
-            )}
-            toolCache={toolCache}
-            open={settingsOpen}
-            onOpenChange={setSettingsOpen}
-            initialSection={settingsEntry}
-            onModelsChanged={handleModelsChanged}
-            skillProject={selectedProject}
-          />
+          {settingsEntry && (
+            <Suspense fallback={null}>
+              <SettingsDialog
+                runtime={runtime}
+                aboutLabel={aboutLabel}
+                environmentForm={environment && (
+                  <EnvironmentForm {...environment} status={cloudStatus} cloud={settingsOpen ? runtime.cloud : undefined} />
+                )}
+                toolCache={toolCache}
+                open={settingsOpen}
+                onOpenChange={setSettingsOpen}
+                initialSection={settingsEntry}
+                onModelsChanged={handleModelsChanged}
+                skillProject={selectedProject}
+              />
+            </Suspense>
+          )}
           <SidebarProvider
             open={sidebarExpanded}
             onOpenChange={setSidebarExpanded}
@@ -262,6 +273,7 @@ function Workspace({ runtime, environment: access, transfer }: RootProps & { env
                     onChooseRemoteHost={runtime.remoteHosts ? openSshHostSettings : undefined}
                     onFirstPrompt={tabs.setFirstPrompt}
                     onConversationCreated={tabs.attachConversation}
+                    onForkConversation={forkConversation}
                     onStartTurn={(conversation, message, model, requestId) => conversationLists.startTurn(selectedProject, conversation, message, model, requestId)}
                   />
                 )}
@@ -269,7 +281,9 @@ function Workspace({ runtime, environment: access, transfer }: RootProps & { env
                   <div className="min-h-0 flex-1 overflow-y-auto p-4">
                     <div className="mx-auto w-full max-w-4xl">
                       {activeSection === "capabilities" && <CapabilityCenterPanel />}
-                      {activeSection === "ui-showcase" && <UiShowcasePanel theme={theme} />}
+                      {activeSection === "ui-showcase" && (
+                        <Suspense fallback={null}><UiShowcasePanel theme={theme} /></Suspense>
+                      )}
                     </div>
                   </div>
                 )}

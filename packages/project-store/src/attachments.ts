@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, rmdirSync, unlinkSync, writeSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { copyFile, open } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import type { PreparedAttachments, AgentRunRequest, AttachmentControls, AttachmentDraft, AttachmentSession, attachmentPolicy } from "@omnibuddy/contracts";
+import type { PreparedAttachments, AgentRunRequest, AttachmentControls, AttachmentDraft, AttachmentSession, SessionAttachmentStore, attachmentPolicy } from "@omnibuddy/contracts";
 
 // This module also ships with the standalone SSH worker. The host supplies the shared contract helpers.
 const ttl = 24 * 60 * 60 * 1000;
@@ -173,8 +173,31 @@ export function openAttachmentStore(
     },
   };
 
+  // The host supplies the selected history. Resolve every file against the catalog,
+  // never against a path embedded in message text.
+  const copy: SessionAttachmentStore["copy"] = async (source, target, files) => {
+    const copies = [];
+    for (const { id: sourceId, name, size } of files) {
+      const row = fileRow.get(sourceId, source.sessionId);
+      if (!row || row.cwd !== source.cwd || row.draftId !== null || row.name !== name || row.size !== size) throw invalid();
+      const sourcePath = pathFor(source.sessionId, name);
+      const path = join(directory(target.sessionId, true), name);
+      const id = randomUUID();
+      await copyFile(sourcePath, path, constants.COPYFILE_EXCL);
+      try {
+        db.prepare("INSERT INTO attachments (id,sessionId,cwd,name,size) VALUES (?,?,?,?,?)")
+          .run(id, target.sessionId, target.cwd, name, size);
+      } catch (error) {
+        unlinkSync(path);
+        throw error;
+      }
+      copies.push({ sourceId, sourcePath, id, path });
+    }
+    return copies;
+  };
+
   return {
-    controls,
+    controls, copy,
     close: () => clearInterval(timer),
     async create<T extends { id: string; cwd: string }>(reservation: AttachmentDraft | undefined, create: (id: string) => Promise<T>) {
       if (reservation == null) return create(randomUUID());
@@ -218,6 +241,8 @@ export function openAttachmentStore(
           db.exec("ROLLBACK");
           throw error;
         }
+      }, discard() {
+        clear(sessionId, files.map(({ id, name }) => ({ id, name })));
       } };
     },
     remove(sessionId: string, cwd: string) {

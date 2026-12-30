@@ -9,11 +9,35 @@ export interface AgentAttachment {
 export interface PreparedAttachments {
   files: (AgentAttachment & { path: string; image?: { mimeType: string; data: string } })[];
   commit(): void;
+  /** Release committed uploads if the queued message never reached the agent. */
+  discard(): void;
 }
 
 export interface AgentPrompt {
   prompt: string;
   attachments?: AgentAttachment[];
+}
+
+export type PromptDelivery = "steer" | "followUp";
+
+export interface QueuedPrompt extends AgentPrompt {
+  requestId: string;
+  mode: PromptDelivery;
+}
+
+export type PromptQueueAction =
+  | ({ action: "enqueue" } & QueuedPrompt)
+  | { action: "remove" | "steer"; messageId: string };
+
+export function parsePromptQueueAction(input: PromptQueueAction): PromptQueueAction {
+  if (input?.action === "enqueue" && (input.mode === "steer" || input.mode === "followUp")
+    && typeof input.requestId === "string" && input.requestId) {
+    return { action: "enqueue", mode: input.mode, requestId: input.requestId, ...parseAgentPrompt(input.prompt, input.attachments) };
+  }
+  if ((input?.action === "remove" || input?.action === "steer") && typeof input.messageId === "string" && input.messageId) {
+    return { action: input.action, messageId: input.messageId };
+  }
+  throw new Error("消息队列操作无效。");
 }
 
 export interface AttachmentDraft {
@@ -24,6 +48,14 @@ export interface AttachmentDraft {
 export interface AttachmentSession {
   sessionId: string;
   cwd: string;
+}
+
+/** Host-only storage operations. Paths stay inside the host when copying history. */
+export interface SessionAttachmentStore {
+  copy(source: AttachmentSession, target: AttachmentSession, files: AgentAttachment[]): Promise<{
+    sourceId: string; sourcePath: string; id: string; path: string;
+  }[]>;
+  remove(sessionId: string, cwd: string): void;
 }
 
 export interface AttachmentControls {

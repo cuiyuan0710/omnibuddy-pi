@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useState } from "react";
+import { memo, Suspense, useCallback, useEffect, useState } from "react";
 import { Download } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -9,13 +9,12 @@ import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { userFacingError } from "@/lib/user-facing-error";
+import { FileOffice, FilePdf } from "./files/document-readers";
 import { decodeDocumentChunk, type OfficePreview } from "./files/file-document-source";
 import type { PdfPreview } from "./files/file-pdf-source";
 import { FileTypeIcon } from "./files/file-type-icon";
 import { encodeChunk } from "./prompt-uploads";
 
-const FilePdf = lazy(() => import("./files/file-pdf"));
-const FileOffice = lazy(() => import("./files/file-office").then(({ FileOffice }) => ({ default: FileOffice })));
 type Read = (start: number, end: number) => Promise<string>;
 
 function fileSize(bytes: number) {

@@ -1,4 +1,3 @@
-import { mermaid } from "@streamdown/mermaid";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { Theme } from "@/stores/shell-store";
 import { diagramConfig, palettes } from "./mermaid-theme";
@@ -15,6 +14,7 @@ export async function renderMermaidFrame(code: string, theme: Theme): Promise<Fr
   // Mermaid's config is global. Keep initialization and rendering together
   // when several diagrams request different themes at the same time.
   const render = renderQueue.then(async () => {
+    const { mermaid } = await import("@streamdown/mermaid");
     const renderer = mermaid.getMermaid(diagramConfig(theme));
     try {
       return await renderer.render(`omnibuddy-mermaid-${++nextRenderId}`, code);

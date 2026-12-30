@@ -111,7 +111,7 @@ For the legacy public-key file option, include `-f compose.authorized-keys.yaml`
 
 The Desktop model settings can manage every provider supplied by the Pi SDK as well as custom OpenAI-compatible or other Pi-supported API providers. Select a connected SSH host in **Settings → General → Model Settings**. Provider definitions are written to `../data/agent/models.json` and API keys to `../data/agent/auth.json` with file mode `0600`; the Desktop does not copy local credentials to the server.
 
-## JSONL worker protocol (v7)
+## JSONL worker protocol (v14)
 
 On startup, the worker writes `{"type":"ready"}` as its first stdout line. Each input line contains one JSON request with a string `id` and a `command`.
 
@@ -134,6 +134,7 @@ On startup, the worker writes `{"type":"ready"}` as its first stdout line. Each 
 {"id":"8c","command":"model-set-session","cwd":"<path>","sessionId":"...","settings":{"providerId":"openai","modelId":"gpt-example","thinkingLevel":"high"}}
 {"id":"8d","command":"context-usage","cwd":"<path>","sessionId":"..."}
 {"id":"8e","command":"compact","cwd":"<path>","sessionId":"...","instructions":"Keep design decisions and pending tasks"}
+{"id":"8f","command":"fork-session","cwd":"<path>","sessionId":"...","point":{"runId":"...","turnIndex":0}}
 {"id":"9","command":"model-list-providers"}
 {"id":"10","command":"model-save-provider-settings","providerId":"openai","baseUrl":"https://api.example.com/v1","apiKey":"..."}
 {"id":"10a","command":"model-test-network","providerId":"openai"}
@@ -144,6 +145,8 @@ On startup, the worker writes `{"type":"ready"}` as its first stdout line. Each 
 The `model-list`, `model-get-session`, and `model-set-session` commands power the Prompt model and thinking-level controls. `context-usage` returns the selected Pi session's current token count, context window, and percentage for the Prompt footer indicator. `prompt` accepts an optional `model` selection for a new conversation. Model settings commands use the same Pi provider catalog as the local runtime. API keys are never printed in worker output or returned by the provider-list command. `session-history` returns visible user and assistant text by default. Pass `"format":"runs"` to get the ordered runs, steps, and content blocks of the active branch, including tool results and terminal status. `cwd` for session commands is relative to `/workspaces` (or an absolute path inside it). The worker rejects project directories outside the mounted root. Each request gets a `response` line, except `prompt`, which first gets an accepted response with a `runId`, streams Pi SDK messages as `event` lines, and then gets a terminal response with `completed`, `cancelled`, or `failed` status. Events and responses are JSON only on stdout; diagnostic messages go to stderr.
 
 `compact` asks Pi to summarize an idle session using optional `instructions`. Once Pi has selected messages to summarize, the worker sends a `manual_compaction_start` line with the request `id` and `sessionId`. The final response includes `tokensBefore` and, when available, `entryId` and `estimatedTokensAfter`. If there is nothing to summarize, the worker skips the start notification and returns a `skipped` value of `empty`, `already_compacted`, or `too_short`. The session history stays intact and new turns are blocked until the request finishes.
+
+`fork-session` returns a new conversation in the same project, including the selected reply and its preceding history. `turnIndex` starts at zero and increments with each delivered input inside the run. The worker copies the referenced attachments and leaves workspace files unchanged.
 
 ## Optional password login
 

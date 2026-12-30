@@ -6,6 +6,7 @@ import { attachmentPolicy, type AgentModelSelection, type CloudApi, type CloudCh
 import { isProjectId, openProjectStore } from "@omnibuddy/project-store";
 import { openAttachmentStore } from "@omnibuddy/project-store/attachments";
 import { workspaceFiles } from "@omnibuddy/project-store/workspace-files";
+import { readGitReview } from "@omnibuddy/turn-changes";
 import { createRequestLedger } from "./requests.ts";
 import { registerMedia } from "./media.ts";
 
@@ -93,6 +94,10 @@ export async function openCatalog(agentDir: string, root: string, publish: (chan
       return registerMedia(source, (range) => files.readMediaRange(scope, path, range));
     },
     async gitStatus(scope) { return (await reader(scope)).gitStatus(); },
+    async gitReview(scope, request) {
+      const workspace = await reader(scope);
+      return readGitReview(await workspace.localPath(""), request);
+    },
     async searchFiles(scope, query, options) { return (await reader(scope)).searchFiles(query, options); },
   };
 
@@ -134,6 +139,7 @@ export async function openCatalog(agentDir: string, root: string, publish: (chan
 
   return {
     attachments,
+    dailyRoot: daily,
     projects,
     conversations: store.conversations,
     files,

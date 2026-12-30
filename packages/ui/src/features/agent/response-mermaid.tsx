@@ -10,7 +10,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { ResolvedThemeContext } from "@/hooks/use-theme";
 import { cn } from "@/lib/utils";
 import { DiagramDialog, DiagramPanel, type DiagramView } from "@/plugins/diagram-panel";
-import { useInitialDiagram } from "./history-content";
+import { useInitialContent } from "./history-content";
 import { useMermaidPreview } from "./mermaid-render";
 import { palettes } from "./mermaid-theme";
 import { blockAction as action } from "./response-block-styles";
@@ -149,7 +149,7 @@ export const ResponseMermaid = memo(function ResponseMermaid({ code, isIncomplet
   const appTheme = useContext(ResolvedThemeContext);
   const [mode, setMode] = useState<Mode>("auto");
   const preview = useMermaidPreview(code, isIncomplete, mode === "auto" ? appTheme : mode);
-  useInitialDiagram(!isIncomplete && !preview.frame && !preview.failed);
+  useInitialContent(!isIncomplete && !preview.frame && !preview.failed);
   return (
     <DiagramDialog title="Mermaid 图表">
       {(view) => <MermaidPanel {...view} {...preview} code={code} mode={mode} setMode={setMode} />}

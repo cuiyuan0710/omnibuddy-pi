@@ -3,15 +3,16 @@ import { nanoid } from "nanoid";
 import { toast } from "sonner";
 import { createStore, useStore } from "zustand";
 import type {
-  AgentModelSelection, AgentThinkingLevel, ConversationRun, ConversationSummary, ConversationTabState, UiPreferences, WorkspaceProject,
+  AgentModelSelection, AgentThinkingLevel, ConversationRun, ConversationSummary, ConversationTabState, UiPreferences, UiRuntime, WorkspaceProject,
 } from "@omnibuddy/contracts";
 import { conversationDisplayTitle, DAILY_CONVERSATION_GROUP, isConversationRunning, type ConversationLists } from "@/stores/conversation-lists";
 import { useShellStore } from "@/stores/shell-store";
 import { createPromptUploads } from "@/features/agent/prompt-uploads";
-import { promptDocument, type PromptDocument } from "@/features/agent/prompt-document";
+import { joinPrompts, promptDocument, type PromptDocument } from "@/features/agent/prompt-document";
 
 interface Draft {
   prompt: PromptDocument;
+  forking?: boolean;
   compaction?: "checking" | "running";
   restored?: { requestId: string; previous: PromptDocument; attachmentIds: string[] };
   creating?: ConversationRun;
@@ -22,7 +23,9 @@ interface Draft {
 }
 
 function createDraft(text = "", uploads = createPromptUploads()) {
-  return Object.assign(createStore<Draft>(() => ({ prompt: promptDocument(text) })), { uploads });
+  // Keep editor tags and the original File objects only on the tab that queued them.
+  const queued = new Map<string, { runId: string; prompt: PromptDocument; files: File[]; cwd: string; accepted?: boolean }>();
+  return Object.assign(createStore<Draft>(() => ({ prompt: promptDocument(text) })), { uploads, queued });
 }
 
 export type ConversationDraftStore = ReturnType<typeof createDraft>;
@@ -68,11 +71,38 @@ function removeTabs(group: TabGroup, pins: UiPreferences["pinnedConversations"],
   return { tabs, activeIndex: tabs.indexOf(next) };
 }
 
-export function useConversationTabs(scope: string, lists: ConversationLists, switchingEnvironment = false) {
+export function useConversationTabs(runtime: UiRuntime, lists: ConversationLists, switchingEnvironment = false) {
+  const scope = runtime.cloud?.environmentId ?? "local";
   const [group, setGroup] = useState<TabGroup>(() => {
     const saved = useShellStore.getState().conversationTabs[scope];
     return saved ? { tabs: saved.tabs.map(createTab), activeIndex: saved.activeIndex } : emptyGroup();
   });
+  // Stopping a background tab must restore its own unsent messages, including any attachments.
+  useEffect(() => runtime.conversations?.subscribe((event) => {
+    if (event.type !== "queue" && event.type !== "run") return;
+    const { sessionId, hostId, runId } = event;
+    for (const { draft } of group.tabs) {
+      if (!draft.queued.size) continue;
+      const queue = event.type === "queue" ? event.queue : event.run.queue;
+      if (event.type === "run" && event.undelivered?.length) {
+        let restored = promptDocument();
+        for (const { requestId } of event.undelivered) {
+          const item = draft.queued.get(requestId);
+          if (item?.runId !== runId) continue;
+          restored = joinPrompts(restored, item.prompt);
+          if (runtime.attachments && item.files.length) {
+            draft.uploads.add({ controls: runtime.attachments, session: { sessionId, cwd: item.cwd }, hostId }, item.files);
+          }
+        }
+        if (restored.content.size) draft.setState(({ prompt }) => ({ prompt: joinPrompts(restored, prompt), restored: undefined }));
+      }
+      for (const [id, item] of draft.queued) {
+        if (item.runId !== runId) continue;
+        if (queue?.some((message) => message.requestId === id)) item.accepted = true;
+        else if (item.accepted || (event.type === "run" && event.run.status !== "running")) draft.queued.delete(id);
+      }
+    }
+  }), [group.tabs, runtime.conversations, runtime.attachments]);
   // Dispose after React commits a tab removal, never inside a state updater or on a tab switch.
   const live = useRef(new Set<ConversationDraftStore["uploads"]>());
   useLayoutEffect(() => {
@@ -163,7 +193,7 @@ export function useConversationTabs(scope: string, lists: ConversationLists, swi
     });
   }
 
-  function open(project?: WorkspaceProject, conversation?: ConversationSummary, incoming?: ConversationDraftStore) {
+  const open = useCallback((project?: WorkspaceProject, conversation?: ConversationSummary, incoming?: ConversationDraftStore) => {
     const tab = { ...createTab({ projectId: project?.id, sessionId: conversation?.id }), project, conversation };
     if (incoming) tab.draft = incoming;
     setGroup((current) => {
@@ -178,7 +208,7 @@ export function useConversationTabs(scope: string, lists: ConversationLists, swi
       if (index >= 0) return { ...current, activeIndex: index };
       return { tabs: [...current.tabs, tab], activeIndex: current.tabs.length };
     });
-  }
+  }, []);
 
   // Async project selection and session creation must update their originating
   // tab, even if the user switched away or closed it while waiting.

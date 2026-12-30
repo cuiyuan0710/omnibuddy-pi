@@ -1,10 +1,8 @@
-import { memo, useContext, useEffect, useMemo, useState } from "react";
-import type { BundledLanguage, ThemedToken } from "shiki";
-import { ResolvedThemeContext } from "@/hooks/use-theme";
+import { memo, useMemo } from "react";
+import { useSourceTokens } from "./source-tokens";
 import { cn } from "@/lib/utils";
 import type { FileLineRange } from "./file-reference";
 
-const languageAliases = new Map([["svg", "xml"], ["h", "c"], ["hpp", "cpp"]]);
 const highlight = "bg-sky-500/12 dark:bg-sky-400/15";
 
 // Keep the full text searchable and selectable. Consecutive short rows can
@@ -35,33 +33,9 @@ function sourceBlocks(lines: string[], ranges: FileLineRange[] | undefined, wrap
 export const FileSource = memo(function FileSource({ name, text, wrap, ranges, fontSize }: {
   name: string; text: string; wrap: boolean; ranges?: FileLineRange[]; fontSize: number;
 }) {
-  const theme = useContext(ResolvedThemeContext);
-  const [syntax, setSyntax] = useState<{ text: string; tokens: ThemedToken[][] }>();
-  const tokens = syntax?.text === text ? syntax.tokens : undefined;
   const lines = useMemo(() => text.split(/\r\n?|\n/), [text]);
-
+  const tokens = useSourceTokens(name, lines);
   const blocks = useMemo(() => sourceBlocks(lines, ranges, wrap), [lines, ranges, wrap]);
-
-  useEffect(() => {
-    // Keep tokens local to this file revision, even for equal-length edits.
-    if (text.length > 96 * 1024 || lines.length > 2000 || lines.some((line) => line.length > 2048)) return;
-    const extension = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
-    const lang = languageAliases.get(extension) ?? extension;
-    let active = true;
-    void import("shiki").then(async ({ bundledLanguages, codeToTokens }) => {
-      if (!active || !Object.hasOwn(bundledLanguages, lang)) return;
-      const result = await codeToTokens(lines.join("\n"), {
-        lang: lang as BundledLanguage,
-        theme: theme === "dark" ? "github-dark" : "github-light",
-      });
-      if (active) setSyntax({ text, tokens: result.tokens });
-    }).catch(() => {
-      // Source remains readable if the grammar cannot be loaded.
-      if (active) setSyntax(undefined);
-    });
-    return () => { active = false; };
-  }, [name, text, lines, theme]);
-
   const width = "calc(" + Math.max(3, String(lines.length).length) + "ch + 1.5rem)";
   return (
     <div style={{ fontSize, lineHeight: Math.ceil(fontSize * 1.5) + "px" }}

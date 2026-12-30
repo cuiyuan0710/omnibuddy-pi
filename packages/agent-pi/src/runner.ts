@@ -12,6 +12,7 @@ import type {
   AgentModelSelection,
   AgentModelSettings,
   ContextUsageInfo,
+  ConversationForkPoint,
 } from "@omnibuddy/contracts";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import {
@@ -19,7 +20,9 @@ import {
 } from "./index.js";
 import { createAgentModelRuntime } from "../model-settings.mjs";
 import { createOmniResourceLoader } from "../resources.mjs";
-import { compactPiSession, getPiContextUsage, manualCompactionPrepared, readPiRuns, RUN_START, startPiPrompt } from "./transcript.js";
+import { compactPiSession, getPiContextUsage, manualCompactionPrepared, readPiRuns, startPiPrompt, trackedFileTools } from "./transcript.js";
+import { forkPiSession, type ForkDestination } from "./session-fork.js";
+import type { TurnChangeStore } from "@omnibuddy/turn-changes";
 
 export type PiAgentOptionsResolver = (sessionId: string, cwd: string) => PiAgentHostOptions | Promise<PiAgentHostOptions>;
 
@@ -74,6 +77,7 @@ export class PiAgentRunner implements AgentRunner {
   constructor(
     private readonly resolveOptions: PiAgentOptionsResolver,
     private readonly prepareAttachments?: (request: AgentRunRequest, imageInput: boolean) => Promise<PreparedAttachments>,
+    private readonly changes?: TurnChangeStore,
   ) {}
 
   /** Check ownership by header. Read the active branch without starting a new model or loading extensions. */
@@ -81,11 +85,20 @@ export class PiAgentRunner implements AgentRunner {
     const stored = storedSession(await this.resolveOptions(sessionId, cwd), sessionId);
     const read = () => stored.open(this.sessions.get(sessionId)?.session);
     return {
-      history: () => readPiRuns(read().getBranch()),
-      recordRunStart: (runId: string, requestId: string) => read().appendCustomEntry(RUN_START, { runId, requestId }),
+      history: async () => readPiRuns(read().getBranch(), await this.changes?.list(sessionId, cwd)),
       selection: () => recordedSelection(read()),
       hasMessages: () => hasMessages(read()),
     };
+  }
+
+  async forkSession(sessionId: string, cwd: string, point: ConversationForkPoint, destination: ForkDestination) {
+    if (this.deletingSessions.has(sessionId) || this.activeBySession.has(sessionId)) throw new Error("请等待当前任务结束后再新建对话。");
+    this.activeBySession.set(sessionId, "fork");
+    try {
+      return await forkPiSession(await this.resolveOptions(sessionId, cwd), sessionId, point, destination);
+    } finally {
+      await this.releaseSession(sessionId, "fork");
+    }
   }
 
   async listModels(cwd: string): Promise<AgentModelOption[]> {
@@ -167,15 +180,17 @@ export class PiAgentRunner implements AgentRunner {
     try {
       session = await this.getSession(request.sessionId, request.cwd);
       if (request.model) await this.setModelSettings(request.sessionId, request.cwd, request.model);
+      const prepare = this.prepareAttachments;
       let prepared: PreparedAttachments | undefined;
       if (request.attachments?.length) {
-        if (!this.prepareAttachments) throw new Error("当前环境不支持附件。");
-        prepared = await this.prepareAttachments(request, !!session.model?.input.includes("image"));
+        if (!prepare) throw new Error("当前环境不支持附件。");
+        prepared = await prepare(request, !!session.model?.input.includes("image"));
       }
       this.sessionsByRun.set(runId, session);
       pending = await startPiPrompt(session, request, runId, () => this.abortRequested.has(runId), (payload) => {
         onEvent({ sessionId: request.sessionId, runId, sequence: ++sequence, payload });
-      }, prepared);
+      }, prepared, this.changes, prepare && ((input) =>
+        prepare({ sessionId: request.sessionId, cwd: request.cwd, ...input }, !!session.model?.input.includes("image"))));
     } catch (error) {
       this.sessionsByRun.delete(runId);
       await this.releaseSession(request.sessionId, runId);
@@ -189,13 +204,15 @@ export class PiAgentRunner implements AgentRunner {
         return this.releaseSession(request.sessionId, runId);
       });
 
-    return { runId, completion };
+    return { runId, completion, updateQueue: pending.updateQueue };
   }
 
   async abort(runId: string): Promise<void> {
     const session = this.sessionsByRun.get(runId);
     if (!session) throw new Error(`Agent run ${runId} is not active.`);
     this.abortRequested.add(runId);
+    // A tool can finish after cancellation and Pi will still poll its queues at turn_end.
+    session.clearQueue();
     await session.abort();
   }
 
@@ -216,6 +233,7 @@ export class PiAgentRunner implements AgentRunner {
       this.sessions.delete(sessionId);
       if (cached) await this.disposeSession(cached.session);
       await removePiSession(options, sessionId);
+      await this.changes?.remove(sessionId, cwd);
     } finally {
       this.deletingSessions.delete(sessionId);
     }
@@ -335,6 +353,7 @@ export class PiAgentRunner implements AgentRunner {
       agentDir: options.agentDir,
       sessionManager,
       ...resources,
+      customTools: this.changes && trackedFileTools(sessionManager),
       modelRuntime,
       ...(model && initial ? { model, thinkingLevel: initial.thinkingLevel } : {}),
     });

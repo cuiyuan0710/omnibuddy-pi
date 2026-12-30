@@ -1,4 +1,4 @@
-import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type {
   AgentModelOption,
   AgentModelSelection,
@@ -7,9 +7,12 @@ import type {
   AgentToolSettings,
   ContextUsageInfo,
   ConversationEvent,
+  ConversationForkPoint,
   ConversationHistoryItem,
   ConversationRun,
   ConversationSummary,
+  PromptDelivery,
+  RunChanges,
   ThinkingLevelPreference,
   UiRuntime,
   WorkspaceProject,
@@ -24,12 +27,14 @@ import { Conversation, ConversationContent, ConversationScrollButton } from "@/c
 import type { SettingsCache } from "@/components/app/settings/use-settings-cache";
 import { ConversationMinimap } from "./conversation-minimap";
 import { ConversationToolbar } from "./conversation-toolbar";
-import { HistoryContent } from "./history-content";
-import { CompactionNotice, Transcript } from "./transcript-run";
+import { HistoryContent, HistorySkeleton } from "./history-content";
+import { ChangesProvider } from "./turn-changes";
 import { formatContextTokens, isConversationRun, promptLabel, trailingRun, updateTranscript } from "./transcript";
 import { PromptInputSubmit } from "@/components/ai-elements/prompt-input";
 import { CommandPrompt } from "./command-prompt";
 import { PromptAttachments } from "./prompt-attachments";
+import { PromptDeliveryButton } from "./prompt-delivery-button";
+import { PromptQueue } from "./prompt-queue";
 import { exportConversation, parsePromptCommand } from "./prompt-commands";
 import { joinPrompts, promptDocument, type PromptDocument } from "./prompt-document";
 import { NewChatProjectBar } from "./new-chat-project-bar";
@@ -39,11 +44,12 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useShellStore } from "@/stores/shell-store";
 import type { ConversationDraftStore } from "@/hooks/use-conversation-tabs";
+import { useShortcuts } from "@/hooks/use-shortcut";
 import { conversationDisplayTitle } from "@/stores/conversation-lists";
 import { userFacingError } from "@/lib/user-facing-error";
 import { createFilePanelStore, refreshAfterRun, type FilePanelStore } from "./files/file-panel-state";
-import { fileNavigation, FileNavigationContext } from "./response-file-links";
 
+const Transcript = lazy(() => import("./transcript-run"));
 const RECENT_VIEW_LIMIT = 3;
 type ConversationView = { key: string; targetKey: string; sessionId?: string; history: ConversationHistoryItem[]; files: FilePanelStore };
 
@@ -79,6 +85,7 @@ export function AgentWorkspacePanel({
   onChooseRemoteHost,
   onFirstPrompt,
   onConversationCreated,
+  onForkConversation,
   onStartTurn,
 }: {
   runtime: UiRuntime;
@@ -99,6 +106,7 @@ export function AgentWorkspacePanel({
   onChooseRemoteHost?: () => void;
   onFirstPrompt: (prompt: string) => void;
   onConversationCreated: (conversation: ConversationSummary) => void;
+  onForkConversation: (source: ConversationSummary, point: ConversationForkPoint) => Promise<void>;
   onStartTurn: (conversation: ConversationSummary, message: AgentPrompt, model?: AgentModelSelection, requestId?: string) => Promise<void>;
 }) {
   const assistantFontSize = useShellStore((state) => state.assistantFontSize);
@@ -148,23 +156,30 @@ export function AgentWorkspacePanel({
   }, []);
   const lastRun = trailingRun(history);
   const status = lastRun?.status !== "running" ? "ready" : lastRun.id ? "streaming" : "submitted";
+  const steerKeys = useShortcuts()["prompt.steer"].keys[0] === "Meta" ? "⌘ + Enter" : "Ctrl + Enter";
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyFailed, setHistoryFailed] = useState(false);
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const historyEvents = useRef<ConversationEvent[] | undefined>(undefined);
   const draftPrompt = useStore(draft, (state) => state.prompt);
+  const hasAttachments = useStore(draft.uploads.items, (files) => files.length > 0);
+  const draftText = draftPrompt.textContent.trim();
+  const hasDraft = !!draftText || hasAttachments;
   const compaction = useStore(draft, (state) => state.compaction);
+  const forking = useStore(draft, (state) => state.forking);
   const compacting = compaction === "running";
   const submitting = useRef(new Map<string, string | undefined>());
-  const acknowledge = useCallback((accepted: ConversationRun[], isCurrent = true) => {
+  const acknowledge = useCallback((accepted: Pick<ConversationRun, "requestId" | "inputs" | "queue">[], isCurrent = true) => {
+    const includes = (id: string) => accepted.some((run) => run.requestId === id
+      || run.queue?.some((item) => item.requestId === id) || run.inputs?.some((item) => item.requestId === id));
     for (const [source, id] of submitting.current) {
-      if (id && accepted.some((run) => run.requestId === id)) submitting.current.delete(source);
+      if (id && includes(id)) submitting.current.delete(source);
     }
     if (!isCurrent) return;
     // An event or restored history can arrive after both HTTP attempts timed out.
     // Undo only our automatic draft restoration. Editing the text clears this marker.
     const receipt = draft.getState().restored;
-    if (receipt && accepted.some((run) => run.requestId === receipt.requestId)) {
+    if (receipt && includes(receipt.requestId)) {
       draft.uploads.acknowledge(receipt.attachmentIds);
       draft.setState({ prompt: receipt.previous, restored: undefined });
     }
@@ -188,17 +203,22 @@ export function AgentWorkspacePanel({
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const activeSessionId = useRef<string | undefined>(undefined);
   const activeContext = useRef<string | undefined>(undefined);
+  const onChangesApplied = useCallback((runId: string, state: RunChanges["state"]) => {
+    if (activeContext.current !== contextKey || !selectedConversation) return;
+    updateHistory((items) => updateTranscript(items, { type: "change_state", sessionId: selectedConversation.id, runId, state }));
+  }, [contextKey, selectedConversation, updateHistory]);
   const skipHistoryForSession = useRef<string | undefined>(undefined);
   const workingDirectory = selectedCwd ?? selectedConversation?.cwd;
   const fileStore = views[0].files;
-  const navigation = useMemo(() => fileScope && workingDirectory
-    ? fileNavigation(fileStore, workingDirectory)
-    : undefined, [fileScope, fileStore, workingDirectory]);
   const cloudBusy = Boolean(runtime.cloud && (status !== "ready" || !cloudOnline || historyLoading || historyFailed));
-  const modelLocked = !!compaction || cloudBusy || Boolean(runtime.cloud && modelStatus !== "ready");
+  const modelLocked = !!compaction || !!forking || cloudBusy || Boolean(runtime.cloud && modelStatus !== "ready");
   const modelUnavailable = runtime.cloud && (modelStatus !== "ready" || !currentModel);
-  const sendBlocked = !!compaction || historyLoading || historyFailed || !cloudOnline
-    || Boolean(modelUnavailable && parsePromptCommand(draftPrompt.textContent)?.name !== "/export");
+  const stopDisabled = !cloudOnline || stopping === lastRun?.id;
+  const submitDisabled = !hasDraft || draftText === "/" || !!compaction || forking || historyLoading || historyFailed
+    || Boolean(modelUnavailable && parsePromptCommand(draftText)?.name !== "/export")
+    || status === "submitted" || (status === "streaming" ? !selectedConversation || stopDisabled : !cloudOnline);
+  const submitLabel = compacting ? "正在压缩上下文" : status === "submitted" ? "正在发送消息"
+    : status === "streaming" ? "停止任务" : "发送消息";
   useEffect(() => { if (cloudBusy) setModelPickerOpen(false); }, [cloudBusy]);
   const unavailableModel = runtime.cloud && modelSelection && !currentModel
     ? `${modelSelection.providerId}/${modelSelection.modelId}` : undefined;
@@ -367,7 +387,8 @@ export function AgentWorkspacePanel({
     if (!runtime.conversations) return;
     return runtime.conversations.subscribe((event) => {
       const current = event.sessionId === activeSessionId.current && event.hostId === selectedHostId;
-      if (event.type === "run" && event.run.requestId) acknowledge([event.run], current);
+      if (event.type === "run") acknowledge([event.run], current);
+      if (event.type === "queue") acknowledge(event.queue, current);
       if (!current) return;
       if (event.type === "context_changed") {
         if (event.compactionError) toast.error("自动压缩上下文失败", {
@@ -378,12 +399,27 @@ export function AgentWorkspacePanel({
       }
       historyEvents.current?.push(event);
       updateHistory((current) => updateTranscript(current, event));
-      if (event.type === "run" && event.run.status !== "running") refreshAfterRun(fileStore, Boolean(runtime.files?.watchDirectory));
+      if (event.type === "change_state" || (event.type === "run" && event.run.status !== "running")) {
+        refreshAfterRun(fileStore, Boolean(runtime.files?.watchDirectory));
+      }
+      if (event.type === "run" && event.run.changeWarning) toast.warning(event.run.changeWarning, { id: "changes-" + event.runId });
       if (event.type === "run" && event.run.status === "failed") {
         toast.error("本轮运行失败", { description: "请检查模型配置及运行日志。" });
       }
     });
   }, [runtime.conversations, runtime.files, selectedHostId, updateHistory, acknowledge, contextKey, fileStore]);
+
+  const forkFromReply = useCallback(async (point: ConversationForkPoint) => {
+    if (!selectedConversation || draft.getState().forking) return;
+    draft.setState({ forking: true });
+    try {
+      await onForkConversation(selectedConversation, point);
+    } catch (error) {
+      toast.error("无法从这里新建对话", { description: userFacingError(error, "请稍后重试。") });
+    } finally {
+      draft.setState({ forking: false });
+    }
+  }, [draft, selectedConversation, onForkConversation]);
 
   function blockWhileSavingModel() {
     if (!savingModel && !draft.getState().savingModel) return false;
@@ -391,10 +427,14 @@ export function AgentWorkspacePanel({
     return true;
   }
 
-  async function submit(submitted: PromptDocument): Promise<void> {
+  async function submit(submitted: PromptDocument, mode: PromptDelivery = "followUp"): Promise<void> {
     const prompt = submitted.textContent.trim();
     const files = draft.uploads.items.getState();
-    if ((!prompt && !files.length) || prompt === "/" || !runtime.conversations || draft.getState().compaction || submitting.current.has(contextKey)) return;
+    if ((!prompt && !files.length) || prompt === "/" || !runtime.conversations || draft.getState().compaction || draft.getState().forking) return;
+    if (submitting.current.has(contextKey)) {
+      toast.info("上一条消息正在发送，请稍后再试。", { id: "prompt-submitting" });
+      return;
+    }
     const command = parsePromptCommand(prompt);
     if (command?.name !== "/export" && blockWhileSavingModel()) return;
     if (command) {
@@ -455,7 +495,7 @@ export function AgentWorkspacePanel({
       }
       return;
     }
-    if (sendBlocked || status !== "ready") return;
+    if (submitDisabled) return;
     let batch;
     try {
       batch = draft.uploads.take(currentModel?.imageInput);
@@ -464,12 +504,13 @@ export function AgentWorkspacePanel({
       return;
     }
     const attachments = batch?.attachments;
-    const requestId = runtime.cloud ? newCloudRequestId() : undefined;
+    const running = status === "streaming" ? lastRun : undefined;
+    const requestId = runtime.cloud || running ? newCloudRequestId() : undefined;
     submitting.current.set(contextKey, requestId);
     const pending: ConversationRun = { id: "", prompt, attachments, status: "running", steps: [], startedAt: Date.now() };
     let conversation = selectedConversation;
     draft.setState({ prompt: promptDocument(), restored: undefined, creating: conversation ? undefined : pending });
-    updateHistory((current) => [...current, pending]);
+    if (!running) updateHistory((current) => [...current, pending]);
     try {
       if (!conversation) {
         conversation = await runtime.conversations.create(selectedHostId ? undefined : projectId, selectedHostId, selectedHostId ? selectedCwd : undefined, batch?.reservation);
@@ -481,9 +522,14 @@ export function AgentWorkspacePanel({
         }
         onConversationCreated(conversation);
       }
-      await onStartTurn(conversation, { prompt, attachments }, selectedConversation ? undefined : modelSelection, requestId);
+      if (running && requestId) {
+        draft.queued.set(requestId, { runId: running.id, prompt: submitted, files: files.map((file) => file.file), cwd: conversation.cwd });
+        await runtime.conversations.updateQueue(running.id, { action: "enqueue", mode, prompt, attachments, requestId });
+      } else {
+        await onStartTurn(conversation, { prompt, attachments }, selectedConversation ? undefined : modelSelection, requestId);
+      }
       if (batch) draft.uploads.finish(true);
-      if (requestId && submitting.current.get(contextKey) === requestId && activeSessionId.current === conversation.id) {
+      if (runtime.cloud && requestId && submitting.current.get(contextKey) === requestId && activeSessionId.current === conversation.id) {
         // A replayed acknowledgement may have no new event on this socket.
         skipHistoryForSession.current = undefined;
         setHistoryRefresh((value) => value + 1);
@@ -493,10 +539,11 @@ export function AgentWorkspacePanel({
       const acknowledged = !!requestId && submitting.current.get(contextKey) !== requestId;
       if (batch) draft.uploads.finish(acknowledged);
       if (acknowledged) return;
+      if (requestId) draft.queued.delete(requestId);
       toast.error("发送消息失败", { description: userFacingError(reason, "请稍后重试。") });
-      if (runtime.cloud || files.length) {
+      if (runtime.cloud || files.length || running) {
         // Return only the unsent draft, preserving anything typed while it was in flight.
-        updateHistory((current) => current.filter((item) => item !== pending));
+        if (!running) updateHistory((current) => current.filter((item) => item !== pending));
         const { prompt: previous } = draft.getState();
         draft.setState({
           prompt: joinPrompts(submitted, previous),
@@ -568,7 +615,7 @@ export function AgentWorkspacePanel({
   const currentModelLabel = currentModel?.name || currentModel?.modelId || "请重新选择模型";
   const composer = (
     <div className="w-full shrink-0 px-4 pb-2">
-      <div className="relative mx-auto w-full max-w-4xl">
+      <div className="@container relative mx-auto w-full max-w-4xl">
         {!conversationStarted ? (
           <NewChatProjectBar
             projectName={projectName}
@@ -577,6 +624,10 @@ export function AgentWorkspacePanel({
             onSelectProject={onSelectProject}
             onChooseRemoteHost={runtime.remoteHosts ? onChooseRemoteHost : undefined}
           />
+        ) : null}
+        {status === "streaming" && lastRun?.queue?.length && runtime.conversations ? (
+          <PromptQueue key={lastRun.id} runId={lastRun.id} queue={lastRun.queue} controls={runtime.conversations}
+            disabled={!cloudOnline || historyLoading || historyFailed || stopping === lastRun.id} />
         ) : null}
         <CommandPrompt
           key={contextKey}
@@ -595,8 +646,10 @@ export function AgentWorkspacePanel({
           }}
           attachments={<PromptAttachments uploads={draft.uploads} />}
           onSubmit={submit}
-          submitDisabled={status !== "ready" || sendBlocked}
+          onSteer={status === "streaming" ? (value) => void submit(value, "steer") : undefined}
+          submitDisabled={submitDisabled}
           placeholder={historyLoading && !history.length ? "正在加载对话..."
+            : status === "streaming" ? `Enter 排队，${steerKeys} 引导`
             : "今天帮你做些什么？/ 可以查看命令，@ 可以引用文件或文件夹"}
         >
             <div className="ml-auto flex min-w-0 items-center gap-2">
@@ -619,24 +672,24 @@ export function AgentWorkspacePanel({
                   <PopoverTrigger
                     disabled={modelLocked}
                     render={
-                      <Button type="button" variant="ghost" size="xs" className="h-8 max-w-56 gap-1.5 self-center px-2 text-sm text-foreground dark:hover:bg-accent dark:aria-expanded:bg-accent" />
+                      <Button type="button" variant="ghost" size="xs" className="h-8 min-w-0 max-w-56 shrink gap-1.5 self-center px-2 text-sm text-foreground dark:hover:bg-accent dark:aria-expanded:bg-accent" />
                     }
                   >
                     <span className="max-w-40 truncate">{currentModelLabel}</span>
-                    {thinkingLevels.length > 1 ? <span className="shrink-0">· {thinkingLevelLabel(modelSelection.thinkingLevel)}</span> : null}
+                    {thinkingLevels.length > 1 ? <span className="shrink-0 @max-[24rem]:sr-only">· {thinkingLevelLabel(modelSelection.thinkingLevel)}</span> : null}
                     <ChevronDown aria-hidden="true" className="size-3.5 shrink-0" />
                   </PopoverTrigger>
                   <PopoverContent
                     side="top" align="end" sideOffset={8}
-                    className="corner-squircle w-[min(18rem,calc(100vw-2rem))] gap-1 px-0 py-1 dark:border dark:border-foreground/10 dark:bg-popover dark:ring-0"
+                    className="corner-squircle relative isolate w-[min(18rem,calc(100vw-2rem))] overflow-hidden rounded-[var(--dialog-radius)] border-t border-foreground/5 bg-popover p-0 text-popover-foreground shadow-[0_12px_32px_-14px_rgb(0_0_0_/_0.24)] ring-0 gap-0 dark:border-white/15"
                   >
                     <Command className="h-auto rounded-none! bg-transparent p-0" shouldFilter>
-                      <CommandInput placeholder="搜索模型或服务商" wrapperClassName="mx-1 w-auto border-0 bg-transparent dark:bg-transparent" />
-                      <ScrollArea className="h-48" contentProps={{ className: "px-1", style: { minWidth: 0 } }}>
+                      <CommandInput placeholder="搜索模型或服务商" wrapperClassName="m-0 h-8! gap-2 rounded-none! border-0! bg-transparent! px-2 pt-2 shadow-none! dark:bg-transparent!" />
+                      <ScrollArea className="h-48" contentProps={{ className: "px-1.5 py-1.5", style: { minWidth: 0 } }}>
                         <CommandList className="max-h-none overflow-visible">
                           <CommandEmpty>没有匹配的模型。</CommandEmpty>
-                          {modelGroups.map((group) => (
-                            <CommandGroup key={group.providerId} heading={group.providerName} className="p-0">
+                          {modelGroups.map((group, index) => (
+                            <CommandGroup key={group.providerId} heading={group.providerName} className={`${index > 0 ? "mt-2" : ""} p-0 **:[[cmdk-group-heading]]:px-1.5`}>
                               {group.models.map((model) => {
                                 const selected = model.providerId === modelSelection.providerId && model.modelId === modelSelection.modelId;
                                 return (
@@ -655,7 +708,7 @@ export function AgentWorkspacePanel({
                                     }}
                                     showIndicator={false}
                                     highlightSelected={false}
-                                    className="data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground"
+                                    className="corner-squircle gap-1.5 rounded-xl px-1.5 py-1 text-foreground/80 hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground data-[selected=true]:*:[svg]:text-accent-foreground"
                                   >
                                     <span className="min-w-0 flex-1 truncate">{model.name || model.modelId}</span>
                                     {selected ? <Check aria-hidden="true" className="size-4 shrink-0" /> : null}
@@ -683,11 +736,22 @@ export function AgentWorkspacePanel({
                   </PopoverContent>
                 </Popover>
               ) : null}
-              <div className="flex min-w-0 items-center gap-1">
-              <PromptInputSubmit aria-label={compacting ? "正在压缩上下文" : status === "streaming" ? "停止任务" : "发送消息"}
-                status={compacting ? "submitted" : status} onStop={() => void stop()}
-                disabled={status === "submitted" || (status === "ready" ? sendBlocked : !cloudOnline || stopping === lastRun?.id)} />
-              </div>
+              {status === "streaming" && hasDraft ? (
+                <PromptDeliveryButton
+                  submitDisabled={submitDisabled}
+                  stopDisabled={stopDisabled}
+                  onSend={(mode) => void submit(draft.getState().prompt, mode)}
+                  onStop={stop}
+                />
+              ) : (
+                <PromptInputSubmit
+                  title={submitLabel}
+                  aria-label={submitLabel}
+                  status={compacting ? "submitted" : status}
+                  onStop={stop}
+                  disabled={status === "streaming" ? stopDisabled : submitDisabled}
+                />
+              )}
             </div>
         </CommandPrompt>
       </div>
@@ -699,54 +763,82 @@ export function AgentWorkspacePanel({
       className="@container relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)]"
       style={{ "--chat-font-size": `${assistantFontSize}px` } as CSSProperties}
     >
-      <ConversationToolbar
-        key={views[0].key}
-        title={conversationStarted ? conversationTitle : undefined}
-        conversation={activeConversation}
-        fileStore={views[0].files}
-        files={views[0].key === contextKey && runtime.files && fileScope
-          ? { controls: runtime.files, scope: fileScope, projectName, cwd: workingDirectory, onReconnect: selectedHostId ? reconnectFiles : undefined }
-          : undefined}
-      />
-      <div className="relative col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col pb-4">
-        {views.map((view, index) => (
-          <Activity key={view.key} mode={index === 0 && conversationStarted ? "visible" : "hidden"}>
-            <Conversation
-              contextRef={index === 0 ? activeConversation : undefined}
-              className="static min-h-0 w-full overflow-visible"
-              initial="instant"
-              resize="instant"
-              aria-label="对话记录"
-            >
-              <HistoryContent
-                hasRuns={view.history.length > 0}
-                live={trailingRun(view.history)?.status === "running"}
-                minimap={view.history.length > 1 && <ConversationMinimap history={view.history} />}
+      <ChangesProvider
+        controls={runtime.conversations}
+        session={selectedConversation}
+        hostId={selectedHostId}
+        store={fileStore}
+        history={history}
+        onApplied={onChangesApplied}
+        disabled={status !== "ready" || !cloudOnline || historyLoading || compacting}
+      >
+        <ConversationToolbar
+          key={views[0].key}
+          title={conversationStarted ? conversationTitle : undefined}
+          conversation={activeConversation}
+          fileStore={views[0].files}
+          files={views[0].key === contextKey && runtime.files && fileScope
+            ? { controls: runtime.files, scope: fileScope, projectName, cwd: workingDirectory, onReconnect: selectedHostId ? reconnectFiles : undefined }
+            : undefined}
+        />
+        <div className="relative col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col pb-4">
+          {views.map((view, index) => (
+            <Activity key={view.key} mode={index === 0 && conversationStarted ? "visible" : "hidden"}>
+              <Suspense
+                fallback={
+                  <div className="relative min-h-0 w-full flex-1">
+                    <HistorySkeleton />
+                  </div>
+                }
               >
-                <ConversationContent
-                  scrollClassName="px-4"
-                  className="mx-auto w-full max-w-4xl gap-6 px-0 pt-5 pb-8"
+                <Conversation
+                  contextRef={index === 0 ? activeConversation : undefined}
+                  className="static min-h-0 w-full overflow-visible"
+                  initial="instant"
+                  resize="instant"
+                  aria-label="对话记录"
                 >
-                  <FileNavigationContext value={index === 0 && view.key === contextKey ? navigation : undefined}>
-                    <Transcript history={view.history} attachments={runtime.attachments} conversation={index === 0 && view.key === contextKey ? selectedConversation : undefined} plugins={toolCache.entries[view.targetKey]?.value?.plugins} />
-                    {index === 0 && compacting && lastRun && <CompactionNotice />}
-                  </FileNavigationContext>
-                </ConversationContent>
-                <ConversationScrollButton aria-label="回到最新消息" />
-              </HistoryContent>
-            </Conversation>
-          </Activity>
-        ))}
-        {!conversationStarted ? (
-          <div className="flex w-full flex-1 flex-col items-center justify-center gap-6 pt-4 pb-8">
-            <div className="flex flex-col items-center gap-2 px-4 text-center">
-              <h2 id="agent-workspace-title" className="text-4xl font-bold tracking-tight text-foreground">{appName}, 我帮你</h2>
-              <p className="text-sm text-muted-foreground">把想做的事写下来，剩下的交给我。</p>
+                  <HistoryContent
+                    hasRuns={view.history.length > 0}
+                    live={trailingRun(view.history)?.status === "running"}
+                    minimap={<ConversationMinimap history={view.history} />}
+                  >
+                    <ConversationContent
+                      scrollClassName="px-4"
+                      className="mx-auto w-full max-w-4xl gap-6 px-0 pt-5 pb-8"
+                    >
+                      {view.history.length > 0 && (
+                        <Transcript
+                          history={view.history}
+                          attachments={runtime.attachments}
+                          conversation={index === 0 && view.key === contextKey ? selectedConversation : undefined}
+                          onFork={index === 0 && view.key === contextKey && selectedConversation && status === "ready"
+                            && !forking && !compaction && !savingModel && !historyLoading && !historyFailed && cloudOnline
+                            ? forkFromReply : undefined}
+                          plugins={toolCache.entries[view.targetKey]?.value?.plugins}
+                          files={view.files}
+                          cwd={index === 0 && view.key === contextKey && fileScope ? workingDirectory : undefined}
+                          compacting={index === 0 && compacting && !!lastRun}
+                        />
+                      )}
+                    </ConversationContent>
+                    <ConversationScrollButton aria-label="回到最新消息" />
+                  </HistoryContent>
+                </Conversation>
+              </Suspense>
+            </Activity>
+          ))}
+          {!conversationStarted ? (
+            <div className="flex w-full flex-1 flex-col items-center justify-center gap-6 pt-4 pb-8">
+              <div className="flex flex-col items-center gap-2 px-4 text-center">
+                <h2 id="agent-workspace-title" className="text-4xl font-bold tracking-tight text-foreground">{appName}, 我帮你</h2>
+                <p className="text-sm text-muted-foreground">把想做的事写下来，剩下的交给我。</p>
+              </div>
+              {composer}
             </div>
-            {composer}
-          </div>
-        ) : composer}
-      </div>
+          ) : composer}
+        </div>
+      </ChangesProvider>
     </section>
   );
 }
@@ -773,7 +865,7 @@ function ThinkingLevelSlider({
   } as CSSProperties;
 
   return (
-    <div className="mx-1 border-t border-border/70 p-2.5">
+    <div className="mx-1.5 border-t border-border/70 p-2.5">
       <div className="mb-2 flex items-center justify-between text-xs">
         <span className="text-muted-foreground">思考强度</span>
         <span className="font-medium text-foreground">{thinkingLevelLabel(display)}</span>

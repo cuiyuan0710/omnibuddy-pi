@@ -4,6 +4,7 @@ import type {
   AgentModelSelection,
   AgentPrompt,
   ConversationControls,
+  ConversationForkPoint,
   ConversationSummary,
   ConversationUpdate,
   UiRuntime,
@@ -138,6 +139,17 @@ export function createConversationLists({ conversations: controls, projects, clo
     } finally {
       if (requests.get(id) === request) requests.delete(id);
     }
+  }
+
+  async function fork(project: WorkspaceProject | undefined, source: ConversationSummary, point: ConversationForkPoint) {
+    if (!controls) throw new Error("当前环境不支持从回复新建对话。");
+    const result = await controls.fork(source.id, source.cwd, point, source.hostId);
+    const id = project?.id ?? DAILY_CONVERSATION_GROUP;
+    const items = groups.getState()[id]?.items ?? [];
+    // The cloud can publish the new session before the request returns.
+    publish(id, "loaded", [result, ...items.filter((item) => !sameConversation(item, result))]);
+    if (requests.has(id)) void load(project);
+    return result;
   }
 
   async function update(id: string, conversation: ConversationSummary, changes: ConversationUpdate) {
@@ -278,7 +290,7 @@ export function createConversationLists({ conversations: controls, projects, clo
 
   return {
     projectList, groups, runningSessions, load, loadProjects, publish, update, deleteConversation, remove, addProject, removeProject,
-    connectRemoteProject, startTurn, subscribe, reconcile,
+    connectRemoteProject, fork, startTurn, subscribe, reconcile,
   };
 }
 

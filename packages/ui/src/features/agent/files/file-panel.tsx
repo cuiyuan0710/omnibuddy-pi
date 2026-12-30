@@ -1,5 +1,5 @@
 import {
-  ALargeSmall, ChevronRight, CodeXml, Copy, Diff, Eye, Folder, FolderOpen, Globe, Minus, Plus, RefreshCw, Search,
+  ALargeSmall, ChevronRight, CodeXml, Copy, Eye, Folder, FolderOpen, Globe, Minus, Plus, RefreshCw, Search,
   SquareTerminal, WrapText,
 } from "lucide-react";
 import { memo, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -19,6 +19,8 @@ import {
 } from "./file-panel-state";
 import { FilePreview } from "./file-preview";
 import { FileTabs } from "./file-tabs";
+import { ReviewIcon } from "./review-controls";
+import { ReviewPanel } from "./review-panel";
 import { FileTree, useDirectoryWatch } from "./file-tree";
 import { copyFilePath } from "./file-tree-row";
 import { FileTypeIcon } from "./file-type-icon";
@@ -42,7 +44,8 @@ export const FilePanel = memo(function FilePanel(props: FilePanelProps) {
           aria-labelledby={`${panelId}-${tab.id}`}
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         >
-          {tab.view === "create" ? <CreatePanel store={store} /> : <FileBrowser {...props} tab={tab} />}
+          {tab.view === "create" ? <CreatePanel store={store} /> : tab.view === "review"
+            ? <ReviewPanel {...props} selection={tab.review} /> : <FileBrowser {...props} tab={tab} />}
         </div>
       </div>
     </FileTooltips>
@@ -50,7 +53,7 @@ export const FilePanel = memo(function FilePanel(props: FilePanelProps) {
 });
 
 const cards = [
-  { action: "panel.review", icon: Diff },
+  { action: "panel.review", icon: ReviewIcon },
   { action: "panel.browser", icon: Globe },
   { action: "panel.terminal", icon: SquareTerminal },
   { action: "file.open", icon: Folder },
@@ -69,7 +72,8 @@ function CreatePanel({ store }: { store: FilePanelStore }) {
             type="button"
             disabled={planned}
             title={planned ? "暂未开放" : undefined}
-            onClick={action === "file.open" ? () => openPanelTab(store, "files") : undefined}
+            onClick={action === "file.open" ? () => openPanelTab(store, "files")
+              : action === "panel.review" ? () => openPanelTab(store, "review") : undefined}
             aria-keyshortcuts={planned ? undefined : keys.join("+")}
             className={cn(
               "corner-squircle mx-auto flex h-10.5 w-full max-w-[560px] shrink-0 items-center gap-2 rounded-xl border bg-muted/60 px-3.5 text-[13px] outline-none select-none",

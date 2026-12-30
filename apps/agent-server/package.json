@@ -15,6 +15,7 @@
     "@omnibuddy/agent-runtime": "workspace:*",
     "@omnibuddy/contracts": "workspace:*",
     "@omnibuddy/project-store": "workspace:*",
+    "@omnibuddy/turn-changes": "workspace:*",
     "ws": "^8.22.1"
   },
   "devDependencies": {

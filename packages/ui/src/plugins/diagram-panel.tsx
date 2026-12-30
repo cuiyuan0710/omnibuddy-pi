@@ -59,7 +59,7 @@ export function DiagramPanel({
     <div
       dir="ltr"
       data-streamdown={`${name.toLowerCase()}-block`}
-      className={cn("flex min-h-0 min-w-0 flex-col overflow-hidden", fullscreen ? "flex-1" : "corner-squircle my-4 rounded-lg border")}
+      className={cn("flex min-h-0 min-w-0 flex-col overflow-hidden", fullscreen ? "flex-1" : "corner-squircle my-4 rounded-4xl border")}
     >
       <div className={blockHeader}>
         <div role="group" aria-label={`${name} 视图`} className="flex items-center gap-0.5">
@@ -95,7 +95,7 @@ export function DiagramPanel({
           viewportClassName={fullscreen ? undefined : "h-auto max-h-100"}
         >
           <StreamdownContext.Provider value={{ ...context, codeBlockMaxHeight: 0 }}>
-            <CodeBlock code={code} language={language} isIncomplete={incomplete} />
+            <CodeBlock code={code} language={language} isIncomplete={incomplete} lineNumbers={context.lineNumbers} />
           </StreamdownContext.Provider>
         </ScrollArea>
       )}

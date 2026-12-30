@@ -1,9 +1,17 @@
-import { buildSessionProjection, estimateTokens, getLatestCompactionEntry, parseSkillBlock, type AgentSession, type AgentSessionEvent, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { constants } from "node:fs";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import {
+  buildSessionProjection, createEditToolDefinition, createWriteToolDefinition, estimateTokens, getLatestCompactionEntry, parseSkillBlock,
+  type AgentSession, type AgentSessionEvent, type SessionEntry, type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import type { TurnCapture, TurnChangeStore, TurnSummary } from "@omnibuddy/turn-changes";
 import type { AssistantMessage, ImageContent, StopReason, ToolResultMessage } from "@earendil-works/pi-ai";
-import type { AgentAttachment, PreparedAttachments, AgentPrompt, AgentRunTerminalStatus, ContextUsageInfo, ConversationHistoryItem, ConversationPart, ConversationRun, ConversationStep, ConversationTool, ManualCompactionResult } from "@omnibuddy/contracts";
+import type { AgentAttachment, PreparedAttachments, AgentPrompt, AgentRunTerminalStatus, ContextUsageInfo, ConversationForkPoint, ConversationHistoryItem, ConversationInput, ConversationPart, ConversationRun, ConversationStep, ConversationTool, ManualCompactionResult, QueuedPrompt } from "@omnibuddy/contracts";
+import { createPiPromptQueue, type PrepareQueuedFiles } from "./prompt-queue.ts";
 
 // Also shipped to the standalone worker. Keep this module compatible with Node's type stripping.
 export const RUN_START = "omnibuddy.run-start";
+const RUN_INPUT = "omnibuddy.run-input";
 const RUN_END = "omnibuddy.run-end";
 const secretKey = /password|passwd|secret|token|api[-_]?key|authorization|cookie|private[-_]?key/i;
 
@@ -22,7 +30,7 @@ function visibleText(content: unknown): string {
   return content.filter((part) => part?.type === "text" && typeof part.text === "string").map((part) => part.text).join("");
 }
 
-function escapeAttribute(value: string) {
+export function escapeAttribute(value: string) {
   return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
@@ -67,6 +75,47 @@ function displayPrompt(text: string) {
 export function piPromptTitle(text: string) {
   const { prompt, attachments } = displayPrompt(text);
   return prompt || attachments?.[0]?.name || "";
+}
+
+export function piBranchAttachments(entries: SessionEntry[]) {
+  const files = new Map<string, AgentAttachment>();
+  for (const entry of entries) {
+    if (entry.type !== "message" || entry.message.role !== "user") continue;
+    for (const file of displayPrompt(visibleText(entry.message.content)).attachments ?? []) files.set(file.id, file);
+  }
+  return [...files.values()];
+}
+
+/** Keep whole Pi exchanges, including tool results. A queued input starts the next visible turn. */
+export function piForkEntries(entries: SessionEntry[], point: ConversationForkPoint): SessionEntry[] {
+  const invalid = () => new Error("未找到这条已完成的回复，请刷新对话后重试。");
+  if (!point || typeof point.runId !== "string" || !point.runId || !Number.isSafeInteger(point.turnIndex) || point.turnIndex < 0) {
+    throw invalid();
+  }
+  let turn = 0;
+  for (const [index, entry] of entries.entries()) {
+    if (entry.type !== "custom" || (entry.customType !== RUN_INPUT && entry.customType !== RUN_END)) continue;
+    const data = entry.data as { runId?: string; status?: string } | undefined;
+    if (data?.runId !== point.runId) continue;
+    if (entry.customType === RUN_INPUT) {
+      if (turn++ !== point.turnIndex) continue;
+      // Close the copied run at the next input's timestamp without copying that input.
+      return [...entries.slice(0, index), { ...entry, customType: RUN_END, data: { runId: point.runId, status: "completed" } }];
+    }
+    if (turn !== point.turnIndex || data.status !== "completed") throw invalid();
+    // At the latest reply, include subsequent model settings and manual compactions too.
+    const later = entries.slice(index + 1).some((item) => item.type === "message" || (item.type === "custom" && item.customType === RUN_START));
+    return later ? entries.slice(0, index + 1) : entries;
+  }
+  // Plain Pi histories use the prompt entry ID for the run and have no OmniBuddy markers.
+  const start = entries.findIndex((entry) => entry.id === point.runId && entry.type === "message" && entry.message.role === "user");
+  if (start < 0 || point.turnIndex !== 0) throw invalid();
+  const next = entries.findIndex((entry, index) => index > start && (
+    (entry.type === "message" && entry.message.role === "user") || (entry.type === "custom" && entry.customType === RUN_START)
+  ));
+  const path = next < 0 ? entries : entries.slice(0, next);
+  if (!path.slice(start).some((entry) => entry.type === "message" && entry.message.role === "assistant")) throw invalid();
+  return path;
 }
 
 function textPhase(signature?: string) {
@@ -212,16 +261,52 @@ export async function compactPiSession(
   }
 }
 
-// Pi saves the entry before compaction_end. Carry its ID on the live event only.
-type PiTranscriptEvent = AgentSessionEvent & { compactionEntryId?: string };
+type Manager = AgentSession["sessionManager"];
+const captures = new WeakMap<Manager, TurnCapture>();
+
+// Override only the filesystem operations. Pi still resolves paths, validates edits and
+// serializes each file's mutations, including calls dispatched through Codemode.
+export function trackedFileTools(manager: Manager) {
+  const cwd = manager.getCwd();
+  const writer = (id: string) => {
+    const capture = captures.get(manager);
+    return async (path: string, content: string) => {
+      const commit = await capture?.prepare(id, path, content);
+      await writeFile(path, content, "utf8");
+      commit?.();
+    };
+  };
+  const edit = createEditToolDefinition(cwd);
+  const write = createWriteToolDefinition(cwd);
+  edit.execute = (id, ...args) => createEditToolDefinition(cwd, { operations: {
+    access: (path) => access(path, constants.R_OK | constants.W_OK),
+    readFile: (path) => readFile(path),
+    writeFile: writer(id),
+  } }).execute(id, ...args);
+  write.execute = (id, ...args) => createWriteToolDefinition(cwd, { operations: {
+    mkdir: async (path) => { await mkdir(path, { recursive: true }); },
+    writeFile: writer(id),
+  } }).execute(id, ...args);
+  // The SDK registry erases each tool's parameter-specific terminal renderer type.
+  return [edit, write] as ToolDefinition[];
+}
+
+type Delivery = Pick<ConversationInput, "requestId" | "mode" | "deliveredAt">;
+type PiTranscriptEvent =
+  | (AgentSessionEvent & { compactionEntryId?: string; change?: ConversationTool["change"]; delivery?: Delivery })
+  | { type: "prompt_queue"; queue: QueuedPrompt[] }
+  | { type: "turn_changes"; record?: TurnSummary; warning?: string };
 
 // The host may acknowledge a turn before Pi finishes streaming. With attachments,
 // wait for Pi's preflight so a rejected prompt can reuse its uploaded draft.
 export async function startPiPrompt(
-  session: AgentSession, message: AgentPrompt, runId: string, aborted: () => boolean,
-  onEvent: (event: PiTranscriptEvent) => void, prepared?: PreparedAttachments,
+  session: AgentSession, message: AgentPrompt & { requestId?: string }, runId: string, aborted: () => boolean,
+  onEvent: (event: PiTranscriptEvent) => void, prepared?: PreparedAttachments, changes?: TurnChangeStore,
+  prepareQueuedFiles?: PrepareQueuedFiles,
 ) {
-  if (!prepared) return { completion: runPiPrompt(session, message, runId, aborted, onEvent) };
+  const capture = changes?.begin(session.sessionId, session.sessionManager.getCwd(), runId);
+  const queue = createPiPromptQueue(session, aborted, (queue) => onEvent({ type: "prompt_queue", queue }), toPiPrompt, prepareQueuedFiles);
+  if (!prepared) return { updateQueue: queue.updateQueue, completion: runPiPrompt(session, message, runId, aborted, onEvent, queue, capture) };
   let accept!: () => void;
   const accepted = new Promise<void>((resolve) => { accept = resolve; });
   const buffered: PiTranscriptEvent[] = [];
@@ -231,7 +316,7 @@ export async function startPiPrompt(
     // Pi can start a long automatic compaction after auth but before the user message.
     if (event.type === "compaction_start") accept();
     buffered.push(event);
-  }, prepared.files, accept);
+  }, queue, capture, prepared.files, accept);
   await Promise.race([accepted, completion.then(() => { throw new Error("消息未发送，附件已保留。请检查命令或重试。"); })]);
   try {
     prepared.commit();
@@ -241,29 +326,49 @@ export async function startPiPrompt(
   }
   started = true;
   buffered.forEach(onEvent);
-  return { completion };
+  return { completion, updateQueue: queue.updateQueue };
 }
 
 /** Store only the boundary. Pi already persists the ordered messages and results. */
 async function runPiPrompt(
-  session: AgentSession, message: AgentPrompt, runId: string, aborted: () => boolean,
-  onEvent: (event: PiTranscriptEvent) => void, files?: PreparedAttachments["files"], onStarted?: () => void,
+  session: AgentSession, message: AgentPrompt & { requestId?: string }, runId: string, aborted: () => boolean,
+  onEvent: (event: PiTranscriptEvent) => void, queue: ReturnType<typeof createPiPromptQueue>,
+  capture?: TurnCapture, files?: PreparedAttachments["files"], onStarted?: () => void,
 ): Promise<AgentRunTerminalStatus> {
   let status: AgentRunTerminalStatus = "completed";
   let hasUserMessage = false;
   let restoreBudget: (() => void) | undefined;
+  if (capture) captures.set(session.sessionManager, capture);
   const unsubscribe = session.subscribe((event) => {
+    // The SDK queue contains expanded skills and paths. Send only the original UI prompts.
+    if (event.type === "queue_update") return;
+    if (event.type === "agent_start" || event.type === "compaction_start") queue.start();
     // Pi checks again between tool calls and after the final response.
     if (event.type === "turn_end" || (event.type === "compaction_end" && event.result)) {
       restoreBudget?.();
       restoreBudget = applyCompactionBudget(session);
     }
     if (event.type === "message_end") {
-      if (event.message.role === "user") hasUserMessage = true;
+      if (event.message.role === "user") {
+        // Pi persists the user message immediately after notifying us.
+        if (hasUserMessage) {
+          const item = queue.delivered(event.message);
+          const delivery = { requestId: item?.requestId, mode: item?.mode, deliveredAt: Date.now() };
+          session.sessionManager.appendCustomEntry(RUN_INPUT, { runId, ...delivery });
+          onEvent({ ...event, delivery });
+          return;
+        }
+        hasUserMessage = true;
+        if (message.requestId) session.sessionManager.appendCustomEntry(RUN_START, { runId, requestId: message.requestId });
+      }
       if (event.message.role === "assistant") status = stopStatus(event.message.stopReason);
     }
     if (event.type === "agent_settled" && event.aborted) status = "cancelled";
-    if (event.type === "compaction_end" && event.result) {
+    if (event.type === "tool_execution_end" && capture && (event.toolName === "edit" || event.toolName === "write")) {
+      const patch = event.result?.details?.patch;
+      const change = capture.tool(event.toolCallId, typeof patch === "string" ? patch : undefined);
+      onEvent({ ...event, change });
+    } else if (event.type === "compaction_end" && event.result) {
       const compactionEntryId = getLatestCompactionEntry(session.sessionManager.getBranch())?.id;
       onEvent({ ...event, compactionEntryId });
     } else onEvent(event);
@@ -284,7 +389,13 @@ async function runPiPrompt(
   } finally {
     unsubscribe();
     restoreBudget?.();
+    await queue.close();
     if (aborted()) status = "cancelled";
+    if (capture) {
+      captures.delete(session.sessionManager);
+      const result = await capture.finish(session.sessionFile);
+      onEvent({ type: "turn_changes", ...result });
+    }
     if (hasUserMessage) session.sessionManager.appendCustomEntry(RUN_END, { runId, status });
   }
   return status;
@@ -342,15 +453,42 @@ export class PiRunTranscript {
     }
   }
 
-  accept(payload: unknown): "run" | "step" | "context_changed" | undefined {
+  setChanges(record?: TurnSummary) {
+    this.run.changes = record?.changes;
+    for (const tool of this.calls.values()) delete tool.change;
+    for (const { id, change } of record?.tools ?? []) {
+      const tool = this.calls.get(id);
+      if (tool) tool.change = change;
+    }
+  }
+
+  accept(payload: unknown): "run" | "step" | "context_changed" | "queue" | undefined {
     const event = payload as PiTranscriptEvent;
     const steps = this.run.steps;
+    if (event.type === "prompt_queue") {
+      this.run.queue = event.queue;
+      return "queue";
+    }
+    if (event.type === "turn_changes") {
+      this.setChanges(event.record);
+      this.run.changeWarning = event.warning;
+      return;
+    }
     if (event.type === "message_start" || event.type === "message_update" || event.type === "message_end") {
       const { message } = event;
       if (message.role === "user" && event.type === "message_end") {
+        const display = displayPrompt(visibleText(message.content));
+        if (this.receivedPrompt) {
+          const delivery = event.delivery ?? { deliveredAt: message.timestamp };
+          if (delivery.requestId) this.run.queue = this.run.queue?.filter((item) => item.requestId !== delivery.requestId);
+          (this.run.inputs ??= []).push({
+            ...display, ...delivery, afterSteps: steps.length, afterCompactions: this.run.compactions?.length ?? 0,
+          });
+          this.lastStop = undefined;
+          return "run";
+        }
         this.receivedPrompt = true;
         this.run.startedAt = message.timestamp;
-        const display = displayPrompt(visibleText(message.content));
         this.run.skill = display.skill;
         if (!this.run.attachments && (!this.run.prompt || display.skill)) {
           this.run.prompt = display.prompt;
@@ -385,7 +523,10 @@ export class PiRunTranscript {
       if (!tool) return;
       tool.status = event.type === "tool_execution_end" ? event.isError ? "failed" : "completed" : "running";
       if (event.type === "tool_execution_update") tool.output = preview(visibleText(event.partialResult?.content));
-      if (event.type === "tool_execution_end") tool.output = preview(visibleText(event.result?.content));
+      if (event.type === "tool_execution_end") {
+        tool.output = preview(visibleText(event.result?.content));
+        if (event.change) tool.change = event.change;
+      }
       return "step";
     }
     if ((event.type === "compaction_start" || event.type === "compaction_end") && event.reason !== "manual") {
@@ -418,6 +559,7 @@ export class PiRunTranscript {
 
   finish(status: AgentRunTerminalStatus, at = Date.now()): ConversationRun {
     this.clearPendingCompaction();
+    delete this.run.queue;
     const last = this.run.steps.at(-1);
     this.run.status = status === "completed" ? stopStatus(this.lastStop) : status;
     if (this.run.status === "completed" && last?.streaming) this.run.status = "interrupted";
@@ -439,11 +581,12 @@ export class PiRunTranscript {
   }
 }
 
-export function readPiRuns(entries: SessionEntry[]): ConversationHistoryItem[] {
+export function readPiRuns(entries: SessionEntry[], changes?: ReadonlyMap<string, TurnSummary>): ConversationHistoryItem[] {
   const history: ConversationHistoryItem[] = [];
   let byId: Map<string, SessionEntry> | undefined;
   let current: PiRunTranscript | undefined;
   let start: { runId: string; requestId: string } | undefined;
+  let delivery: Delivery | undefined;
   let lastAt = 0;
   function finishUnclosed() {
     if (!current) return;
@@ -476,7 +619,15 @@ export function readPiRuns(entries: SessionEntry[]): ConversationHistoryItem[] {
       const data = entry.data as typeof start;
       if (typeof data?.runId !== "string" || typeof data.requestId !== "string") continue;
       finishUnclosed();
+      delivery = undefined;
       start = data;
+      continue;
+    }
+    if (entry.type === "custom" && entry.customType === RUN_INPUT && current) {
+      const data = entry.data as (Delivery & { runId: string }) | undefined;
+      if (data?.runId === current.run.id) {
+        delivery = { requestId: data.requestId, mode: data.mode, deliveredAt: data.deliveredAt };
+      }
       continue;
     }
     if (entry.type === "custom" && entry.customType === RUN_END && current) {
@@ -484,21 +635,24 @@ export function readPiRuns(entries: SessionEntry[]): ConversationHistoryItem[] {
       if (!end?.runId || !end.status) continue;
       if (current.run.requestId && current.run.id !== end.runId) continue;
       current.run.id = end.runId;
+      if (changes) current.setChanges(changes.get(end.runId));
       history.push(current.finish(end.status, Date.parse(entry.timestamp)));
       current = undefined;
+      delivery = undefined;
       continue;
     }
     if (entry.type !== "message") continue;
     const { message } = entry;
-    if (message.role === "user") {
+    if (message.role === "user" && !delivery) {
       finishUnclosed();
       current = new PiRunTranscript(start?.runId ?? entry.id, { prompt: "" }, message.timestamp);
       if (start) current.run.requestId = start.requestId;
       start = undefined;
-    } else if (message.role !== "assistant" && message.role !== "toolResult") continue;
+    } else if (message.role !== "user" && message.role !== "assistant" && message.role !== "toolResult") continue;
     lastAt = Date.parse(entry.timestamp);
     current ??= new PiRunTranscript(entry.id, { prompt: "" }, message.timestamp);
-    current.accept({ type: "message_end", message });
+    current.accept({ type: "message_end", message, delivery });
+    delivery = undefined;
   }
   finishUnclosed();
   return history;

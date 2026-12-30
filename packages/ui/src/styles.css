@@ -2,7 +2,6 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/inter";
-@import "katex/dist/katex.min.css";
 @import "./styles/prompt.css";
 
 @custom-variant dark (&:is(.dark *));
@@ -46,20 +45,6 @@
 .file-markdown .katex-display > .katex {
   text-align: left;
 }
-
-::highlight(conversation-match), ::highlight(file-match) {
-  background-color: #fce588;
-  color: #302608;
-}
-
-::highlight(conversation-current), ::highlight(file-current) {
-  background-color: #ff9f45;
-  color: #281405;
-}
-
-/* Keep the original glyphs visible through the PDF text layer. */
-::highlight(pdf-match) { background-color: rgb(255 214 0 / 40%); }
-::highlight(pdf-current) { background-color: rgb(255 126 0 / 58%); }
 
 /* Expand toward the preview while keeping each turn's hit area fixed. */
 .conversation-minimap {
@@ -212,8 +197,13 @@ body > div[id^="domnibuddy-mermaid-"] {
 }
 
 .response-code [data-streamdown="code-block-body"] {
+  @apply pt-3 pr-3 pb-2.5 pl-4;
   overflow: visible;
   border: 0;
+}
+
+.response-code [data-streamdown="code-block-body"] pre > code {
+  display: block;
 }
 
 .model-thinking-slider {

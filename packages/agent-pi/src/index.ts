@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto";
 import { mkdir, readdir, rmdir, unlink, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import {
   createAgentSession,
   SessionManager,
@@ -9,9 +8,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { AgentModelSelection, ConversationHistoryItem } from "@omnibuddy/contracts";
 import { readPiRuns } from "./transcript.js";
+import { getPiSessionDirectory, sortPiSessions } from "./session-files.js";
+import type { TurnChangeStore } from "@omnibuddy/turn-changes";
 import { createOmniResourceLoader } from "../resources.mjs";
 
 export { PiAgentRunner, type PiAgentOptionsResolver } from "./runner.js";
+export { findPiSessionFile, getPiSessionDirectory, listPiSessions, normalizeSessionCwd } from "./session-files.js";
 export { PiRunTranscript, piPromptTitle } from "./transcript.js";
 export { isAgentNarrationMode } from "./narration.js";
 export { PiModelSettings } from "../model-settings.mjs";
@@ -54,23 +56,6 @@ export interface PiSessionRecord {
   firstMessage: string;
   created: Date;
   modified: Date;
-}
-
-/**
- * Normalize a cwd before hashing so equivalent path spellings share one folder.
- * Windows paths are case-insensitive; separators and Unicode are normalized on
- * every platform. The lexical normalization also works after a project moved.
- */
-export function normalizeSessionCwd(cwd: string): string {
-  let normalized = resolve(cwd).replace(/\\/g, "/").normalize("NFC");
-  if (process.platform === "win32") normalized = normalized.toLowerCase();
-  return normalized;
-}
-
-/** The stable SHA-256 directory used by Pi for this working directory. */
-export function getPiSessionDirectory({ cwd, agentDir }: PiAgentHostOptions): string {
-  const cwdHash = createHash("sha256").update(normalizeSessionCwd(cwd), "utf8").digest("hex");
-  return join(agentDir, "sessions", cwdHash);
 }
 
 /** Create a persistent Pi session in the cwd's application-owned directory. */
@@ -132,27 +117,6 @@ export async function createPiSessionRecord(
   };
 }
 
-/** Resolve a single session by its Pi header, without loading other transcript bodies. */
-export function findPiSessionFile(options: PiAgentHostOptions, id: string) {
-  return SessionManager.findById(options.cwd, id, getPiSessionDirectory(options));
-}
-
-/** List the persisted sessions for a single working directory. */
-export async function listPiSessions(options: PiAgentHostOptions): Promise<SessionInfo[]> {
-  const sessions = await SessionManager.list(options.cwd, getPiSessionDirectory(options));
-  const sessionsById = new Map<string, SessionInfo>();
-  for (const session of sessions) {
-    const existing = sessionsById.get(session.id);
-    if (!existing
-      || session.messageCount > existing.messageCount
-      || (session.messageCount === existing.messageCount
-        && session.modified.getTime() > existing.modified.getTime())) {
-      sessionsById.set(session.id, session);
-    }
-  }
-  return [...sessionsById.values()].sort((left, right) => right.modified.getTime() - left.modified.getTime());
-}
-
 /** Remove one saved Pi session without touching other sessions in the cwd. */
 export async function removePiSession(options: PiAgentHostOptions, sessionId: string): Promise<void> {
   const sessions = await SessionManager.list(options.cwd, getPiSessionDirectory(options));
@@ -163,13 +127,14 @@ export async function removePiSession(options: PiAgentHostOptions, sessionId: st
 export async function listPiSessionMessages(
   options: PiAgentHostOptions,
   sessionId: string,
+  changes?: TurnChangeStore,
 ): Promise<ConversationHistoryItem[]> {
   const sessionDir = getPiSessionDirectory(options);
   const info = (await SessionManager.list(options.cwd, sessionDir)).find((session) => session.id === sessionId);
   if (!info) return [];
 
   const manager = SessionManager.open(info.path, sessionDir, options.cwd);
-  return readPiRuns(manager.getBranch());
+  return readPiRuns(manager.getBranch(), await changes?.list(sessionId, options.cwd));
 }
 
 /** List sessions stored in all cwd-hash subdirectories of this Pi agent root. */
@@ -187,7 +152,7 @@ export async function listAllPiSessions(agentDir: string): Promise<SessionInfo[]
     .filter((entry) => entry.isDirectory() && /^[a-f\d]{64}$/i.test(entry.name))
     .map((entry) => join(sessionsRoot, entry.name));
   const groups = await Promise.all(sessionDirectories.map((sessionDir) => SessionManager.listAll(sessionDir)));
-  return groups.flat().sort((left, right) => right.modified.getTime() - left.modified.getTime());
+  return sortPiSessions(groups.flat());
 }
 
 /** Remove only Pi JSONL files for a cwd, retaining any unrelated files. */

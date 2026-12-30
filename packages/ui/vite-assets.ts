@@ -3,9 +3,34 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Plugin } from "vite";
+import type { Plugin, Rolldown } from "vite";
 
 export const uiPublicDir = fileURLToPath(new URL("./public/", import.meta.url));
+
+// The XLSX package ships separate page and worker copies of the same fonts and
+// chart data. Drop the package's build suffix so Vite can reuse identical chunks.
+function chunkFileNames({ facadeModuleId }: Rolldown.PreRenderedChunk) {
+  const data = /\/@extend-ai\/react-xlsx\/dist\/(payload|[\w-]+-data)-[A-Z0-9]+\.js$/.exec(facadeModuleId ?? "");
+  return data ? `assets/xlsx-${data[1]}-[hash].js` : "assets/[name]-[hash].js";
+}
+
+export const uiWorker = { format: "es", rolldownOptions: { output: { chunkFileNames } } } as const;
+
+// Combine small shared UI chunks only if they already belong to the startup graph.
+const codeSplitting: Rolldown.CodeSplittingOptions = {
+  groups: [
+    { name: "react", tags: ["$initial"], test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+    { name: "editor", tags: ["$initial"], test: /node_modules[\\/]prosemirror-/ },
+    { name: "base-ui", tags: ["$initial"], test: /node_modules[\\/]@base-ui[\\/]/ },
+    { name: "shared-ui", tags: ["$initial"], minShareCount: 2 },
+  ],
+};
+
+export const uiBuild = {
+  rolldownOptions: {
+    output: { chunkFileNames, codeSplitting },
+  },
+};
 
 // Only the names go into the JS bundle. Both hosts serve the SVGs beside index.html.
 export const materialIconNames = readdirSync(new URL("./public/material-icons/", import.meta.url))

@@ -4,7 +4,7 @@ import { useStore } from "zustand";
 import { AppIcon } from "@/components/app/app-icon";
 import { ShortcutKeys } from "@/components/app/shortcut-keys";
 import { Button } from "@/components/ui/button";
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -15,11 +15,15 @@ import {
   activateFileTab, closeFileTabs, moveFileTab, openPanelTab, selectFile, type FilePanelStore, type FileTab,
 } from "./file-panel-state";
 import { FileTypeIcon } from "./file-type-icon";
+import { ReviewIcon } from "./review-controls";
 import { tabFade, useTabStrip } from "@/hooks/use-tab-strip";
 
 const tabType = "application/x-omnibuddy-file-tab";
+const tabMenuClass = "corner-squircle max-h-(--available-height) animate-none! rounded-xl p-1 shadow-lg ring-0";
+const tabGroupClass = "p-0 text-popover-foreground **:[[cmdk-group-heading]]:px-1.5 **:[[cmdk-group-heading]]:py-1";
 
 function tabLabel({ view, path }: FileTab) {
+  if (view === "review") return "审查";
   if (!path) return view === "create" ? "创建" : "文件";
   return path.slice(path.lastIndexOf("/") + 1);
 }
@@ -117,7 +121,7 @@ export const FileTabs = memo(function FileTabs({ store, panelId }: {
                           : "group-hover/tab:[--tab-fade-offset:1.25rem] group-focus-within/tab:[--tab-fade-offset:1.25rem]",
                       )}
                     >
-                      {tab.path ? <FileTypeIcon name={label} /> : <AppIcon icon={tab.view === "create" ? SquarePlus : FolderOpen} className="size-3.5" aria-hidden />}
+                      {tab.path ? <FileTypeIcon name={label} /> : <AppIcon icon={tab.view === "review" ? ReviewIcon : tab.view === "create" ? SquarePlus : FolderOpen} className="size-3.5" aria-hidden />}
                       <span className="shrink-0">{label}</span>
                     </span>
                   </TooltipTrigger>
@@ -135,7 +139,7 @@ export const FileTabs = memo(function FileTabs({ store, panelId }: {
                     <AppIcon icon={X} className="size-3.5" aria-hidden />
                   </TooltipTrigger>
                 </ContextMenuTrigger>
-                <ContextMenuContent className="corner-squircle animate-none! rounded-xl">
+                <ContextMenuContent className={tabMenuClass}>
                   <ContextMenuItem onClick={() => closeFileTabs(store, tab.id)}>
                     关闭标签页<ShortcutKeys action="tab.close" className="ml-auto" />
                   </ContextMenuItem>
@@ -166,17 +170,18 @@ function TabOverview({ store, tabs, activeId }: { store: FilePanelStore; tabs: F
         value={tab.id}
         keywords={[tab.path ?? name]}
         showIndicator={false}
-        className="corner-squircle gap-1.5 rounded-lg text-xs"
+        highlightSelected={false}
+        className="gap-1.5 rounded-md px-1.5 py-1 data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground data-[selected=true]:*:[svg]:text-accent-foreground"
         onSelect={() => {
           if (closed && tab.path) selectFile(store, tab.path);
           else activateFileTab(store, tab);
           setOpen(false);
         }}
       >
-        {tab.path ? <FileTypeIcon name={name} /> : <AppIcon icon={tab.view === "create" ? SquarePlus : FolderOpen} className="text-muted-foreground" aria-hidden />}
+        {tab.path ? <FileTypeIcon name={name} /> : <AppIcon icon={tab.view === "review" ? ReviewIcon : tab.view === "create" ? SquarePlus : FolderOpen} className="text-muted-foreground" aria-hidden />}
         <TooltipTrigger render={<span />} className={tabFade} payload={tab.path ?? name}>
           <span className="block">{name}</span>
-          {tab.path && tab.path !== name && <span className="block text-muted-foreground">{tab.path}</span>}
+          {tab.path && tab.path !== name && <span className="block text-xs text-muted-foreground">{tab.path}</span>}
         </TooltipTrigger>
         {tab.id === activeId && <AppIcon icon={Check} aria-label="当前标签页" />}
       </CommandItem>
@@ -197,9 +202,9 @@ function TabOverview({ store, tabs, activeId }: { store: FilePanelStore; tabs: F
       >
         <AppIcon icon={ChevronDown} aria-hidden />
       </TooltipTrigger>
-      <PopoverContent align="start" aria-label="标签页总览" className="corner-squircle w-72 max-w-(--available-width) animate-none! rounded-xl p-1.5">
+      <PopoverContent align="start" aria-label="标签页总览" className={cn(tabMenuClass, "w-72 max-w-(--available-width)")}>
         <Command
-          className="corner-squircle h-auto rounded-lg!"
+          className="h-auto rounded-none! bg-transparent"
           filter={(_, search, keywords) => {
             const path = keywords?.[0]?.toLowerCase() ?? "";
             return search.toLowerCase().trim().split(/\s+/).every((term) => path.includes(term)) ? 1 : 0;
@@ -207,19 +212,20 @@ function TabOverview({ store, tabs, activeId }: { store: FilePanelStore; tabs: F
         >
           <CommandInput
             placeholder="搜索标签页或路径"
-            wrapperClassName="corner-squircle border-0 inset-ring inset-ring-input/30 transition-none"
-            className="pr-2 text-xs"
+            wrapperClassName="rounded-none! border-0 border-b border-border bg-transparent transition-none dark:bg-transparent"
+            className="pr-1.5"
           />
           <ScrollArea
-            viewportClassName="h-auto max-h-[min(45vh,20rem)] scroll-py-1 overscroll-contain"
+            viewportClassName="h-auto max-h-[min(45vh,20rem,calc(var(--available-height)-2.5rem))] scroll-py-1 overscroll-contain"
             contentProps={{ style: { minWidth: 0 } }}
           >
             <CommandList className="max-h-none overflow-visible">
               <CommandEmpty>没有匹配的标签页</CommandEmpty>
-              <CommandGroup heading="已打开" className="p-0">{tabs.map((tab) => row(tab))}</CommandGroup>
-              {recent.length > 0 && (
-                <CommandGroup heading="最近关闭" className="p-0">{recent.map((tab) => row(tab, true))}</CommandGroup>
-              )}
+              <CommandGroup heading="已打开" className={tabGroupClass}>{tabs.map((tab) => row(tab))}</CommandGroup>
+              {recent.length > 0 && <>
+                <CommandSeparator className="my-1" />
+                <CommandGroup heading="最近关闭" className={tabGroupClass}>{recent.map((tab) => row(tab, true))}</CommandGroup>
+              </>}
             </CommandList>
           </ScrollArea>
         </Command>

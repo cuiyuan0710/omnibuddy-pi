@@ -4,24 +4,17 @@ import type { CustomRenderer } from "streamdown";
 import { streamdownPlugins } from "@/components/ai-elements/message";
 import { ResponseMermaid } from "@/features/agent/response-mermaid";
 import { ResponseECharts } from "./echarts/renderer";
+import { diagramPlugins } from "./diagrams";
 
-// Optional model instructions live in packages/agent-pi/plugins/<language>/prompt.md.
-export const diagramPlugins = [
-  {
-    language: "echarts", component: ResponseECharts, name: "ECharts",
-    description: "在回复中生成并展示柱状图、折线图等数据图表。",
-  },
-  {
-    language: "mermaid", component: ResponseMermaid, name: "Mermaid",
-    description: "在回复中生成并展示流程图、时序图等示意图。",
-  },
-] satisfies (CustomRenderer & { language: string; name: string; description: string })[];
+const components = { echarts: ResponseECharts, mermaid: ResponseMermaid };
+const diagrams = diagramPlugins.map(({ language }) => ({
+  language, component: components[language],
+})) satisfies CustomRenderer[];
 
 export function markdownPlugins(enabled?: AgentToolSettings["plugins"]) {
-  const renderers = diagramPlugins.filter(({ language }) => enabled?.[language] !== false);
-  // Streamdown also has a built-in Mermaid fallback when no custom renderer matches.
-  const standard = enabled?.mermaid === false ? { ...streamdownPlugins, mermaid: undefined } : streamdownPlugins;
-  return { ...standard, renderers };
+  // Only our renderer loads Mermaid. Disabled diagrams stay ordinary code blocks.
+  const renderers = diagrams.filter(({ language }) => enabled?.[language] !== false);
+  return { ...streamdownPlugins, renderers };
 }
 
 export const MarkdownPluginsContext = createContext(markdownPlugins());

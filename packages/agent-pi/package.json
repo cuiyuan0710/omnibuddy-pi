@@ -18,6 +18,7 @@
     "@omnibuddy/contracts": "workspace:*"
   },
   "devDependencies": {
+    "@omnibuddy/turn-changes": "workspace:*",
     "typescript": "^5.9.0"
   }
 }

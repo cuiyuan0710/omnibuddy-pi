@@ -22,13 +22,14 @@ export type PromptEditorHandle = {
 };
 
 export function PromptEditor({
-  ref, value, onChange, onCursor, onKeyDown, submitDisabled, placeholder, ...aria
+  ref, value, onChange, onCursor, onKeyDown, onSteer, submitDisabled, placeholder, ...aria
 }: AriaAttributes & {
   ref: Ref<PromptEditorHandle>;
   value: PromptDocument;
   onChange: (value: PromptDocument) => void;
   onCursor: (position: number) => void;
   onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
+  onSteer?: (value: PromptDocument) => void;
   submitDisabled: boolean;
   placeholder: string;
 }) {
@@ -102,6 +103,9 @@ export function PromptEditor({
     if (action === "prompt.attach") {
       event.preventDefault();
       attachments.openFileDialog();
+    } else if (action === "prompt.steer" && onSteer) {
+      event.preventDefault();
+      if (!submitDisabled) onSteer(view.state.doc);
     } else if (action === "prompt.send") {
       event.preventDefault();
       if (!submitDisabled) event.currentTarget.closest("form")?.requestSubmit();

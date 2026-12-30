@@ -1,21 +1,16 @@
 import type { WorkspaceFilePreview, WorkspaceFileRange } from "@omnibuddy/contracts";
-import { createMathPlugin } from "@streamdown/math";
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Streamdown } from "streamdown";
 import { useStore } from "zustand";
+import { FileOffice, FilePdf } from "./document-readers";
 import { FileFindBar } from "./file-find-bar";
 import { FileImage, FileMermaid } from "./file-image";
-import { FileLink } from "./file-link";
 import { FileMedia } from "./file-media";
-import { normalizeFileMath } from "./file-markdown-math";
-import { FileOffice } from "./file-office";
 import { DocumentLoading, FilePreviewStatus, fileReadError, FileScrollArea } from "./file-panel-controls";
-import { activeFileTab, closeFileTabs, refreshFiles, type FileBrowserProps, type FileFinder, type FilePanelStore } from "./file-panel-state";
+import { activeFileTab, closeFileTabs, refreshFiles, type FileBrowserProps, type FileFinder } from "./file-panel-state";
 import { FileSource } from "./file-source";
-import { parseFileReference } from "./file-reference";
 
-const FilePdf = lazy(() => import("./file-pdf"));
+const FileMarkdown = lazy(() => import("./file-markdown"));
 
 export function FilePreview({ controls, scope, store, cwd, path, onOpenFinder, onCloseFinder }: FileBrowserProps & {
   cwd?: string;
@@ -71,14 +66,13 @@ export function FilePreview({ controls, scope, store, cwd, path, onOpenFinder, o
 
   if (preview === undefined) return <FilePreviewStatus>正在读取…</FilePreviewStatus>;
   if (!preview) return null;
-  if (preview.kind === "office") {
-    return <FileOffice key={preview.revision} preview={preview} position={scroll} path={path} read={readDocument} store={store} />;
-  }
-  if (preview.kind === "pdf") {
+  if (preview.kind === "office" || preview.kind === "pdf") {
+    const reader = { position: scroll, path, read: readDocument, store };
     return (
-      <Suspense fallback={<DocumentLoading label="PDF" />}>
-        <FilePdf key={preview.revision} preview={preview} position={scroll} path={path} read={readDocument} store={store}
-          finder={finder} onCloseFinder={onCloseFinder} />
+      <Suspense key={preview.revision} fallback={<DocumentLoading label={preview.kind === "pdf" ? "PDF" : "Office"} />}>
+        {preview.kind === "pdf"
+          ? <FilePdf {...reader} preview={preview} finder={finder} onCloseFinder={onCloseFinder} />
+          : <FileOffice {...reader} preview={preview} />}
       </Suspense>
     );
   }
@@ -99,7 +93,7 @@ export function FilePreview({ controls, scope, store, cwd, path, onOpenFinder, o
   const rendered = mode === "rendered";
   const markdown = rendered && format === "markdown";
   return (
-    <>
+    <Suspense fallback={<DocumentLoading label="Markdown" />}>
       {finder && (
         <FileFindBar finder={finder} viewport={viewport} text={text} store={store} onOpen={onOpenFinder} onClose={onCloseFinder} />
       )}
@@ -117,40 +111,6 @@ export function FilePreview({ controls, scope, store, cwd, path, onOpenFinder, o
       {truncated && (
         <p className="border-t px-3 py-1.5 text-xs text-muted-foreground">文件较大，仅显示前 512 KiB 内的完整行</p>
       )}
-    </>
+    </Suspense>
   );
 }
-
-const markdownPlugins = { math: createMathPlugin({ singleDollarTextMath: true }) };
-
-const FileMarkdown = memo(function FileMarkdown({ text, path, cwd, store, fontSize }: {
-  fontSize: number;
-  text: string;
-  path: string;
-  cwd?: string;
-  store: FilePanelStore;
-}) {
-  return (
-    <div className="assistant-response file-markdown min-w-0 px-4 py-3 wrap-anywhere select-text"
-      style={{ "--chat-font-size": fontSize + "px" } as CSSProperties}>
-      <Streamdown
-        mode="static"
-        plugins={markdownPlugins}
-        controls={false}
-        skipHtml
-        rehypePlugins={[]}
-        urlTransform={(url, key, node) => key === "href" && node.tagName === "a" ? url : null}
-        components={{
-          a: ({ href, children }) => {
-            const target = href && parseFileReference(href, cwd ?? "", path);
-            if (!target || !href) return <span className="underline">{children}</span>;
-            return <FileLink store={store} target={target} reference={decodeURIComponent(href)}>{children}</FileLink>;
-          },
-          img: ({ alt }) => <span className="text-muted-foreground">[{alt || "图片"}]</span>,
-        }}
-      >
-        {normalizeFileMath(text)}
-      </Streamdown>
-    </div>
-  );
-});

@@ -1,6 +1,6 @@
 import { Blocks, Bot, Box, ChartNoAxesCombined, Cloud, Info, Keyboard, Plug, Server, Settings, Settings2 } from "lucide-react";
 import type { AgentToolSettings, RemoteHostSummary, UiRuntime, WorkspaceProject } from "@omnibuddy/contracts";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import {
@@ -12,12 +12,15 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { AppearancePanel } from "@/components/app/settings/appearance-panel";
 import { GeneralPanel } from "@/components/app/settings/general-panel";
-import { ModelsPanel } from "@/components/app/settings/models-panel";
-import { ResourceLabel, ResourceSettingsPanel } from "@/components/app/settings/resources-panel";
+import { ResourceLabel } from "@/components/app/settings/resource-label";
 import { ShortcutsPanel } from "@/components/app/settings/shortcuts-panel";
 import { useSettingsCache, type SettingsCache } from "@/components/app/settings/use-settings-cache";
 import { AppInfoPanel } from "@/features/about/app-info-panel";
-import { RemoteHostSettingsPanel } from "@/features/agent/remote-host-dialog";
+
+const ModelsPanel = lazy(() => import("./settings/models-panel").then(({ ModelsPanel }) => ({ default: ModelsPanel })));
+const ResourceSettingsPanel = lazy(() => import("./settings/resources-panel").then(({ ResourceSettingsPanel }) => ({ default: ResourceSettingsPanel })));
+const RemoteHostSettingsPanel = lazy(() => import("@/features/agent/remote-host-dialog").then(({ RemoteHostSettingsPanel }) => ({ default: RemoteHostSettingsPanel })));
+const loading = <span role="status" className="m-auto text-sm text-muted-foreground">正在加载设置…</span>;
 
 const RESOURCE_PAGES = [
   { type: "tools", icon: Bot },
@@ -68,7 +71,11 @@ function SettingsPage({ active, children }: { active: boolean; children: ReactNo
     if (active) setVisited(true);
   }, [active]);
   if (!visited && !active) return null;
-  return <div className={active ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>{children}</div>;
+  return (
+    <div className={active ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
+      <Suspense fallback={loading}>{children}</Suspense>
+    </div>
+  );
 }
 
 function SettingsPages({
@@ -239,7 +246,9 @@ function SettingsPages({
           />
         </SettingsPage>
       ))}
-      {section === "ssh-hosts" && <RemoteHostSettingsPanel runtime={runtime} open={open} />}
+      {section === "ssh-hosts" && (
+        <Suspense fallback={loading}><RemoteHostSettingsPanel runtime={runtime} open={open} /></Suspense>
+      )}
       {section === "cloud" && environmentForm && (
         <section aria-label="官方云端环境" className="min-w-0 flex-1 space-y-6 overflow-y-auto px-4 py-2 sm:px-6">
           <div>

@@ -3,7 +3,7 @@ import type { PreviewCard } from "@base-ui/react/preview-card";
 import type { ConversationHistoryItem, ConversationRun } from "@omnibuddy/contracts";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
-import { isConversationRun, promptLabel, transcriptRows } from "./transcript";
+import { isConversationRun, promptLabel, transcriptRows, transcriptTurns } from "./transcript";
 
 const TURN_INSET = 24;
 // Keep 64px on either side of the 896px transcript when the sidebar is open.
@@ -37,7 +37,7 @@ function TurnPreview({ run, index }: { run: ConversationRun; index: number }) {
 }
 
 export function ConversationMinimap({ history }: { history: ConversationHistoryItem[] }) {
-  const runs = useMemo(() => history.filter(isConversationRun), [history]);
+  const runs = useMemo(() => history.filter(isConversationRun).flatMap(transcriptTurns), [history]);
   const { scrollRef } = useStickToBottomContext();
   const card = useRef<PreviewCard.Root.Actions>(null);
   const [visible, setVisible] = useState(false);
@@ -170,7 +170,7 @@ const TurnMarkers = memo(function TurnMarkers({ runs, card }: MinimapProps & {
     const preview = prompt.length > 120 ? `${prompt.slice(0, 120)}…` : prompt;
     return (
       <HoverCardTrigger
-        key={id}
+        key={id + "-" + index}
         render={<button type="button" />}
         payload={index}
         delay={40}

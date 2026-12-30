@@ -16,6 +16,7 @@ import {
 } from "./ssh/host-key-verifier.js";
 import type {
   AgentEventEnvelope,
+  AgentRunHandle,
   AttachmentControls,
   AttachmentDraft,
   AgentRunRequest,
@@ -26,7 +27,15 @@ import type {
   ContextUsageInfo,
   AgentRunTerminalStatus,
   BuiltinModelLimitsPatch,
+  ConversationForkPoint,
   ConversationHistoryItem,
+  ConversationSummary,
+  ChangeAction,
+  ChangePreviewFile,
+  FileChangeDiff,
+  GitReview,
+  GitReviewRequest,
+  RunChanges,
   ConversationUpdate,
   ModelApiOption,
   ModelProviderInput,
@@ -411,6 +420,7 @@ export class RemoteHostManager {
       readDocumentRange: (path: string, range: WorkspaceFileRange) => this.request<string>(hostId, "file-document-range", { cwd, path, range }),
       readMediaRange: (path: string, range: WorkspaceFileRange) => this.request<string>(hostId, "file-media-range", { cwd, path, range }),
       gitStatus: () => this.request<WorkspaceGitEntry[] | null>(hostId, "file-git", { cwd }),
+      gitReview: (request: GitReviewRequest) => this.request<GitReview | null>(hostId, "file-git-review", { cwd, request }),
       searchFiles: async (query: string, options?: WorkspaceSearchOptions, signal?: AbortSignal) => {
         const worker = this.requireWorker(hostId);
         const searchId = randomUUID();
@@ -509,12 +519,28 @@ export class RemoteHostManager {
     return history;
   }
 
+  readChanges(hostId: string, cwd: string, sessionId: string, runId: string, toolId?: string) {
+    return this.request<FileChangeDiff[]>(hostId, "read-changes", { cwd, sessionId, runId, toolId });
+  }
+
+  previewChanges(hostId: string, cwd: string, sessionId: string, runId: string, action: ChangeAction) {
+    return this.request<ChangePreviewFile[]>(hostId, "preview-changes", { cwd, sessionId, runId, action });
+  }
+
+  applyChanges(hostId: string, cwd: string, sessionId: string, runId: string, action: ChangeAction) {
+    return this.request<RunChanges["state"]>(hostId, "apply-changes", { cwd, sessionId, runId, action });
+  }
+
   async attachment(hostId: string, method: keyof AttachmentControls, input: unknown) {
     return this.request(hostId, "attachment", { method, input });
   }
 
   async createSession(hostId: string, cwd: string, reservation?: AttachmentDraft): Promise<unknown> {
     return this.request(hostId, "create-session", { cwd, reservation });
+  }
+
+  forkSession(hostId: string, cwd: string, sessionId: string, point: ConversationForkPoint) {
+    return this.request<ConversationSummary>(hostId, "fork-session", { cwd, sessionId, point });
   }
 
   async updateSession(hostId: string, cwd: string, sessionId: string, changes: ConversationUpdate): Promise<void> {
@@ -529,7 +555,7 @@ export class RemoteHostManager {
     hostId: string,
     request: AgentRunRequest,
     onEvent: (event: AgentEventEnvelope) => void,
-  ): Promise<{ runId: string; completion: Promise<AgentRunTerminalStatus> }> {
+  ): Promise<AgentRunHandle> {
     const client = this.requireWorker(hostId);
     return client.startTurn(request, hostId, onEvent);
   }
@@ -1091,7 +1117,7 @@ class RemoteWorkerClient {
     request: AgentRunRequest,
     hostId: string,
     onEvent: (event: AgentEventEnvelope) => void,
-  ): Promise<{ runId: string; completion: Promise<AgentRunTerminalStatus> }> {
+  ): Promise<AgentRunHandle> {
     if (request.attachments?.length && !this.promptAttachments) {
       throw new Error("当前 SSH 运行服务不支持附件，请升级远端运行服务后重试。");
     }
@@ -1139,7 +1165,14 @@ class RemoteWorkerClient {
       this.promptEventHandlers.delete(id);
       throw new Error("远程 Pi 未返回任务编号。");
     }
-    return { runId: result.runId, completion };
+    const { runId } = result;
+    return {
+      runId, completion,
+      updateQueue: async (action) => {
+        const response = await this.request("update-queue", { runId, action });
+        if (!response.ok) throw new Error(response.error || "远程消息队列更新失败。");
+      },
+    };
   }
 
   private readonly promptEventHandlers = new Map<string, (message: WorkerMessage) => void>();

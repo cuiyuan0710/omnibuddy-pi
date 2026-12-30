@@ -10,6 +10,7 @@
     "packages/contracts",
     "packages/domain",
     "packages/project-store",
+    "packages/turn-changes",
     "packages/agent-runtime",
     "packages/agent-pi",
     "packages/remote",

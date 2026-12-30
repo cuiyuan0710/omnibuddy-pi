@@ -7,6 +7,7 @@ apps/remote-worker/release/
 apps/desktop/assets/omnibuddy.icns
 apps/ssh_password
 out/
+.viz/
 .vite/
 .bun/
 .tmp/

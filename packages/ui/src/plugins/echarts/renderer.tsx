@@ -2,7 +2,7 @@ import { Download } from "lucide-react";
 import { memo, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { CodeBlockDownloadButton, type CustomRendererProps } from "streamdown";
-import { useInitialDiagram } from "@/features/agent/history-content";
+import { useInitialContent } from "@/features/agent/history-content";
 import { blockAction } from "@/features/agent/response-block-styles";
 import { ResolvedThemeContext } from "@/hooks/use-theme";
 import { cn } from "@/lib/utils";
@@ -34,7 +34,7 @@ function EChartsPanel({ code, selection, onSelectionChange, ...view }: PanelProp
   const [chart, setChart] = useState<ChartView | null>();
   const [items, setItems] = useState<LegendItem[]>([]);
   const failed = chart === null;
-  useInitialDiagram(!view.source && chart === undefined);
+  useInitialContent(!view.source && chart === undefined);
 
   useEffect(() => {
     const node = container.current!;
@@ -153,7 +153,7 @@ function ChartDialog({ code }: { code: string }) {
 
 export const ResponseECharts = memo(function ResponseECharts({ code, isIncomplete }: CustomRendererProps) {
   if (isIncomplete) {
-    return <div className="corner-squircle my-4 rounded-lg border px-4 py-6 text-center text-sm text-muted-foreground">正在生成图表…</div>;
+    return <div className="corner-squircle my-4 rounded-4xl border px-4 py-6 text-center text-sm text-muted-foreground">正在生成图表…</div>;
   }
   return <ChartDialog key={code} code={code} />;
 });

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdir, readdir, realpath, stat, unlink } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -8,12 +8,12 @@ import { format } from "node:util";
 // Keep the runtime version available without starting a Pi session.  The
 // desktop client uses this lightweight command to distinguish a preinstalled
 // worker from a container that still needs the OmniBuddy runtime.
-const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.27";
+const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.32";
 if (process.argv.includes("--version")) {
   process.stdout.write(`${JSON.stringify({
     name: "omnibuddy-remote-worker",
     version: workerVersion,
-    protocolVersion: 9,
+    protocolVersion: 14,
     node: process.versions.node,
   })}\n`);
   process.exit(0);
@@ -27,12 +27,16 @@ const agentDir = resolve(process.env.OMNIBUDDY_AGENT_DIR ?? "/var/lib/omnibuddy/
 process.env.PI_CODING_AGENT_DIR = agentDir;
 await mkdir(agentDir, { recursive: true });
 const { openAttachmentStore } = await import("./attachments.ts");
-const { ATTACHMENT_METHODS, attachmentPolicy, parseAgentPrompt } = await import("./prompt.ts");
-const { compactPiSession, getPiContextUsage, manualCompactionPrepared, piPromptTitle, readPiRuns, startPiPrompt } = await import("./transcript.ts");
+const { ATTACHMENT_METHODS, attachmentPolicy, parseAgentPrompt, parsePromptQueueAction } = await import("./prompt.ts");
+const { compactPiSession, getPiContextUsage, manualCompactionPrepared, piPromptTitle, readPiRuns, startPiPrompt, trackedFileTools } = await import("./transcript.ts");
+const { getPiSessionDirectory, listPiSessions } = await import("./session-files.ts");
+const { forkPiSession } = await import("./session-fork.ts");
+const { openTurnChangeStore, readGitReview } = await import("./turn-changes/index.ts");
 const resourceSettings = await import("./resources.mjs");
 const { workspaceFiles } = await import("./workspace-files.ts");
 const { openProjectStore } = await import("./project-store.ts");
 const projects = openProjectStore(agentDir, "ssh");
+const changes = openTurnChangeStore(agentDir);
 
 // stdout is the machine-readable SSH protocol; keep library diagnostics on stderr.
 for (const method of ["log", "info", "debug", "warn", "error"]) {
@@ -113,6 +117,7 @@ async function createConfiguredSession(projectCwd, sessionManager, hasExistingSe
     agentDir,
     sessionManager,
     ...resources,
+    customTools: trackedFileTools(sessionManager),
     modelRuntime: await createAgentModelRuntime(agentDir, { includeDisabled: hasExistingSession }),
   });
 }
@@ -193,9 +198,7 @@ async function projectFiles(cwd) {
 }
 
 function sessionDirectory(cwd) {
-  const normalized = resolve(cwd).replace(/\\/g, "/").normalize("NFC");
-  const hash = createHash("sha256").update(normalized, "utf8").digest("hex");
-  return resolve(agentDir, "sessions", hash);
+  return getPiSessionDirectory({ agentDir, cwd });
 }
 
 function toSummary(info) {
@@ -208,24 +211,27 @@ function toSummary(info) {
   });
 }
 
-async function listSessionInfos(projectCwd) {
-  const sessionInfos = await SessionManager.list(projectCwd, sessionDirectory(projectCwd));
-  const sessionsById = new Map();
-  for (const session of sessionInfos) {
-    const existing = sessionsById.get(session.id);
-    if (!existing
-      || session.messageCount > existing.messageCount
-      || (session.messageCount === existing.messageCount
-        && session.modified.getTime() > existing.modified.getTime())) {
-      sessionsById.set(session.id, session);
-    }
-  }
-  return [...sessionsById.values()].sort((left, right) => right.modified.getTime() - left.modified.getTime());
+function listSessionInfos(cwd) {
+  return listPiSessions({ agentDir, cwd });
 }
 
 async function listSessions(cwd) {
   const projectCwd = await resolveWorkspace(cwd);
   return (await listSessionInfos(projectCwd)).map(toSummary);
+}
+
+async function forkSession({ cwd, sessionId, point }) {
+  const projectCwd = await resolveWorkspace(cwd);
+  if (typeof sessionId !== "string" || !sessionId) throw new Error("会话 ID 无效。");
+  if (deletingSessions.has(sessionId) || activeBySession.has(sessionId)) throw new Error("请等待当前任务结束后再新建对话。");
+  activeBySession.set(sessionId, "fork");
+  try {
+    return await forkPiSession({ agentDir, cwd: projectCwd }, sessionId, point, {
+      attachments, list: () => listSessions(projectCwd),
+    });
+  } finally {
+    await releaseSession(sessionId, "fork");
+  }
 }
 
 async function sessionHistory(cwd, sessionId, format) {
@@ -235,7 +241,7 @@ async function sessionHistory(cwd, sessionId, format) {
   const info = (await listSessionInfos(projectCwd)).find((item) => item.id === sessionId);
   if (!info) return [];
   const manager = SessionManager.open(info.path, directory, projectCwd);
-  if (format === "runs") return readPiRuns(manager.getBranch());
+  if (format === "runs") return readPiRuns(manager.getBranch(), await changes.list(sessionId, projectCwd));
   return manager.getBranch().flatMap((entry) => {
     if (entry.type !== "message") return [];
     const role = entry.message.role;
@@ -276,6 +282,7 @@ async function deleteSession(cwd, sessionId) {
     sessions.delete(sessionId);
     if (cached) await disposePiSession(cached.session);
     await Promise.all(infos.filter((info) => info.id === sessionId).map((info) => unlink(info.path)));
+    await changes.remove(sessionId, projectCwd);
     created.delete(sessionId);
     attachments.remove(sessionId, projectCwd);
     projects.conversations.remove(sessionId, projectCwd);
@@ -365,12 +372,10 @@ async function startPrompt(request) {
   activeRuns.set(runId, run);
   function onEvent(event) {
     // Desktop already has the attachments. Pi's aggregate events can include the same images again.
-    if (message.attachments) {
-      if (event.type === "agent_end" || event.type === "agent_settled") return;
-      if (event.message?.role === "user" && Array.isArray(event.message.content)) {
-        const content = event.message.content.filter((part) => part.type === "text");
-        event = { ...event, message: { ...event.message, content } };
-      }
+    if (event.type === "agent_end" || event.type === "agent_settled" || event.type === "entry_appended") return;
+    if (event.message?.role === "user" && Array.isArray(event.message.content)) {
+      const content = event.message.content.filter((part) => part.type === "text");
+      event = { ...event, message: { ...event.message, content } };
     }
     writeLine({
       type: "event",
@@ -383,7 +388,9 @@ async function startPrompt(request) {
   }
   let pending;
   try {
-    pending = await startPiPrompt(session, message, runId, () => run.aborted, onEvent, prepared);
+    pending = await startPiPrompt(session, { ...message, requestId: request.id }, runId, () => run.aborted, onEvent, prepared, changes,
+      (input) => attachments.prepare({ sessionId: request.sessionId, cwd: request.cwd, ...input }, !!session.model?.input.includes("image")));
+    run.updateQueue = pending.updateQueue;
   } catch (error) {
     activeRuns.delete(runId);
     await releaseSession(request.sessionId, runId);
@@ -437,6 +444,10 @@ async function handleRequest(request) {
       return (await projectFiles(request.cwd)).readMediaRange(request.path, request.range);
     case "file-git":
       return (await projectFiles(request.cwd)).gitStatus();
+    case "file-git-review": {
+      const workspace = await projectFiles(request.cwd);
+      return readGitReview(await workspace.localPath(""), request.request);
+    }
     case "file-search": {
       const controller = new AbortController();
       fileSearches.set(request.searchId, controller);
@@ -547,21 +558,44 @@ async function handleRequest(request) {
       return attachments.controls[request.method](request.input);
     case "create-session":
       return attachments.create(request.reservation, (id) => createSession(request.cwd, id));
+    case "fork-session":
+      return forkSession(request);
     case "list-sessions":
       return listSessions(request.cwd);
     case "session-history":
       return sessionHistory(request.cwd, request.sessionId, request.format);
+    case "read-changes":
+    case "preview-changes":
+    case "apply-changes": {
+      const { sessionId, runId, toolId, action } = request;
+      const cwd = await resolveWorkspace(request.cwd);
+      if (typeof sessionId !== "string" || !SessionManager.findById(cwd, sessionId, sessionDirectory(cwd))) {
+        throw new Error("会话不存在或与工作目录不匹配。");
+      }
+      if (request.command === "read-changes") return changes.read(sessionId, cwd, runId, toolId);
+      if (deletingSessions.has(sessionId) || activeBySession.has(sessionId)) throw new Error("请等待当前任务结束。");
+      if (request.command === "preview-changes") return changes.preview(sessionId, cwd, runId, action);
+      return changes.apply(sessionId, cwd, runId, action);
+    }
     case "update-session":
       return updateSession(request.cwd, request.sessionId, request.changes);
     case "delete-session":
       return deleteSession(request.cwd, request.sessionId);
     case "prompt":
       return startPrompt(request);
+    case "update-queue": {
+      const run = activeRuns.get(request.runId);
+      if (!run?.updateQueue || run.aborted) throw new Error("当前任务已结束或正在停止。");
+      await run.updateQueue(parsePromptQueueAction(request.action));
+      return { accepted: true };
+    }
     case "abort": {
       const run = activeRuns.get(request.runId);
       if (!run) throw new Error("Run is not active.");
       run.aborted = true;
-      await sessions.get(run.sessionId)?.session.abort();
+      const session = sessions.get(run.sessionId)?.session;
+      session?.clearQueue();
+      await session?.abort();
       return { accepted: true, runId: run.runId };
     }
     default:
@@ -598,7 +632,7 @@ for await (const line of input) {
     continue;
   }
   // Long operations must not block previews or commands for other sessions.
-  if (["file-search", "file-git", "compact"].includes(request?.command)) void respond(request);
+  if (["file-search", "file-git", "file-git-review", "compact", "fork-session", "update-queue"].includes(request?.command)) void respond(request);
   else await respond(request);
 }
 

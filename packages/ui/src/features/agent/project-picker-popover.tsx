@@ -67,7 +67,7 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
 
   const localProjects = projects.filter((project) => !project.hostId);
   const remoteProjects = projects.filter((project) => project.hostId);
-  const itemClassName = showKeyboardHighlight ? "gap-2 px-2 py-1" : "gap-2 px-2 py-1 hover:bg-muted";
+  const itemClassName = "corner-squircle gap-1.5 rounded-xl px-1.5 py-1 text-foreground/80 hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground data-[selected=true]:*:[svg]:text-accent-foreground";
 
   return (
     <PopoverContent
@@ -75,7 +75,7 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
       align="start"
       sideOffset={8}
       aria-label="选择项目"
-      className="corner-squircle w-[min(16rem,calc(100vw-2rem))] rounded-[var(--dialog-radius)] border-0 bg-popover p-1.5 text-popover-foreground shadow-2xl ring-0"
+      className="corner-squircle relative isolate w-[min(16rem,calc(100vw-2rem))] overflow-hidden rounded-[var(--dialog-radius)] border-t border-foreground/5 bg-popover p-0 text-popover-foreground shadow-[0_12px_32px_-14px_rgb(0_0_0_/_0.24)] ring-0 dark:border-white/15"
     >
       <Command
         className="h-auto max-h-[min(32vh,14rem)] rounded-lg! bg-transparent p-0"
@@ -87,10 +87,11 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
       >
         <CommandInput
           placeholder="搜索项目名称、目录或主机"
+          wrapperClassName="m-0 h-8! gap-2 rounded-none! border-0! bg-transparent! px-2 pt-2 shadow-none! dark:bg-transparent!"
           onValueChange={(value) => setShowKeyboardHighlight(Boolean(value))}
         />
         <CommandList
-          className="max-h-[min(28vh,12rem)]"
+          className="max-h-[min(28vh,12rem)] p-1.5"
           onPointerMove={() => setShowKeyboardHighlight(false)}
         >
           {loading ? (
@@ -103,7 +104,7 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
                 {projects.length === 0 ? "还没有已保存的项目；可点击左侧项目旁的 + 添加。" : "没有匹配的项目。"}
               </CommandEmpty>
               {localProjects.length > 0 ? (
-                <CommandGroup heading={`${projectLocation}项目`} className="p-0">
+                <CommandGroup heading={`${projectLocation}项目`} className="p-0 **:[[cmdk-group-heading]]:px-1.5">
                   {localProjects.map((project) => (
                     <Tooltip key={project.id}>
                       <TooltipTrigger
@@ -126,7 +127,7 @@ export function ProjectPickerPopoverContent({ runtime, open, onOpenChange, onSel
                 </CommandGroup>
               ) : null}
               {remoteProjects.length > 0 ? (
-                <CommandGroup heading="远程项目" className="p-0">
+                <CommandGroup heading="远程项目" className={`${localProjects.length > 0 ? "mt-2" : ""} p-0 **:[[cmdk-group-heading]]:px-1.5`}>
                   {remoteProjects.map((project) => {
                     const hostName = project.hostId ? hostNames[project.hostId] : undefined;
                     return (

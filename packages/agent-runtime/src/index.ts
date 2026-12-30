@@ -58,7 +58,7 @@ export class AgentRuntime implements AgentRunner {
       this.sessionByRunId.delete(handle.runId);
     });
 
-    return { runId: handle.runId, completion };
+    return { runId: handle.runId, completion, updateQueue: (action) => handle.updateQueue(action) };
   }
 
   async abort(runId: string): Promise<void> {

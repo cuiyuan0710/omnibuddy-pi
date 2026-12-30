@@ -3,6 +3,7 @@ import { memo } from "react";
 import { toast } from "sonner";
 import { AppIcon } from "@/components/app/app-icon";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { FileBrowserProps } from "./file-panel-state";
@@ -21,6 +22,35 @@ export async function copyFilePath(path: string, cwd?: string) {
   }
 }
 
+type FileLocationAction = { label: string; onClick: () => void };
+
+export function fileManagerAction({ controls, scope }: Pick<FileBrowserProps, "controls" | "scope">, path: string): FileLocationAction | undefined {
+  const reveal = controls.revealInFolder;
+  if (!reveal || (scope.kind === "project" && scope.hostId)) return;
+  return {
+    label: "在文件管理器中定位",
+    onClick: () => void reveal(scope, path).catch(() => toast.error("无法在文件管理器中定位")),
+  };
+}
+
+export function FileMenuItems({ cwd, path, action, onOpen, location, dropdown }: {
+  cwd?: string; path: string; action: string; onOpen?: () => void; location?: FileLocationAction; dropdown?: boolean;
+}) {
+  const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
+  const Separator = dropdown ? DropdownMenuSeparator : ContextMenuSeparator;
+  const menuClass = "corner-squircle w-max min-w-36 animate-none! rounded-xl";
+  const items = <>
+    {onOpen && <Item onClick={onOpen}>{action}</Item>}
+    {onOpen && location && <Item onClick={location.onClick}>{location.label}</Item>}
+    {onOpen && <Separator />}
+    <Item onClick={() => void copyFilePath(path)}>复制相对路径</Item>
+    {cwd && <Item onClick={() => void copyFilePath(path, cwd)}>复制绝对路径</Item>}
+  </>;
+  return dropdown
+    ? <DropdownMenuContent align="end" animated={false} className={menuClass}>{items}</DropdownMenuContent>
+    : <ContextMenuContent className={menuClass}>{items}</ContextMenuContent>;
+}
+
 export const FileTreeRow = memo(function FileTreeRow({ controls, scope, cwd, row, selected, search, onOpen, index }: {
   cwd?: string;
   row: TreeRow;
@@ -33,7 +63,6 @@ export const FileTreeRow = memo(function FileTreeRow({ controls, scope, cwd, row
   const { name, path } = entry;
   const directory = entry.kind === "directory";
   const canOpen = directory || !missing;
-  const canReveal = !missing && controls.revealInFolder && !(scope.kind === "project" && scope.hostId);
   const indent = Math.min(depth * 14, 84);
   const change = status && status !== "I";
   const note = status && (directory && change ? "包含 Git 变更" : labels[status]);
@@ -78,17 +107,8 @@ export const FileTreeRow = memo(function FileTreeRow({ controls, scope, cwd, row
           ))}
         </TooltipTrigger>
       </ContextMenuTrigger>
-      <ContextMenuContent className="corner-squircle animate-none! rounded-xl">
-        {canOpen && <ContextMenuItem onClick={() => onOpen(row)}>{action}</ContextMenuItem>}
-        {canReveal && (
-          <ContextMenuItem onClick={() => void controls.revealInFolder!(scope, path).catch(() => toast.error("无法在文件管理器中定位"))}>
-            在文件管理器中定位
-          </ContextMenuItem>
-        )}
-        {canOpen && <ContextMenuSeparator />}
-        <ContextMenuItem onClick={() => void copyFilePath(path)}>复制相对路径</ContextMenuItem>
-        {cwd && <ContextMenuItem onClick={() => void copyFilePath(path, cwd)}>复制绝对路径</ContextMenuItem>}
-      </ContextMenuContent>
+      <FileMenuItems cwd={cwd} path={path} action={action} onOpen={canOpen ? () => onOpen(row) : undefined}
+        location={fileManagerAction({ controls, scope }, path)} />
     </ContextMenu>
   );
 });

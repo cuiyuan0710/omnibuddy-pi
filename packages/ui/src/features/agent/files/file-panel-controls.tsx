@@ -1,6 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import type { ShortcutId } from "@omnibuddy/contracts";
-import { isValidElement, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import { isValidElement, useLayoutEffect, useRef, type ReactElement, type ReactNode, type RefObject } from "react";
 import { toast } from "sonner";
 import { AppIcon } from "@/components/app/app-icon";
 import { ShortcutKeys } from "@/components/app/shortcut-keys";
@@ -52,12 +52,14 @@ export function FileTooltips({ children, disabled, side }: {
   );
 }
 
-export function FileAction({ label, icon, shortcut, pressed, disabled, "aria-expanded": ariaExpanded, "aria-controls": ariaControls, onClick }: {
+export function FileAction({ label, icon, shortcut, pressed, disabled, onClick, ...aria }: {
   label: string;
-  icon: LucideIcon;
+  icon: LucideIcon | ReactElement;
   shortcut?: ShortcutId;
   pressed?: boolean;
   disabled?: boolean;
+  "aria-busy"?: boolean;
+  "aria-haspopup"?: "dialog";
   "aria-expanded"?: boolean;
   "aria-controls"?: string;
   onClick: () => void;
@@ -65,18 +67,17 @@ export function FileAction({ label, icon, shortcut, pressed, disabled, "aria-exp
   const shortcuts = useShortcuts();
   return (
     <TooltipTrigger
-      render={<Button type="button" variant="ghost" size="icon-sm" />}
+      render={<Button type="button" variant="ghost" size="icon-sm" disabled={disabled} />}
       className="corner-squircle rounded-lg text-muted-foreground transition-none aria-pressed:bg-muted aria-pressed:text-foreground"
       payload={shortcut ? <>{label}<ShortcutKeys action={shortcut} /></> : label}
       aria-label={label}
       aria-keyshortcuts={shortcut && shortcuts[shortcut].keys.join("+")}
       aria-pressed={pressed}
       disabled={disabled}
-      aria-expanded={ariaExpanded}
-      aria-controls={ariaControls}
+      {...aria}
       onClick={onClick}
     >
-      <AppIcon icon={icon} aria-hidden />
+      {isValidElement(icon) ? icon : <AppIcon icon={icon} aria-hidden />}
     </TooltipTrigger>
   );
 }

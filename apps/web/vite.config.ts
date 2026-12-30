@@ -4,7 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { appConfig } from "../../app.config.js";
-import { materialIconNames, pdfAssets, uiPublicDir } from "../../packages/ui/vite-assets.js";
+import { materialIconNames, pdfAssets, uiBuild, uiPublicDir, uiWorker } from "../../packages/ui/vite-assets.js";
 import { devHeader, devId, host, port } from "./dev-server.js";
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (character) => ({
@@ -37,7 +37,8 @@ export default defineConfig({
     dedupe: ["react", "react-dom"],
   },
   optimizeDeps: { exclude: ["pdfjs-dist", "@extend-ai/react-xlsx"] },
-  worker: { format: "es" },
+  build: uiBuild,
+  worker: uiWorker,
   plugins: [
     {
       name: "omnibuddy-display-name",

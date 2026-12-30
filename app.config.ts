@@ -11,9 +11,9 @@ export const appConfig = {
     packaged: ".omnibuddy",
     development: ".omnibuddy-dev",
   },
-  version: "0.1.7",
+  version: "0.1.8",
   /** Version of the separately deployed Linux SSH runtime. */
-  remoteRuntimeVersion: "0.2.27",
+  remoteRuntimeVersion: "0.2.32",
   appId: "com.omnibuddy.desktop",
   homepage: "https://github.com/cuiyuan0710/omnibuddy",
   maintainer: {

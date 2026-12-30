@@ -9,6 +9,7 @@ COPY apps/web/package.json apps/web/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/domain/package.json packages/domain/
 COPY packages/project-store/package.json packages/project-store/
+COPY packages/turn-changes/package.json packages/turn-changes/
 COPY packages/agent-runtime/package.json packages/agent-runtime/
 COPY packages/agent-pi/package.json packages/agent-pi/
 COPY packages/remote/package.json packages/remote/

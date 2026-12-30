@@ -9,6 +9,7 @@ COPY apps/web/package.json apps/web/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/domain/package.json packages/domain/
 COPY packages/project-store/package.json packages/project-store/
+COPY packages/turn-changes/package.json packages/turn-changes/
 COPY packages/agent-runtime/package.json packages/agent-runtime/
 COPY packages/agent-pi/package.json packages/agent-pi/
 COPY packages/remote/package.json packages/remote/
@@ -18,6 +19,7 @@ RUN bun install --frozen-lockfile --production --ignore-scripts --filter @omnibu
 COPY packages/contracts packages/contracts
 COPY packages/domain packages/domain
 COPY packages/project-store packages/project-store
+COPY packages/turn-changes packages/turn-changes
 COPY packages/agent-runtime packages/agent-runtime
 COPY packages/agent-pi packages/agent-pi
 COPY apps/agent-server apps/agent-server

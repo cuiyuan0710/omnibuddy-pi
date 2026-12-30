@@ -29,22 +29,23 @@ function defineShortcuts(platform: ShortcutPlatform) {
   const view = { group: "窗口", scope: "window", unavailable: web } as const;
 
   return {
-    // Reserve the other creation cards without taking over any keys.
-    "panel.review": { label: "审查", scope: "workspace", planned: true, keys: web ? ["Control", "Shift", "1"] : [mod, "Shift", "D"] },
-    "panel.browser": { label: "浏览器", scope: "workspace", planned: true, keys: web ? ["Control", "Shift", "2"] : [mod, "Shift", "B"] },
+    "panel.review": { label: "审查", group: "导航", scope: "workspace", requires: "files", forward: true, keys: [mod, "D"] },
+    "panel.browser": { label: "浏览器", scope: "workspace", planned: true, keys: [mod, "B"] },
     "panel.terminal": { label: "终端", scope: "workspace", planned: true, keys: web ? ["Control", "Shift", "3"] : ["Control", "`"] },
     "file.open": {
       label: "打开文件", group: "导航", scope: "workspace", requires: "files", forward: true,
       keys: web ? ["Control", "Shift", "4"] : [mod, "O"],
     },
-    "sidebar.toggle": { label: "显示或隐藏侧栏", group: "导航", scope: "workspace", keys: [mod, "B"] },
+    "sidebar.toggle": { label: "显示或隐藏侧栏", group: "导航", scope: "workspace", keys: [mod, "\\"] },
 
     "tab.previous": { label: "上一个标签页", group: "标签页", scope: "tabs", keys: ["ArrowLeft"], repeat: true },
     "tab.next": { label: "下一个标签页", group: "标签页", scope: "tabs", keys: ["ArrowRight"], repeat: true },
     "tab.first": { label: "第一个标签页", group: "标签页", scope: "tabs", keys: ["Home"], repeat: true },
     "tab.last": { label: "最后一个标签页", group: "标签页", scope: "tabs", keys: ["End"], repeat: true },
     "tab.close": { label: "关闭当前标签页", group: "标签页", scope: "tabs", keys: ["Delete"] },
-    "prompt.send": { label: "发送消息", group: "对话输入", scope: "prompt", keys: ["Enter"] },
+    "prompt.send": { label: "发送消息，执行中排队", group: "对话输入", scope: "prompt", keys: ["Enter"] },
+    "prompt.steer": { label: "引导当前任务", group: "对话输入", scope: "prompt", keys: [mod, "Enter"],
+      alternatives: mod === "Meta" ? [["Control", "Enter"]] : [] },
     "prompt.newline": { label: "换行", group: "对话输入", scope: "prompt", keys: ["Shift", "Enter"], repeat: true },
     "prompt.attach": { label: "添加图片和文件", group: "对话输入", scope: "prompt", keys: [mod, "U"] },
 
@@ -105,6 +106,7 @@ function matchesKeys(keys: ShortcutKeys, input: ShortcutInput) {
   if (/^[a-z]$/i.test(input.key)) return false;
   if (/^[A-Z]$/.test(key)) return input.code === "Key" + key;
   if (/^\d$/.test(key)) return input.code === "Digit" + key;
+  if (key === "\\") return input.code === "Backslash";
   return key === "`" && input.code === "Backquote";
 }
 

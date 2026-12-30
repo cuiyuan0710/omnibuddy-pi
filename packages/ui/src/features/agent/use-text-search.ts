@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useLocalShortcut } from "@/hooks/use-shortcut";
+import "@/styles/search-highlights.css";
 
 const FILE_MATCH_LIMIT = 5000;
 

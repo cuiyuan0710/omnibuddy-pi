@@ -146,7 +146,7 @@ export function ConversationMenu({
             <AlertDialogHeader className="grid gap-2 px-5 pt-5 pb-0 text-left place-items-start">
               <AlertDialogTitle className="text-sm font-semibold">删除会话？</AlertDialogTitle>
               <AlertDialogDescription className="max-h-56 overflow-y-auto break-all">
-                将删除“{conversation.title}”及其历史记录和会话附件，此操作无法撤销。
+                将删除“{conversation.title}”及其历史记录、文件变更记录和会话附件，此操作无法撤销。工作区文件会保留。
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter className="mx-0 mb-0 flex-row justify-end gap-2 rounded-b-[var(--dialog-radius)] border-0 bg-transparent p-5 pt-4">

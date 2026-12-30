@@ -1,20 +1,23 @@
-import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import type { AgentToolSettings, ContextCompactionResult, ConversationHistoryItem, ConversationRun, ConversationTool } from "@omnibuddy/contracts";
-import { format, isSameDay, isSameYear, isValid, startOfTomorrow } from "date-fns";
-import { Check, ChevronRight, Copy, FoldVertical, Plug, Sparkles, X } from "lucide-react";
+import { memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import type { AgentToolSettings, ContextCompactionResult, ConversationForkPoint, ConversationHistoryItem, ConversationRun, ConversationTool } from "@omnibuddy/contracts";
+import { isValid, startOfTomorrow } from "date-fns";
+import { Check, ChevronRight, Copy, FoldVertical, GitBranch, Plug, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { Message, MessageAction, MessageActions, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningTrigger, useReasoning } from "@/components/ai-elements/reasoning";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { markdownPlugins, MarkdownPluginsContext } from "@/plugins";
 import { responseComponents } from "./response-blocks";
-import { fileLinkTags, FileNavigationContext } from "./response-file-links";
+import { fileLinkTags, fileNavigation, FileNavigationContext } from "./response-file-links";
+import type { FilePanelStore } from "./files/file-panel-state";
 import { AttachmentPreview, type AttachmentAccess } from "./attachment-preview";
 import { formatFilePath } from "./files/file-reference";
-import { FoldScrollContext } from "./history-content";
+import { FoldScrollContext, useInitialContent } from "./history-content";
 import { promptFileReferences } from "./prompt-paths";
 import { PromptTagLabel } from "./prompt-tag-label";
-import { formatContextTokens, isConversationRun, transcriptRows } from "./transcript";
+import { formatContextTokens, formatResponseTime, isConversationRun, transcriptRows, transcriptTurns, type TranscriptTurn } from "./transcript";
+import { ChangeSummary, ToolDiff, ToolRunId } from "./turn-changes";
+import { ChangeStats } from "./files/diff-view";
 
 const headingStyle = "py-0.5 text-sm text-muted-foreground";
 const triggerStyle = `group/fold flex min-w-0 max-w-full items-center gap-1.5 text-left hover:text-foreground ${headingStyle}`;
@@ -45,12 +48,14 @@ function FoldPanel({ className, children }: { className: string; children: React
   );
 }
 
-function Fold({ label, children, active = false }: { label: ReactNode; children: ReactNode; active?: boolean }) {
+function Fold({ label, children, active = false, triggerClassName = "" }: {
+  label: ReactNode; children: ReactNode; active?: boolean; triggerClassName?: string;
+}) {
   const [open, setOpen] = useState<boolean>();
   const onClickCapture = useFoldTrigger(open ?? active);
   return (
     <Collapsible open={open ?? active} onOpenChange={setOpen} className="min-w-0">
-      <CollapsibleTrigger className={triggerStyle} onClickCapture={onClickCapture}>{label}{chevron}</CollapsibleTrigger>
+      <CollapsibleTrigger className={`${triggerStyle} ${triggerClassName}`} onClickCapture={onClickCapture}>{label}{chevron}</CollapsibleTrigger>
       <FoldPanel className="flex flex-col gap-2">{children}</FoldPanel>
     </Collapsible>
   );
@@ -71,6 +76,15 @@ const toolStatusLabels: Record<ConversationTool["status"], string> = {
   failed: "失败", cancelled: "已取消", interrupted: "已中断",
 };
 
+function ToolDetails({ tool }: { tool: ConversationTool }) {
+  return [["参数", tool.input], ["输出", tool.output]].map(([title, text]) => text && (
+    <div key={title} className="min-w-0 text-xs text-muted-foreground">
+      {title}
+      <pre className="corner-squircle mt-1 max-h-64 overflow-auto rounded-xl bg-muted/60 p-3 font-mono leading-relaxed whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">{text}</pre>
+    </div>
+  ));
+}
+
 function ToolRow({ tool }: { tool: ConversationTool }) {
   const mcp = tool.server !== undefined;
   const builtin = !mcp && !tool.skill && Object.hasOwn(toolNames, tool.name);
@@ -79,7 +93,8 @@ function ToolRow({ tool }: { tool: ConversationTool }) {
       {tool.status === "failed" && <X aria-hidden className="size-3.5 shrink-0 text-destructive" />}
       {mcp && <Plug className="size-3.5 shrink-0" />}
       <span className={`text-foreground ${builtin ? "shrink-0 whitespace-nowrap" : "truncate"}`}>{displayName(tool)}</span>
-      {!tool.skill && tool.target && <span className="min-w-0 truncate font-mono text-xs">{tool.target}</span>}
+      {!tool.skill && (tool.change || tool.target) && <span className="min-w-0 truncate font-mono text-xs">{tool.change?.path ?? tool.target}</span>}
+      {tool.change && <ChangeStats files={[tool.change]} />}
       <span className={tool.status === "completed" ? "sr-only" : "shrink-0 text-xs"}>
         {toolStatusLabels[tool.status]}
       </span>
@@ -87,14 +102,14 @@ function ToolRow({ tool }: { tool: ConversationTool }) {
   );
   return (
     <div className="min-w-0">
-      {tool.input || tool.output ? (
-        <Fold label={label}>
-          {[["参数", tool.input], ["输出", tool.output]].map(([title, text]) => text && (
-            <div key={title} className="min-w-0 text-xs text-muted-foreground">
-              {title}
-              <pre className="corner-squircle mt-1 max-h-64 overflow-auto rounded-xl bg-muted/60 p-3 font-mono leading-relaxed whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">{text}</pre>
-            </div>
-          ))}
+      {tool.input || tool.output || tool.change ? (
+        <Fold label={label} triggerClassName={tool.change ? "corner-squircle w-full rounded-lg hover:bg-muted" : undefined}>
+          {tool.change ? (
+            <>
+              <ToolDiff id={tool.id} />
+              {(tool.input || tool.output) && <Fold label="调用详情"><ToolDetails tool={tool} /></Fold>}
+            </>
+          ) : <ToolDetails tool={tool} />}
         </Fold>
       ) : <div className={`flex items-center gap-1.5 ${headingStyle}`}>{label}</div>}
       {tool.children && <div className="ml-5 mt-1 space-y-1">{tool.children.map((child) => <ToolRow key={child.id} tool={child} />)}</div>}
@@ -152,7 +167,7 @@ const ReasoningHeader = memo(function ReasoningHeader({ text }: { text: string }
   );
 });
 
-export function CompactionNotice({ result, automatic }: { result?: ContextCompactionResult; automatic?: boolean }) {
+function CompactionNotice({ result, automatic }: { result?: ContextCompactionResult; automatic?: boolean }) {
   return (
     <div role="status" className={automatic ? headingStyle : "flex items-center gap-3 py-1 text-xs text-muted-foreground"}>
       {!automatic && <span className="h-px flex-1 bg-border" />}
@@ -170,6 +185,11 @@ export function CompactionNotice({ result, automatic }: { result?: ContextCompac
       {!automatic && <span className="h-px flex-1 bg-border" />}
     </div>
   );
+}
+
+function PendingResponse({ text }: { text: string }) {
+  useInitialContent(true);
+  return <div className="leading-7 whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</div>;
 }
 
 function Rows({ rows }: { rows: ReturnType<typeof transcriptRows>["process"] }) {
@@ -190,28 +210,28 @@ function Rows({ rows }: { rows: ReturnType<typeof transcriptRows>["process"] }) 
     }
     return (
       <div key={row.key} className="assistant-response min-w-0">
-        <MessageResponse
-          components={responseComponents}
-          allowedTags={navigation && fileLinkTags}
-          remarkPlugins={navigation?.remarkPlugins}
-          plugins={plugins}
-          className="h-auto min-w-0 leading-7 [overflow-wrap:anywhere]"
-          mode={row.streaming ? "streaming" : "static"}
-          isAnimating={row.streaming}
-        >
-          {row.text}
-        </MessageResponse>
+        <Suspense fallback={<PendingResponse text={row.text} />}>
+          <MessageResponse
+            components={responseComponents}
+            lineNumbers={false}
+            allowedTags={navigation && fileLinkTags}
+            remarkPlugins={navigation?.remarkPlugins}
+            plugins={plugins}
+            className="h-auto min-w-0 leading-7 [overflow-wrap:anywhere]"
+            mode={row.streaming ? "streaming" : "static"}
+            isAnimating={row.streaming}
+          >
+            {row.text}
+          </MessageResponse>
+        </Suspense>
       </div>
     );
   });
 }
 
-function formatResponseTime(date: Date, today: Date) {
-  if (isSameDay(date, today)) return format(date, "HH:mm");
-  return format(date, isSameYear(date, today) ? "M月d日 HH:mm" : "yyyy年M月d日 HH:mm");
-}
+type ForkReply = (point: ConversationForkPoint) => void;
 
-function ResponseActions({ text, date, today }: { text: string; date: Date; today: Date }) {
+function ResponseActions({ text, date, today, onFork }: { text: string; date: Date; today: Date; onFork?: () => void }) {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -240,6 +260,14 @@ function ResponseActions({ text, date, today }: { text: string; date: Date; toda
         onClick={copyResponse}
       >
         <Icon aria-hidden />
+      </MessageAction>
+      <MessageAction
+        className="rounded-lg text-muted-foreground transition-none"
+        tooltip="从这里新建对话"
+        disabled={!onFork}
+        onClick={onFork}
+      >
+        <GitBranch aria-hidden />
       </MessageAction>
       {isValid(date) && (
         <time dateTime={date.toISOString()} className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
@@ -278,12 +306,14 @@ const UserPrompt = memo(function UserPrompt({ text, cwd }: { text: string; cwd?:
   return <div className="min-w-0">{parts}{text.slice(cursor)}</div>;
 });
 
-const TranscriptRun = memo(function TranscriptRun({ run, today, attachments, conversation }: AttachmentAccess & { run: ConversationRun; today: Date }) {
+const TranscriptRun = memo(function TranscriptRun({ run, turnIndex, today, attachments, conversation, onFork }: AttachmentAccess & {
+  run: TranscriptTurn; turnIndex: number; today: Date; onFork?: ForkReply;
+}) {
   const hasPrompt = Boolean(run.prompt || run.attachments?.length);
   const { beforePrompt, process, final, answerText } = transcriptRows(run);
   const progress = <>
     {run.skill && <div className="flex items-center gap-2 text-sm text-muted-foreground"><Sparkles className="size-4" />使用技能 {run.skill}</div>}
-    <Rows rows={process} />
+    <ToolRunId value={run.id}><Rows rows={process} /></ToolRunId>
   </>;
   const hasProgress = process.length > 0 || !!run.skill;
   const waiting = run.status === "running" && !hasProgress && !beforePrompt.some((row) => row.type === "compaction" && !row.result);
@@ -292,6 +322,7 @@ const TranscriptRun = memo(function TranscriptRun({ run, today, attachments, con
       <Rows rows={beforePrompt} />
       {hasPrompt && <Message from="user" data-turn-start="">
         <MessageContent className="chat-text corner-squircle whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {run.mode && <span className="text-xs text-muted-foreground">{run.mode === "steer" ? "引导" : "追问"}</span>}
           {run.attachments?.length ? (
             <div className="flex flex-wrap gap-1.5">
               {run.attachments.map((file) => (
@@ -304,7 +335,7 @@ const TranscriptRun = memo(function TranscriptRun({ run, today, attachments, con
           {run.prompt && <UserPrompt text={run.prompt} cwd={conversation?.cwd} />}
         </MessageContent>
       </Message>}
-      <Message from="assistant" data-turn-start={hasPrompt ? undefined : ""} className="max-w-full">
+      {(!run.continued || hasProgress || final.length > 0) && <Message from="assistant" data-turn-start={hasPrompt ? undefined : ""} className="max-w-full">
         <MessageContent className="w-full gap-3 overflow-visible">
           {waiting && <span className={headingStyle}>正在处理中…</span>}
           {run.status === "running" ? progress : (
@@ -315,17 +346,33 @@ const TranscriptRun = memo(function TranscriptRun({ run, today, attachments, con
               {hasProgress ? progress : <span className="text-sm text-muted-foreground">暂无工作记录</span>}
             </Fold>
           )}
-          <Rows rows={final} />
+          <ToolRunId value={run.id}><Rows rows={final} /></ToolRunId>
+          {run.changes && <ChangeSummary runId={run.id} changes={run.changes} />}
         </MessageContent>
-        {answerText && <ResponseActions text={answerText} date={new Date(run.finishedAt ?? run.startedAt)} today={today} />}
-      </Message>
+        {answerText && (
+          <ResponseActions
+            text={answerText}
+            date={new Date(run.finishedAt ?? run.startedAt)}
+            today={today}
+            onFork={onFork && (() => onFork({ runId: run.id, turnIndex }))}
+          />
+        )}
+      </Message>}
     </>
   );
 });
 
-export function Transcript({ history, plugins, attachments, conversation }: AttachmentAccess & { history: ConversationHistoryItem[]; plugins?: AgentToolSettings["plugins"] }) {
+export default function Transcript({ history, plugins, attachments, conversation, files, cwd, compacting, onFork }: AttachmentAccess & {
+  history: ConversationHistoryItem[];
+  onFork?: ForkReply;
+  plugins?: AgentToolSettings["plugins"];
+  files: FilePanelStore;
+  cwd?: string;
+  compacting: boolean;
+}) {
   const [today, setToday] = useState(() => new Date());
   const markdown = useMemo(() => markdownPlugins(plugins), [plugins]);
+  const navigation = useMemo(() => cwd ? fileNavigation(files, cwd) : undefined, [files, cwd]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setToday(new Date()), startOfTomorrow().getTime() - Date.now());
@@ -333,10 +380,16 @@ export function Transcript({ history, plugins, attachments, conversation }: Atta
   }, [today]);
 
   return (
-    <MarkdownPluginsContext value={markdown}>
-      {history.map((item, index) => isConversationRun(item)
-        ? <TranscriptRun key={item.id} run={item} today={today} attachments={attachments} conversation={conversation} />
-        : <CompactionNotice key={`compaction-${item.result.entryId ?? index}`} result={item.result} />)}
-    </MarkdownPluginsContext>
+    <FileNavigationContext value={navigation}>
+      <MarkdownPluginsContext value={markdown}>
+        {history.map((item, index) => isConversationRun(item)
+          ? transcriptTurns(item).map((turn, part) => (
+            <TranscriptRun key={item.id + "-" + part} run={turn} turnIndex={part} today={today}
+              attachments={attachments} conversation={conversation} onFork={onFork} />
+          ))
+          : <CompactionNotice key={`compaction-${item.result.entryId ?? index}`} result={item.result} />)}
+        {compacting && <CompactionNotice />}
+      </MarkdownPluginsContext>
+    </FileNavigationContext>
   );
 }

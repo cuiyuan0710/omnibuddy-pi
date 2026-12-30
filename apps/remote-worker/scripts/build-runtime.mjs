@@ -46,6 +46,10 @@ try {
   await cp(join(root, "..", "..", "packages", "project-store", "src", "index.ts"), join(staging, "project-store.ts"));
   await cp(join(root, "..", "..", "packages", "project-store", "src", "workspace-files.ts"), join(staging, "workspace-files.ts"));
   await cp(join(root, "..", "..", "packages", "agent-pi", "src", "transcript.ts"), join(staging, "transcript.ts"));
+  await cp(join(root, "..", "..", "packages", "agent-pi", "src", "session-files.ts"), join(staging, "session-files.ts"));
+  await cp(join(root, "..", "..", "packages", "agent-pi", "src", "session-fork.ts"), join(staging, "session-fork.ts"));
+  await cp(join(root, "..", "..", "packages", "agent-pi", "src", "prompt-queue.ts"), join(staging, "prompt-queue.ts"));
+  await cp(join(root, "..", "..", "packages", "turn-changes", "src"), join(staging, "turn-changes"), { recursive: true });
   await cp(join(root, "..", "..", "packages", "agent-pi", "resources.mjs"), join(staging, "resources.mjs"));
   await cp(join(root, "..", "..", "packages", "agent-pi", "plugins"), join(staging, "plugins"), { recursive: true });
   await cp(join(root, "..", "..", "packages", "agent-pi", "src", "narration.ts"), join(staging, "src", "narration.ts"));
@@ -55,7 +59,7 @@ try {
   await writeFile(join(staging, "runtime.json"), `${JSON.stringify({
     name: "omnibuddy-remote-worker",
     version,
-    protocolVersion: 9,
+    protocolVersion: 14,
     platform: "linux",
     architecture: nodeArch,
     nodeVersion,

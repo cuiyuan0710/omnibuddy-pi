@@ -43,7 +43,7 @@ try {
     "apps/agent-server/isolation", "apps/environment-manager/quota.c",
     "apps/environment-manager/Dockerfile", "apps/environment-manager/src", "apps/web/dist",
     "packages/contracts/src", "packages/domain/src", "packages/project-store/src",
-    "packages/agent-runtime/src", "packages/agent-pi/src",
+    "packages/agent-runtime/src", "packages/agent-pi/src", "packages/turn-changes/src",
     "packages/agent-pi/model-settings.mjs", "packages/agent-pi/resources.mjs",
     "packages/agent-pi/plugins", "packages/agent-pi/builtin-skills",
     "deploy/cloud/compose.yaml", "deploy/cloud/compose.quota.yaml", "deploy/cloud/web", "deploy/cloud/apisix/config.yaml",

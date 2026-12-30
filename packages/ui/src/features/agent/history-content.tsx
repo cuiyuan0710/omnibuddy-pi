@@ -4,17 +4,17 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 const SKELETON_DELAY = 200;
 const MAX_WAIT = 800;
-const InitialDiagramContext = createContext<(() => () => void) | null>(null);
+const InitialContentContext = createContext<(() => () => void) | null>(null);
 export const FoldScrollContext = createContext<(panel: Element) => void>(() => {});
 
-export function useInitialDiagram(pending: boolean) {
-  const register = useContext(InitialDiagramContext);
+export function useInitialContent(pending: boolean) {
+  const register = useContext(InitialContentContext);
   useLayoutEffect(() => {
     if (pending && register) return register();
   }, [pending, register]);
 }
 
-function HistorySkeleton() {
+export function HistorySkeleton() {
   return (
     <div role="status" aria-label="正在加载对话" className="absolute inset-0 flex items-start justify-center overflow-hidden px-4 pt-5">
       <div className="flex w-full max-w-4xl flex-col gap-3">
@@ -54,7 +54,7 @@ export function HistoryContent({ hasRuns, live, minimap, children }: {
     if (content.offsetHeight + growth > viewport.clientHeight) stopScroll();
   }, [state, scrollRef, contentRef, stopScroll]);
 
-  // Child layout effects register only visible, uncached diagrams on the first mount.
+  // Wait for visible diagrams and formulas before measuring the first scroll position.
   const register = useCallback(() => {
     pending.current++;
     setWaiting(true);
@@ -98,7 +98,7 @@ export function HistoryContent({ hasRuns, live, minimap, children }: {
   }, [preparing, waiting, state]);
 
   return (
-    <InitialDiagramContext value={preparing ? register : null}>
+    <InitialContentContext value={preparing ? register : null}>
       <div className="relative size-full overflow-hidden">
         <div className={preparing ? "invisible size-full" : "size-full"}>
           <FoldScrollContext value={onFoldOpen}>{children}</FoldScrollContext>
@@ -107,6 +107,6 @@ export function HistoryContent({ hasRuns, live, minimap, children }: {
       </div>
       {/* Center against the full workspace, including the composer. */}
       {!preparing && minimap}
-    </InitialDiagramContext>
+    </InitialContentContext>
   );
 }

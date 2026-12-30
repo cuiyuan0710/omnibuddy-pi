@@ -45,7 +45,9 @@ export function createCloudConnection(gateway: string, environmentId: string): C
         if (response.status === 404 && body?.error === "Not found") {
           if (path.startsWith("attachments/")) throw new Error("请升级该环境的云端 Agent 后再上传附件。");
           if (path.startsWith("files/")) throw new Error("当前云端 Agent 不支持文件浏览，请升级该环境的 Agent 后重试。");
+          if (path === "conversations/fork") throw new Error("请升级该环境的云端 Agent 后再从回复新建对话。");
           if (path === "conversations/compact") throw new Error("当前云端 Agent 不支持上下文压缩，请升级该环境的 Agent 后重试。");
+          if (path === "conversations/updateQueue") throw new Error("当前云端 Agent 不支持消息队列，请升级该环境的 Agent 后重试。");
         }
         if (!response.ok) throw responseError(response.status, typeof body?.error === "string" ? body.error : undefined);
         if (!body || typeof body !== "object") throw new TemporaryFailure("网关没有返回完整的云端响应。");
@@ -79,8 +81,8 @@ export function createCloudConnection(gateway: string, environmentId: string): C
       const readonly = isCloudRead(group, method);
       if (!readonly && !current) throw new Error("云端连接尚未恢复，请连接后再操作。");
       const protectedWrite = !readonly && current?.protocol === 2;
-      const turn = group === "conversations" && method === "startTurn";
-      const message = turn ? args[0] as AgentPrompt & { requestId?: string } : undefined;
+      const turn = group === "conversations" && (method === "startTurn" || method === "updateQueue");
+      const message = turn ? args[method === "updateQueue" ? 1 : 0] as AgentPrompt & { requestId?: string } : undefined;
       if (message?.attachments?.length && !current?.promptAttachments) {
         throw new Error("当前云端 Agent 不支持附件，请升级该环境的 Agent 后重试。");
       }

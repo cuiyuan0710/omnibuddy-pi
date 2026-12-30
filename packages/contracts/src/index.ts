@@ -1,7 +1,7 @@
 import type { HostPlatform, WindowChrome } from "./window-chrome.js";
 import type { WindowShortcut } from "./shortcuts.js";
-import type { AgentPrompt, AttachmentControls, AttachmentDraft } from "./prompt.js";
-import type { ConversationEvent, ConversationHistoryItem, ManualCompactionResult } from "./conversation.js";
+import type { AgentPrompt, AttachmentControls, AttachmentDraft, PromptQueueAction } from "./prompt.js";
+import type { ChangeAction, ChangePreviewFile, ConversationEvent, ConversationHistoryItem, FileChangeDiff, ManualCompactionResult, RunChanges } from "./conversation.js";
 import type { WorkspaceFileControls } from "./files.js";
 import { isAgentThinkingLevel, type AgentThinkingLevel } from "./agent.js";
 import { isCloudEnvironmentId } from "./cloud.js";
@@ -225,13 +225,23 @@ export interface ConversationUpdate {
   archived?: boolean;
 }
 
+/** A queued follow-up can produce another visible reply in the same run. */
+export interface ConversationForkPoint {
+  runId: string;
+  turnIndex: number;
+}
+
 /** Session operations, grouped by the selected working directory. */
 export interface ConversationControls {
   list(projectId?: string, hostId?: string, cwd?: string): Promise<ConversationSummary[]>;
   create(projectId?: string, hostId?: string, cwd?: string, reservation?: AttachmentDraft): Promise<ConversationSummary>;
+  fork(sessionId: string, cwd: string, point: ConversationForkPoint, hostId?: string): Promise<ConversationSummary>;
   update(sessionId: string, cwd: string, changes: ConversationUpdate, hostId?: string): Promise<void>;
   remove(sessionId: string, cwd: string, hostId?: string): Promise<void>;
   history(sessionId: string, cwd: string, hostId?: string): Promise<ConversationHistoryItem[]>;
+  readChanges(sessionId: string, cwd: string, runId: string, toolId?: string, hostId?: string): Promise<FileChangeDiff[]>;
+  previewChanges(sessionId: string, cwd: string, runId: string, action: ChangeAction, hostId?: string): Promise<ChangePreviewFile[]>;
+  applyChanges(sessionId: string, cwd: string, runId: string, action: ChangeAction, hostId?: string): Promise<RunChanges["state"]>;
   listModels(cwd?: string, hostId?: string): Promise<AgentModelOption[]>;
   getModelSettings(sessionId: string, cwd: string, hostId?: string): Promise<AgentModelSettings | undefined>;
   setModelSettings(sessionId: string, cwd: string, settings: AgentModelSelection, hostId?: string): Promise<void>;
@@ -244,6 +254,7 @@ export interface ConversationControls {
     hostId?: string;
     model?: AgentModelSelection;
   }): Promise<{ runId: string }>;
+  updateQueue(runId: string, action: PromptQueueAction): Promise<void>;
   abort(runId: string): Promise<void>;
   subscribe(handler: (event: ConversationEvent) => void): () => void;
 }

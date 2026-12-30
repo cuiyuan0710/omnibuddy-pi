@@ -13,7 +13,7 @@ import { PageControls, ZoomControls } from "./file-reader-controls";
 
 const labels = { doc: "Word", docx: "Word", pptx: "PowerPoint", xls: "Excel", xlsx: "Excel", xlsm: "Excel" };
 
-export function FileOffice({ preview, position, path, read, store }: DocumentReaderProps & { preview: OfficePreview }) {
+export default function FileOffice({ preview, position, path, read, store }: DocumentReaderProps & { preview: OfficePreview }) {
   const [document, setDocument] = useState<WordDocument | Presentation | Workbook>();
   const [progress, setProgress] = useState<number>();
   const [error, setError] = useState<unknown>();

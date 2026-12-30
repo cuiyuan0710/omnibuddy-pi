@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { fileURLToPath } from "node:url";
 import { appConfig } from "../../app.config.js";
-import { materialIconNames, pdfAssets, uiPublicDir } from "../../packages/ui/vite-assets.js";
+import { materialIconNames, pdfAssets, uiBuild, uiPublicDir, uiWorker } from "../../packages/ui/vite-assets.js";
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (character) => ({
   "&": "&amp;",
@@ -22,7 +22,7 @@ export default defineConfig({
   root: fileURLToPath(new URL("./src/renderer/", import.meta.url)),
   base: "./",
   optimizeDeps: { exclude: ["@extend-ai/react-xlsx"] },
-  worker: { format: "es" },
+  worker: uiWorker,
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("../../packages/ui/src/", import.meta.url)),
@@ -40,6 +40,7 @@ export default defineConfig({
     tailwindcss(),
   ],
   build: {
+    ...uiBuild,
     outDir: fileURLToPath(new URL("./dist/renderer/", import.meta.url)),
     emptyOutDir: true,
   },

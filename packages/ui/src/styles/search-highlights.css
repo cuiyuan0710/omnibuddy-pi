@@ -1,0 +1,13 @@
+::highlight(conversation-match), ::highlight(file-match) {
+  background-color: #fce588;
+  color: #302608;
+}
+
+::highlight(conversation-current), ::highlight(file-current) {
+  background-color: #ff9f45;
+  color: #281405;
+}
+
+/* Keep the original glyphs visible through the PDF text layer. */
+::highlight(pdf-match) { background-color: rgb(255 214 0 / 40%); }
+::highlight(pdf-current) { background-color: rgb(255 126 0 / 58%); }

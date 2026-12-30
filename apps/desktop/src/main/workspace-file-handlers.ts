@@ -1,10 +1,11 @@
 import { BrowserWindow, ipcMain, shell, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import type { WorkspaceFileRange, WorkspaceFileScope, WorkspaceSearchOptions } from "@omnibuddy/contracts";
+import type { GitReviewRequest, WorkspaceFileRange, WorkspaceFileScope, WorkspaceSearchOptions } from "@omnibuddy/contracts";
 import { workspaceFiles } from "@omnibuddy/project-store/workspace-files";
+import { readGitReview } from "@omnibuddy/turn-changes";
 import {
-  FILE_CHANGE_CHANNEL, FILE_GIT_CHANNEL, FILE_LIST_CHANNEL, FILE_MEDIA_OPEN_CHANNEL, FILE_DOCUMENT_RANGE_CHANNEL,
+  FILE_CHANGE_CHANNEL, FILE_GIT_CHANNEL, FILE_GIT_REVIEW_CHANNEL, FILE_LIST_CHANNEL, FILE_MEDIA_OPEN_CHANNEL, FILE_DOCUMENT_RANGE_CHANNEL,
   FILE_PREVIEW_CHANNEL, FILE_REVEAL_CHANNEL, FILE_SEARCH_CHANNEL, FILE_WATCH_CHANNEL,
 } from "../shared/ipc";
 import type { ProjectDirectories } from "./project-directories";
@@ -85,6 +86,11 @@ export function registerWorkspaceFileHandlers(projects: ProjectDirectories, dail
   ipcMain.handle(FILE_GIT_CHANNEL, (event, scope: WorkspaceFileScope) => {
     assertOwningWindow(event);
     return reader(scope).gitStatus();
+  });
+  ipcMain.handle(FILE_GIT_REVIEW_CHANNEL, async (event, scope: WorkspaceFileScope, request: GitReviewRequest) => {
+    assertOwningWindow(event);
+    const files = reader(scope);
+    return "localPath" in files ? readGitReview(await files.localPath(""), request) : files.gitReview(request);
   });
   ipcMain.handle(FILE_REVEAL_CHANNEL, async (event, scope: WorkspaceFileScope, path: string) => {
     assertOwningWindow(event);

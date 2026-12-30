@@ -1,4 +1,10 @@
-import type { ContextCompactionResult, ConversationEvent, ConversationHistoryItem, ConversationPart, ConversationRun, ConversationTool } from "@omnibuddy/contracts";
+import type { ContextCompactionResult, ConversationEvent, ConversationHistoryItem, ConversationPart, ConversationRun, ConversationTool, PromptDelivery } from "@omnibuddy/contracts";
+import { format, isSameDay, isSameYear } from "date-fns";
+
+export function formatResponseTime(date: Date, today: Date) {
+  if (isSameDay(date, today)) return format(date, "HH:mm");
+  return format(date, isSameYear(date, today) ? "M月d日 HH:mm" : "yyyy年M月d日 HH:mm");
+}
 
 export function formatContextTokens(tokens: number): string {
   return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
@@ -19,6 +25,14 @@ export function trailingRun(history: ConversationHistoryItem[]) {
 
 export function updateTranscript(history: ConversationHistoryItem[], event: ConversationEvent): ConversationHistoryItem[] {
   if (event.type === "manual_compaction_start") return history;
+  if (event.type === "change_state") {
+    const index = history.findIndex((item) => isConversationRun(item) && item.id === event.runId);
+    const run = history[index];
+    if (!run || !isConversationRun(run) || !run.changes || run.changes.state === event.state) return history;
+    const next = history.slice();
+    next[index] = { ...run, changes: { ...run.changes, state: event.state } };
+    return next;
+  }
   const last = trailingRun(history);
   if (event.type === "context_changed" && event.manualCompaction) {
     const { entryId } = event.manualCompaction;
@@ -38,6 +52,9 @@ export function updateTranscript(history: ConversationHistoryItem[], event: Conv
   }
   if (!last || last.id !== event.runId || last.status !== "running") return history;
   const sequence = event.sequence ?? last.sequence;
+  if (event.type === "queue") {
+    return [...history.slice(0, -1), { ...last, queue: event.queue, sequence }];
+  }
   if (event.type === "context_changed") {
     if (!event.compactions) return history;
     return [...history.slice(0, -1), { ...last, compactions: event.compactions, sequence }];
@@ -46,6 +63,31 @@ export function updateTranscript(history: ConversationHistoryItem[], event: Conv
   const steps = last.steps.slice();
   steps[event.index] = event.step;
   return [...history.slice(0, -1), { ...last, steps, sequence }];
+}
+
+export type TranscriptTurn = ConversationRun & { mode?: PromptDelivery; continued?: boolean };
+
+// Navigation and bubbles use the same boundaries. Changes and cancellation still belong to the entire run.
+export function transcriptTurns(run: ConversationRun): TranscriptTurn[] {
+  const inputs = run.inputs;
+  if (!inputs?.length) return [run];
+  return [undefined, ...inputs].map((input, index) => {
+    const next = inputs[index];
+    const start = input?.afterSteps ?? 0;
+    const compactions = run.compactions?.slice(input?.afterCompactions ?? 0, next?.afterCompactions)
+      .map((item) => ({ ...item, afterSteps: item.afterSteps === null ? null : item.afterSteps - start }));
+    return {
+      id: run.id, mode: input?.mode, continued: !!next,
+      prompt: input?.prompt ?? run.prompt,
+      attachments: input ? input.attachments : run.attachments,
+      skill: input ? input.skill : run.skill,
+      startedAt: input?.deliveredAt ?? run.startedAt,
+      finishedAt: next?.deliveredAt ?? run.finishedAt,
+      status: next ? "completed" : run.status,
+      steps: run.steps.slice(start, next?.afterSteps),
+      compactions, changes: next ? undefined : run.changes,
+    };
+  });
 }
 
 type Row = { key: string; streaming: boolean } & (

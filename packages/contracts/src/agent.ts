@@ -1,4 +1,4 @@
-import type { AgentPrompt } from "./prompt.js";
+import type { AgentPrompt, PromptQueueAction } from "./prompt.js";
 
 /** Lifecycle state for a single Agent turn. */
 export type AgentRunStatus =
@@ -96,6 +96,7 @@ export interface AgentEventEnvelope {
 export interface AgentRunHandle {
   runId: string;
   completion: Promise<AgentRunTerminalStatus>;
+  updateQueue(action: PromptQueueAction): Promise<void>;
 }
 
 /** Common execution boundary implemented by local and remote Agent adapters. */

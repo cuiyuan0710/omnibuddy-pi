@@ -1,5 +1,5 @@
 import type {
-  HostPlatform, WorkspaceFileChange, WorkspaceFileControls, WorkspaceFilePreview, WorkspaceFileScope,
+  GitReviewRequest, HostPlatform, WorkspaceFileChange, WorkspaceFileControls, WorkspaceFilePreview, WorkspaceFileScope,
 } from "@omnibuddy/contracts";
 import { nanoid } from "nanoid";
 import { createStore } from "zustand";
@@ -26,9 +26,18 @@ export type FileScrollPosition = {
   sheet?: string;
 };
 
+export type ReviewSelection = {
+  source: "turn" | GitReviewRequest["source"];
+  /** A specific reply stays selected. Omit to follow the latest turn with file changes. */
+  runId?: string;
+  /** Index within the recorded turn. The same path can have several independent patches. */
+  target?: { index: number };
+};
+
 export interface FileTab {
   id: string;
-  view: "create" | "files";
+  view: "create" | "files" | "review";
+  review?: ReviewSelection;
   path?: string;
   previewMode: FilePreviewMode;
   wrapLines: boolean;
@@ -191,13 +200,15 @@ export function activateFileTab(store: FilePanelStore, tab: FileTab) {
   store.setState((state) => activate(state, tab));
 }
 
-export function openPanelTab(store: FilePanelStore, view: FileTab["view"]) {
+export function openPanelTab(store: FilePanelStore, view: FileTab["view"], review?: ReviewSelection) {
   const state = store.getState();
   const current = activeFileTab(state);
   // Only the + button needs a fresh tab. Reopening the panel or picking a file can reuse an empty one.
   const newTab = state.open && view === "create";
-  const empty = newTab ? undefined : current.path ? state.tabs.find((tab) => !tab.path) : current;
-  const tab = { ...(empty ?? createTab()), view };
+  const reusable = (tab: FileTab) => !tab.path && tab.view !== "review";
+  const reviewTab = view === "review" ? state.tabs.find((tab) => tab.view === "review") : undefined;
+  const empty = newTab ? undefined : reviewTab ?? (reusable(current) ? current : state.tabs.find(reusable));
+  const tab = { ...(empty ?? createTab()), view, review };
   const tabs = empty ? state.tabs.map((item) => item === empty ? tab : item) : [...state.tabs, tab];
   store.setState({ open: true, tabs, ...activate(state, tab), focusFileSearch: view === "files" });
 }
@@ -220,8 +231,8 @@ export function selectFile(store: FilePanelStore, target: string | FileReference
   let tabs = state.tabs;
   if (existing) {
     tabs = tabs.map((item) => item === existing ? next : item);
-    if (!current.path) tabs = tabs.filter((item) => item !== current);
-  } else if (!current.path) {
+    if (!current.path && current.view !== "review") tabs = tabs.filter((item) => item !== current);
+  } else if (!current.path && current.view !== "review") {
     tabs = tabs.map((item) => item === current ? next : item);
   } else {
     tabs = [...tabs, next];

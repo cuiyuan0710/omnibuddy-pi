@@ -130,7 +130,7 @@ function PromptActions({ onTrigger }: { onTrigger: (prefix: "/" | "@") => void }
 
 export function CommandPrompt({
   runtime, hostId, projectId, fileScope, cwd, value, onChange, onSubmit, submitDisabled, placeholder,
-  attachments, onAddFiles, children,
+  attachments, onAddFiles, onSteer, children,
 }: {
   runtime: UiRuntime;
   hostId?: string;
@@ -140,6 +140,7 @@ export function CommandPrompt({
   value: PromptDocument;
   onChange: (value: PromptDocument) => void;
   onSubmit: (value: PromptDocument) => Promise<void>;
+  onSteer?: (value: PromptDocument) => void;
   submitDisabled: boolean;
   placeholder: string;
   attachments: ReactNode;
@@ -341,6 +342,7 @@ export function CommandPrompt({
           aria-controls={open ? listId : undefined}
           aria-activedescendant={active ? `${listId}-${index}` : undefined}
           value={value}
+          onSteer={onSteer}
           submitDisabled={submitDisabled}
           onCursor={updateCursor}
           onChange={onChange}
