@@ -13,6 +13,7 @@ export interface CloudEnvironmentInfo {
   /** V2 supports observable heartbeats and replay-safe writes. */
   protocol?: 2;
   promptAttachments?: boolean;
+  editLastTurn?: boolean;
 }
 
 /** Container usage. The disk field is present only for a verified project quota. */

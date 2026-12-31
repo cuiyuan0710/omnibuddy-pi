@@ -1,6 +1,6 @@
 import {
   CLOUD_METHODS, isCloudEnvironmentId, isCloudMethod, isCloudRead, newCloudRequestId,
-  type AgentPrompt, type CloudApi, type CloudConnection, type CloudEnvironmentInfo, type CloudEnvironmentUsage, type CloudEvent,
+  type TurnPrompt, type CloudApi, type CloudConnection, type CloudEnvironmentInfo, type CloudEnvironmentUsage, type CloudEvent,
   type CloudHost, type CloudWriteRequest, type ModelSettingsTarget,
 } from "@omnibuddy/contracts";
 import { createRemoteAgentTransport } from "./index.js";
@@ -82,7 +82,10 @@ export function createCloudConnection(gateway: string, environmentId: string): C
       if (!readonly && !current) throw new Error("云端连接尚未恢复，请连接后再操作。");
       const protectedWrite = !readonly && current?.protocol === 2;
       const turn = group === "conversations" && (method === "startTurn" || method === "updateQueue");
-      const message = turn ? args[method === "updateQueue" ? 1 : 0] as AgentPrompt & { requestId?: string } : undefined;
+      const message = turn ? args[method === "updateQueue" ? 1 : 0] as TurnPrompt & { requestId?: string } : undefined;
+      if (message?.edit && !current?.editLastTurn) {
+        throw new Error("当前云端 Agent 不支持编辑重发，请升级后重试。");
+      }
       if (message?.attachments?.length && !current?.promptAttachments) {
         throw new Error("当前云端 Agent 不支持附件，请升级该环境的 Agent 后重试。");
       }

@@ -74,6 +74,8 @@ export interface ConversationInput extends AgentPrompt {
 
 export interface ConversationRun {
   id: string;
+  /** Live clients replace the previous run only after the host accepts this edit. */
+  replacesRunId?: string;
   /** Correlate an accepted cloud turn even if the HTTP acknowledgement was lost. */
   requestId?: string;
   /** Last event included in a live snapshot of this run. */

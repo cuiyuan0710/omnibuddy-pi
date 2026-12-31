@@ -2,7 +2,7 @@ import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useM
 import type {
   AgentModelOption,
   AgentModelSelection,
-  AgentPrompt,
+  TurnPrompt,
   AgentThinkingLevel,
   AgentToolSettings,
   ContextUsageInfo,
@@ -32,6 +32,7 @@ import { ChangesProvider } from "./turn-changes";
 import { formatContextTokens, isConversationRun, promptLabel, trailingRun, updateTranscript } from "./transcript";
 import { PromptInputSubmit } from "@/components/ai-elements/prompt-input";
 import { CommandPrompt } from "./command-prompt";
+import { EditUserMessage } from "./edit-user-message";
 import { PromptAttachments } from "./prompt-attachments";
 import { PromptDeliveryButton } from "./prompt-delivery-button";
 import { PromptQueue } from "./prompt-queue";
@@ -47,7 +48,7 @@ import type { ConversationDraftStore } from "@/hooks/use-conversation-tabs";
 import { useShortcuts } from "@/hooks/use-shortcut";
 import { conversationDisplayTitle } from "@/stores/conversation-lists";
 import { userFacingError } from "@/lib/user-facing-error";
-import { createFilePanelStore, refreshAfterRun, type FilePanelStore } from "./files/file-panel-state";
+import { createFilePanelStore, refreshAfterRun, refreshFiles, type FilePanelStore } from "./files/file-panel-state";
 
 const Transcript = lazy(() => import("./transcript-run"));
 const RECENT_VIEW_LIMIT = 3;
@@ -107,7 +108,7 @@ export function AgentWorkspacePanel({
   onFirstPrompt: (prompt: string) => void;
   onConversationCreated: (conversation: ConversationSummary) => void;
   onForkConversation: (source: ConversationSummary, point: ConversationForkPoint) => Promise<void>;
-  onStartTurn: (conversation: ConversationSummary, message: AgentPrompt, model?: AgentModelSelection, requestId?: string) => Promise<void>;
+  onStartTurn: (conversation: ConversationSummary, message: TurnPrompt, model?: AgentModelSelection, requestId?: string) => Promise<void>;
 }) {
   const assistantFontSize = useShellStore((state) => state.assistantFontSize);
   const defaultThinkingLevel = useShellStore((state) => state.defaultThinkingLevel);
@@ -155,6 +156,13 @@ export function AgentWorkspacePanel({
     });
   }, []);
   const lastRun = trailingRun(history);
+  // A manual compaction after the last turn is not another user message.
+  const latest = useMemo(() => lastRun ?? [...history].reverse().find(isConversationRun), [lastRun, history]);
+  const [editTarget, setEditTarget] = useState<{ key: string; runId: string }>();
+  const editing = editTarget?.key === contextKey && editTarget.runId === latest?.id;
+  useEffect(() => {
+    if (editTarget && !editing) setEditTarget(undefined);
+  }, [editTarget, editing]);
   const status = lastRun?.status !== "running" ? "ready" : lastRun.id ? "streaming" : "submitted";
   const steerKeys = useShortcuts()["prompt.steer"].keys[0] === "Meta" ? "⌘ + Enter" : "Ctrl + Enter";
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -214,7 +222,9 @@ export function AgentWorkspacePanel({
   const modelLocked = !!compaction || !!forking || cloudBusy || Boolean(runtime.cloud && modelStatus !== "ready");
   const modelUnavailable = runtime.cloud && (modelStatus !== "ready" || !currentModel);
   const stopDisabled = !cloudOnline || stopping === lastRun?.id;
-  const submitDisabled = !hasDraft || draftText === "/" || !!compaction || forking || historyLoading || historyFailed
+  const editDisabled = !cloudOnline || historyLoading || historyFailed || !!compaction || !!forking || !!savingModel
+    || status !== "ready" || (!!latest && stopping === latest.id);
+  const submitDisabled = editing || !hasDraft || draftText === "/" || !!compaction || forking || historyLoading || historyFailed
     || Boolean(modelUnavailable && parsePromptCommand(draftText)?.name !== "/export")
     || status === "submitted" || (status === "streaming" ? !selectedConversation || stopDisabled : !cloudOnline);
   const submitLabel = compacting ? "正在压缩上下文" : status === "submitted" ? "正在发送消息"
@@ -399,7 +409,9 @@ export function AgentWorkspacePanel({
       }
       historyEvents.current?.push(event);
       updateHistory((current) => updateTranscript(current, event));
-      if (event.type === "change_state" || (event.type === "run" && event.run.status !== "running")) {
+      if (event.type === "run" && event.run.replacesRunId && event.run.status === "running" && !event.run.steps.length) {
+        refreshFiles(fileStore);
+      } else if (event.type === "change_state" || (event.type === "run" && event.run.status !== "running")) {
         refreshAfterRun(fileStore, Boolean(runtime.files?.watchDirectory));
       }
       if (event.type === "run" && event.run.changeWarning) toast.warning(event.run.changeWarning, { id: "changes-" + event.runId });
@@ -427,7 +439,32 @@ export function AgentWorkspacePanel({
     return true;
   }
 
+  async function resend(message: TurnPrompt) {
+    if (!selectedConversation || !editing || editDisabled || submitting.current.has(contextKey)) {
+      throw new Error("当前对话正在处理其他请求，请稍后重试。");
+    }
+    const requestId = runtime.cloud ? newCloudRequestId() : undefined;
+    submitting.current.set(contextKey, requestId);
+    try {
+      // Leave the old turn on screen until the host has accepted the replacement.
+      await onStartTurn(selectedConversation, message, undefined, requestId);
+      if (requestId && submitting.current.get(contextKey) === requestId && activeContext.current === contextKey) {
+        setHistoryRefresh((revision) => revision + 1);
+      }
+    } catch (error) {
+      if (requestId && submitting.current.get(contextKey) !== requestId) return;
+      if (activeContext.current === contextKey) {
+        setHistoryRefresh((revision) => revision + 1);
+        refreshFiles(fileStore);
+      }
+      throw error;
+    } finally {
+      if (submitting.current.get(contextKey) === requestId) submitting.current.delete(contextKey);
+    }
+  }
+
   async function submit(submitted: PromptDocument, mode: PromptDelivery = "followUp"): Promise<void> {
+    if (editing) return;
     const prompt = submitted.textContent.trim();
     const files = draft.uploads.items.getState();
     if ((!prompt && !files.length) || prompt === "/" || !runtime.conversations || draft.getState().compaction || draft.getState().forking) return;
@@ -770,7 +807,7 @@ export function AgentWorkspacePanel({
         store={fileStore}
         history={history}
         onApplied={onChangesApplied}
-        disabled={status !== "ready" || !cloudOnline || historyLoading || compacting}
+        disabled={editing || status !== "ready" || !cloudOnline || historyLoading || compacting}
       >
         <ConversationToolbar
           key={views[0].key}
@@ -812,8 +849,20 @@ export function AgentWorkspacePanel({
                           history={view.history}
                           attachments={runtime.attachments}
                           conversation={index === 0 && view.key === contextKey ? selectedConversation : undefined}
+                          edit={index === 0 && view.key === contextKey && selectedConversation && runtime.conversations
+                            && latest?.id && !latest.id.startsWith("failed-") && (editing || !editDisabled) ? {
+                              runId: latest.id,
+                              open: () => setEditTarget({ key: contextKey, runId: latest.id }),
+                              editor: editing && editTarget ? (
+                                <EditUserMessage runtime={runtime} projectId={projectId} fileScope={fileScope}
+                                  conversation={selectedConversation} run={latest} imageInput={currentModel?.imageInput}
+                                  disabled={editDisabled || !!modelUnavailable}
+                                  cancel={() => setEditTarget((current) => current === editTarget ? undefined : current)}
+                                  send={resend} />
+                              ) : undefined,
+                            } : undefined}
                           onFork={index === 0 && view.key === contextKey && selectedConversation && status === "ready"
-                            && !forking && !compaction && !savingModel && !historyLoading && !historyFailed && cloudOnline
+                            && !editing && !forking && !compaction && !savingModel && !historyLoading && !historyFailed && cloudOnline
                             ? forkFromReply : undefined}
                           plugins={toolCache.entries[view.targetKey]?.value?.plugins}
                           files={view.files}
@@ -923,8 +972,8 @@ function ContextUsageIndicator({ usage }: { usage: ContextUsageInfo }) {
   const circumference = 2 * Math.PI * radius;
 
   return (
-    <div className="group relative flex h-8 self-center items-center">
-      <svg width="20" height="20" viewBox="0 0 20 20" className="-rotate-90" role="img" aria-label={label}>
+    <div className="group relative h-8 shrink-0 text-sm/8">
+      <svg width="20" height="20" viewBox="0 0 20 20" className="inline-block -rotate-90 align-middle" role="img" aria-label={label}>
         <circle cx="10" cy="10" r={radius} className="fill-none stroke-border" strokeWidth="2.5" />
         <circle
           cx="10"

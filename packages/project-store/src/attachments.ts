@@ -214,12 +214,18 @@ export function openAttachmentStore(
         throw error;
       }
     },
-    async prepare({ sessionId, cwd, attachments }: AgentRunRequest, imageInput: boolean): Promise<PreparedAttachments> {
+    async prepare({ sessionId, cwd, attachments, edit }: AgentRunRequest, imageInput: boolean): Promise<PreparedAttachments> {
       const files: PreparedAttachments["files"] = [];
+      // A replacement may reference both the original session files and new uploads.
+      // Only the latter belong to this draft and may be committed or discarded.
+      const uploads: { id: string; name: string }[] = [];
       for (const { id, name, size } of attachments ?? []) {
         const row = fileRow.get(id, sessionId);
-        if (!row || row.name !== name || row.size !== size || typeof row.draftId !== "string"
-          || draftRow.get(row.draftId, sessionId)?.cwd !== cwd) throw invalid();
+        if (!row || row.name !== name || row.size !== size) throw invalid();
+        if (typeof row.draftId === "string") {
+          if (draftRow.get(row.draftId, sessionId)?.cwd !== cwd) throw invalid();
+          uploads.push({ id, name });
+        } else if (!edit || row.draftId !== null || row.cwd !== cwd) throw invalid();
         const path = pathFor(sessionId, name);
         const mimeType = policy.promptImageType(name);
         if (mimeType && !imageInput) throw new Error("当前模型不支持图片，请更换模型或移除图片。");
@@ -232,17 +238,18 @@ export function openAttachmentStore(
         } finally { await handle.close(); }
       }
       return { files, commit() {
+        if (!uploads.length) return;
         const keep = db.prepare("UPDATE attachments SET cwd=?, draftId=NULL WHERE sessionId=? AND id=? AND draftId IS NOT NULL");
         db.exec("BEGIN IMMEDIATE");
         try {
-          for (const file of files) if (!keep.run(cwd, sessionId, file.id).changes) throw invalid();
+          for (const file of uploads) if (!keep.run(cwd, sessionId, file.id).changes) throw invalid();
           db.exec("COMMIT");
         } catch (error) {
           db.exec("ROLLBACK");
           throw error;
         }
       }, discard() {
-        clear(sessionId, files.map(({ id, name }) => ({ id, name })));
+        if (uploads.length) clear(sessionId, uploads);
       } };
     },
     remove(sessionId: string, cwd: string) {

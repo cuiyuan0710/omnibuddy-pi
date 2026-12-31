@@ -6,7 +6,7 @@ import type { IpcMainInvokeEvent } from "electron";
 import type { AgentEventEnvelope, AgentRunHandle, AgentRunRequest, ConversationEvent, ConversationForkPoint, ConversationSummary, ConversationUpdate, PromptQueueAction } from "@omnibuddy/contracts";
 import { openAttachmentStore } from "@omnibuddy/project-store/attachments";
 import { openTurnChangeStore } from "@omnibuddy/turn-changes";
-import { ATTACHMENT_METHODS, attachmentPolicy, parseAgentPrompt, parsePromptQueueAction, type AttachmentControls, type AttachmentDraft } from "@omnibuddy/contracts";
+import { ATTACHMENT_METHODS, attachmentPolicy, parseTurnPrompt, parsePromptQueueAction, type AttachmentControls, type AttachmentDraft } from "@omnibuddy/contracts";
 import { createPiSessionRecord, findPiSessionFile, listAllPiSessions, listPiSessionMessages, listPiSessions, PiAgentRunner, piPromptTitle, PiRunTranscript, type PiSessionRecord } from "@omnibuddy/agent-pi";
 import {
   ATTACHMENT_CHANNEL,
@@ -302,7 +302,7 @@ export function registerConversationHandlers(
       sessionId: requiredString(input.sessionId, "会话 ID"),
       requestId: randomUUID(),
       cwd: requiredString(input.cwd, "工作目录"),
-      ...parseAgentPrompt(input.prompt, input.attachments),
+      ...parseTurnPrompt(input.prompt, input.attachments, input.edit),
     };
     const hostId = input.hostId === undefined ? undefined : requiredString(input.hostId, "主机 ID");
     const model = input.model === undefined ? undefined : parseModelSelection(input.model);

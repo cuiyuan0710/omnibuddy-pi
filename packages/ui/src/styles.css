@@ -188,6 +188,11 @@ body > div[id^="domnibuddy-mermaid-"] {
 }
 
 /* The outer code block frames the toolbar and the scrollable body together. */
+.response-code > [data-slot="scroll-area"],
+.response-code > [data-slot="scroll-area"] :is([data-streamdown="code-block-body"], pre) {
+  background-color: transparent;
+}
+
 .response-code [data-streamdown="code-block"] {
   display: contents;
 }
@@ -200,6 +205,10 @@ body > div[id^="domnibuddy-mermaid-"] {
   @apply pt-3 pr-3 pb-2.5 pl-4;
   overflow: visible;
   border: 0;
+}
+
+.response-code > [data-slot="scroll-area"] [data-streamdown="code-block-body"] {
+  padding-top: 4px;
 }
 
 .response-code [data-streamdown="code-block-body"] pre > code {

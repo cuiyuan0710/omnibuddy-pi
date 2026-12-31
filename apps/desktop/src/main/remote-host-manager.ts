@@ -91,6 +91,7 @@ interface StoredHost {
 interface WorkerMessage {
   type?: string;
   promptAttachments?: boolean;
+  editLastTurn?: boolean;
   id?: string;
   ok?: boolean;
   error?: string;
@@ -1024,6 +1025,7 @@ class RemoteWorkerClient {
   private readonly runs = new Map<string, string>();
   private readonly ready: Promise<void>;
   private promptAttachments = false;
+  private editLastTurn = false;
   private resolveReady!: () => void;
   private rejectReady!: (error: Error) => void;
   private outputBuffer = "";
@@ -1118,6 +1120,9 @@ class RemoteWorkerClient {
     hostId: string,
     onEvent: (event: AgentEventEnvelope) => void,
   ): Promise<AgentRunHandle> {
+    if (request.edit && !this.editLastTurn) {
+      throw new Error("当前 SSH 运行服务不支持编辑重发，请升级后重试。");
+    }
     if (request.attachments?.length && !this.promptAttachments) {
       throw new Error("当前 SSH 运行服务不支持附件，请升级远端运行服务后重试。");
     }
@@ -1145,7 +1150,7 @@ class RemoteWorkerClient {
     try {
       this.write({
         id, command: "prompt", cwd: request.cwd, sessionId: request.sessionId,
-        prompt: request.prompt, attachments: request.attachments, model: request.model,
+        prompt: request.prompt, attachments: request.attachments, model: request.model, edit: request.edit,
       });
     } catch (error) {
       clearTimeout(acceptanceTimer);
@@ -1220,6 +1225,7 @@ class RemoteWorkerClient {
       }
       if (message.type === "ready") {
         this.promptAttachments = message.promptAttachments === true;
+        this.editLastTurn = message.editLastTurn === true;
         this.resolveReady();
         continue;
       }

@@ -135,6 +135,13 @@ export function openStore(agentDir: string, budget = limits) {
     if ((!undo && action !== "redo") || record.entry.changes.state !== (undo ? "applied" : "undone")) {
       throw new Error("当前记录无法执行该操作，请重新打开会话。");
     }
+    // Never apply a partial set if a detail file no longer matches the saved index.
+    const files = record.entry.changes.files;
+    const patches = record.detail.files;
+    if (!files.length || files.length !== patches.length || files.some(({ path, kind }, i) =>
+      patches[i].diff.path !== path || (patches[i].before === null) !== (kind === "added"))) {
+      throw new Error("本轮文件变更记录不完整，无法安全恢复。");
+    }
     return { ...record, undo };
   }
 

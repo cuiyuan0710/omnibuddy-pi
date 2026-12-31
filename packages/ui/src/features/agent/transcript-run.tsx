@@ -1,11 +1,12 @@
 import { memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { AgentToolSettings, ContextCompactionResult, ConversationForkPoint, ConversationHistoryItem, ConversationRun, ConversationTool } from "@omnibuddy/contracts";
 import { isValid, startOfTomorrow } from "date-fns";
-import { Check, ChevronRight, Copy, FoldVertical, GitBranch, Plug, Sparkles, X } from "lucide-react";
+import { Check, ChevronRight, Copy, FoldVertical, GitBranch, Pencil, Plug, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { Message, MessageAction, MessageActions, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningTrigger, useReasoning } from "@/components/ai-elements/reasoning";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { cn } from "@/lib/utils";
 import { markdownPlugins, MarkdownPluginsContext } from "@/plugins";
 import { responseComponents } from "./response-blocks";
 import { fileLinkTags, fileNavigation, FileNavigationContext } from "./response-file-links";
@@ -231,7 +232,9 @@ function Rows({ rows }: { rows: ReturnType<typeof transcriptRows>["process"] }) 
 
 type ForkReply = (point: ConversationForkPoint) => void;
 
-function ResponseActions({ text, date, today, onFork }: { text: string; date: Date; today: Date; onFork?: () => void }) {
+const messageActionStyle = "rounded-lg text-muted-foreground transition-none [&>svg]:size-3.5!";
+
+function CopyMessageAction({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -240,29 +243,31 @@ function ResponseActions({ text, date, today, onFork }: { text: string; date: Da
     return () => window.clearTimeout(timer);
   }, [copied]);
 
-  async function copyResponse() {
+  async function copy() {
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
     } catch {
       setCopied(false);
-      toast.error("复制回复失败");
+      toast.error(`${label}失败`);
     }
   }
 
   const Icon = copied ? Check : Copy;
-  // Exclude the 7px on each side of a 14px icon from the gap while keeping the 28px hit target.
   return (
-    <MessageActions className="gap-4 [&>button]:-mx-[7px] [&>button>svg]:size-3.5!">
+    <MessageAction className={messageActionStyle} tooltip={copied ? "已复制" : label} onClick={copy}>
+      <Icon aria-hidden />
+    </MessageAction>
+  );
+}
+
+function ResponseActions({ text, date, today, onFork }: { text: string; date: Date; today: Date; onFork?: () => void }) {
+  // Align the reply icons with the text while keeping 28px hit targets.
+  return (
+    <MessageActions className="gap-4 [&>button]:-mx-[7px]">
+      <CopyMessageAction text={text} label="复制回复" />
       <MessageAction
-        className="rounded-lg text-muted-foreground transition-none"
-        tooltip={copied ? "已复制" : "复制回复"}
-        onClick={copyResponse}
-      >
-        <Icon aria-hidden />
-      </MessageAction>
-      <MessageAction
-        className="rounded-lg text-muted-foreground transition-none"
+        className={messageActionStyle}
         tooltip="从这里新建对话"
         disabled={!onFork}
         onClick={onFork}
@@ -306,8 +311,11 @@ const UserPrompt = memo(function UserPrompt({ text, cwd }: { text: string; cwd?:
   return <div className="min-w-0">{parts}{text.slice(cursor)}</div>;
 });
 
-const TranscriptRun = memo(function TranscriptRun({ run, turnIndex, today, attachments, conversation, onFork }: AttachmentAccess & {
+type MessageEdit = { runId: string; open: () => void; editor?: ReactNode };
+
+const TranscriptRun = memo(function TranscriptRun({ run, turnIndex, today, attachments, conversation, onFork, edit }: AttachmentAccess & {
   run: TranscriptTurn; turnIndex: number; today: Date; onFork?: ForkReply;
+  edit?: MessageEdit;
 }) {
   const hasPrompt = Boolean(run.prompt || run.attachments?.length);
   const { beforePrompt, process, final, answerText } = transcriptRows(run);
@@ -320,7 +328,7 @@ const TranscriptRun = memo(function TranscriptRun({ run, turnIndex, today, attac
   return (
     <>
       <Rows rows={beforePrompt} />
-      {hasPrompt && <Message from="user" data-turn-start="">
+      {hasPrompt && (edit?.editor ?? <Message from="user" data-turn-start="" className="group/prompt w-fit [.is-assistant+&]:mt-4">
         <MessageContent className="chat-text corner-squircle whitespace-pre-wrap [overflow-wrap:anywhere]">
           {run.mode && <span className="text-xs text-muted-foreground">{run.mode === "steer" ? "引导" : "追问"}</span>}
           {run.attachments?.length ? (
@@ -334,7 +342,17 @@ const TranscriptRun = memo(function TranscriptRun({ run, turnIndex, today, attac
           ) : null}
           {run.prompt && <UserPrompt text={run.prompt} cwd={conversation?.cwd} />}
         </MessageContent>
-      </Message>}
+        {(edit || run.prompt) && <MessageActions className={cn(
+          "ml-auto gap-0.5",
+          "pointer-events-none opacity-0 group-hover/prompt:pointer-events-auto group-hover/prompt:opacity-100",
+          "has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
+        )}>
+          {edit && <MessageAction tooltip="编辑消息" onClick={edit.open} className={messageActionStyle}>
+            <Pencil aria-hidden />
+          </MessageAction>}
+          {run.prompt && <CopyMessageAction text={run.prompt} label="复制消息" />}
+        </MessageActions>}
+      </Message>)}
       {(!run.continued || hasProgress || final.length > 0) && <Message from="assistant" data-turn-start={hasPrompt ? undefined : ""} className="max-w-full">
         <MessageContent className="w-full gap-3 overflow-visible">
           {waiting && <span className={headingStyle}>正在处理中…</span>}
@@ -362,8 +380,9 @@ const TranscriptRun = memo(function TranscriptRun({ run, turnIndex, today, attac
   );
 });
 
-export default function Transcript({ history, plugins, attachments, conversation, files, cwd, compacting, onFork }: AttachmentAccess & {
+export default function Transcript({ history, plugins, attachments, conversation, files, cwd, compacting, onFork, edit }: AttachmentAccess & {
   history: ConversationHistoryItem[];
+  edit?: MessageEdit;
   onFork?: ForkReply;
   plugins?: AgentToolSettings["plugins"];
   files: FilePanelStore;
@@ -385,6 +404,7 @@ export default function Transcript({ history, plugins, attachments, conversation
         {history.map((item, index) => isConversationRun(item)
           ? transcriptTurns(item).map((turn, part) => (
             <TranscriptRun key={item.id + "-" + part} run={turn} turnIndex={part} today={today}
+              edit={part === 0 && item.id === edit?.runId ? edit : undefined}
               attachments={attachments} conversation={conversation} onFork={onFork} />
           ))
           : <CompactionNotice key={`compaction-${item.result.entryId ?? index}`} result={item.result} />)}

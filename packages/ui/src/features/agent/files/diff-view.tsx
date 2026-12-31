@@ -29,16 +29,15 @@ export function ChangeFileName({ file, fragment, panel, showDirectory = true }: 
   const slash = file.path.lastIndexOf("/");
   const name = file.path.slice(slash + 1);
   const directory = file.path.slice(0, slash + 1);
-  const title = file.oldPath ? file.oldPath + " → " + file.path : file.path;
   const secondary = cn("text-muted-foreground", panel ? "text-sm" : "text-[11px]");
   return <>
     <FileTypeIcon name={name} />
-    <span title={title} className="flex min-w-0 flex-1 items-baseline gap-1.5">
+    <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
       <span className="min-w-0 truncate font-medium">{name}</span>
       {showDirectory && directory && <span className={cn("min-w-0 flex-1 truncate", secondary)}>{directory}</span>}
     </span>
     {fragment && <span className={cn("shrink-0", secondary)}>片段 {fragment}</span>}
-    {file.kind && labels[file.kind] && <span className={cn("shrink-0", secondary)} title={title}>{labels[file.kind]}</span>}
+    {file.kind && labels[file.kind] && <span className={cn("shrink-0", secondary)}>{labels[file.kind]}</span>}
   </>;
 }
 

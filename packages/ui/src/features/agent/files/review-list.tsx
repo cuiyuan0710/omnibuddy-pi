@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { TooltipTrigger } from "@/components/ui/tooltip";
 import { userFacingError } from "@/lib/user-facing-error";
 import { ChangeFileName, ChangeStats, DiffLines, diffLineHeight } from "./diff-view";
 import type { FilePanelProps } from "./file-panel";
@@ -99,13 +100,14 @@ const ReviewFile = memo(function ReviewFile({ browser, removed, fragment, toggle
       <div className="sticky top-0 z-1 bg-background" style={{ height: headerHeight }}>
         <ContextMenu>
           <ContextMenuTrigger className="flex h-full items-center pr-3 hover:bg-muted has-aria-expanded:bg-muted data-popup-open:bg-muted">
-            <button type="button" aria-expanded={open} onClick={() => toggle(id, index)}
+            <TooltipTrigger type="button" aria-expanded={open} onClick={() => toggle(id, index)}
+              payload={file.oldPath ? file.oldPath + " → " + file.path : file.path}
               className="flex h-full min-w-0 flex-1 items-center gap-2 px-2 text-left text-sm focus-visible:inset-ring">
               <Chevron className="size-4 shrink-0 text-muted-foreground" aria-hidden />
               <ChangeFileName file={file} fragment={fragment} panel />
               {file.preview === "binary" ? <span className="shrink-0 text-muted-foreground">二进制</span>
                 : !file.countsMissing && <ChangeStats files={[file]} panel />}
-            </button>
+            </TooltipTrigger>
             <DropdownMenu>
               <DropdownMenuTrigger render={<Button type="button" size="icon-sm" variant="ghost"
                 className="corner-squircle rounded-lg text-muted-foreground transition-none hover:bg-background aria-expanded:bg-background"

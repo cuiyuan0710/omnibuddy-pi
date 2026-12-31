@@ -47,6 +47,10 @@ export function updateTranscript(history: ConversationHistoryItem[], event: Conv
   }
   if (event.type === "run") {
     if (last?.id !== event.runId && history.some((item) => isConversationRun(item) && item.id === event.runId)) return history;
+    if (event.run.replacesRunId) {
+      const index = history.findIndex((item) => isConversationRun(item) && item.id === event.run.replacesRunId);
+      if (index >= 0) return [...history.slice(0, index), event.run];
+    }
     const replace = last && (!last.id || last.id === event.runId);
     return [...(replace ? history.slice(0, -1) : history), event.run];
   }

@@ -88,6 +88,22 @@ test("an external edit blocks the whole operation and never becomes a captured e
   await assert.rejects(store.apply("session", cwd, "two", "undo"));
 });
 
+test("an incomplete patch set cannot be previewed or partially undone", async (t) => {
+  const { cwd, dir, store, write, read } = await fixture(t);
+  const capture = store.begin("session", cwd, "one");
+  await write(capture, "a", "a.txt", "first");
+  await write(capture, "b", "b.txt", "second");
+  await capture.finish();
+  const path = join(dir, "one.json");
+  const detail = JSON.parse(await readFile(path, "utf8"));
+  detail.files.pop();
+  await writeFile(path, JSON.stringify(detail));
+  await assert.rejects(store.preview("session", cwd, "one", "undo"), /不完整/);
+  await assert.rejects(store.apply("session", cwd, "one", "undo"), /不完整/);
+  assert.equal(await read("a.txt"), "first");
+  assert.equal(await read("b.txt"), "second");
+});
+
 test("no side files for empty turns, net zero or out-of-scope writes", async (t) => {
   const { cwd, dir, store, path, write } = await fixture(t);
   await writeFile(path("same"), "a");

@@ -8,7 +8,7 @@ import { format } from "node:util";
 // Keep the runtime version available without starting a Pi session.  The
 // desktop client uses this lightweight command to distinguish a preinstalled
 // worker from a container that still needs the OmniBuddy runtime.
-const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.32";
+const workerVersion = process.env.OMNIBUDDY_WORKER_VERSION ?? "0.2.33";
 if (process.argv.includes("--version")) {
   process.stdout.write(`${JSON.stringify({
     name: "omnibuddy-remote-worker",
@@ -27,7 +27,7 @@ const agentDir = resolve(process.env.OMNIBUDDY_AGENT_DIR ?? "/var/lib/omnibuddy/
 process.env.PI_CODING_AGENT_DIR = agentDir;
 await mkdir(agentDir, { recursive: true });
 const { openAttachmentStore } = await import("./attachments.ts");
-const { ATTACHMENT_METHODS, attachmentPolicy, parseAgentPrompt, parsePromptQueueAction } = await import("./prompt.ts");
+const { ATTACHMENT_METHODS, attachmentPolicy, parseTurnPrompt, parsePromptQueueAction } = await import("./prompt.ts");
 const { compactPiSession, getPiContextUsage, manualCompactionPrepared, piPromptTitle, readPiRuns, startPiPrompt, trackedFileTools } = await import("./transcript.ts");
 const { getPiSessionDirectory, listPiSessions } = await import("./session-files.ts");
 const { forkPiSession } = await import("./session-fork.ts");
@@ -352,7 +352,7 @@ async function initializeSession(projectCwd, sessionId) {
 }
 
 async function startPrompt(request) {
-  const message = parseAgentPrompt(request.prompt, request.attachments);
+  const message = parseTurnPrompt(request.prompt, request.attachments, request.edit);
   if (deletingSessions.has(request.sessionId)) throw new Error("The session is being deleted.");
   if (activeBySession.has(request.sessionId)) throw new Error("This session already has a running turn.");
   const runId = randomUUID();
@@ -603,7 +603,7 @@ async function handleRequest(request) {
   }
 }
 
-writeLine({ type: "ready", promptAttachments: true });
+writeLine({ type: "ready", promptAttachments: true, editLastTurn: true });
 
 async function respond(request) {
   try {

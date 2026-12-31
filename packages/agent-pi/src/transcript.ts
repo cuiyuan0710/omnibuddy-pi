@@ -6,13 +6,15 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { TurnCapture, TurnChangeStore, TurnSummary } from "@omnibuddy/turn-changes";
 import type { AssistantMessage, ImageContent, StopReason, ToolResultMessage } from "@earendil-works/pi-ai";
-import type { AgentAttachment, PreparedAttachments, AgentPrompt, AgentRunTerminalStatus, ContextUsageInfo, ConversationForkPoint, ConversationHistoryItem, ConversationInput, ConversationPart, ConversationRun, ConversationStep, ConversationTool, ManualCompactionResult, QueuedPrompt } from "@omnibuddy/contracts";
+import type { AgentAttachment, PreparedAttachments, AgentRunTerminalStatus, ContextUsageInfo, ConversationForkPoint, ConversationHistoryItem, ConversationInput, ConversationPart, ConversationRun, ConversationStep, ConversationTool, ManualCompactionResult, QueuedPrompt, TurnPrompt } from "@omnibuddy/contracts";
 import { createPiPromptQueue, type PrepareQueuedFiles } from "./prompt-queue.ts";
 
 // Also shipped to the standalone worker. Keep this module compatible with Node's type stripping.
 export const RUN_START = "omnibuddy.run-start";
 const RUN_INPUT = "omnibuddy.run-input";
 const RUN_END = "omnibuddy.run-end";
+type RunEnd = { runId: string; status: AgentRunTerminalStatus; hasChanges?: boolean; changeWarning?: string };
+type PiTurn = TurnPrompt & { requestId?: string };
 const secretKey = /password|passwd|secret|token|api[-_]?key|authorization|cookie|private[-_]?key/i;
 
 function preview(value: string, limit = 8192): string {
@@ -297,16 +299,130 @@ type PiTranscriptEvent =
   | { type: "prompt_queue"; queue: QueuedPrompt[] }
   | { type: "turn_changes"; record?: TurnSummary; warning?: string };
 
+// Resolve the first prompt of the last run on the active branch. Follow-ups share
+// its file change set, so a client cannot target them (or a previous run) separately.
+function lastPrompt(entries: SessionEntry[], runId: string) {
+  const stale = () => new Error("只能编辑最后一轮的初始消息，请刷新对话后重试。");
+  let end: RunEnd | undefined;
+  let user: Extract<SessionEntry, { type: "message" }> | undefined;
+  let latestUser: typeof user;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.type === "custom" && entry.customType === RUN_END) {
+      if (end || user) break;
+      end = entry.data as RunEnd;
+      if (end?.runId !== runId) throw stale();
+    }
+    if (entry.type === "message" && entry.message.role === "user") {
+      latestUser ??= entry;
+      user = entry;
+    }
+    if (entry.type === "custom" && entry.customType === RUN_START) {
+      if (!user || (entry.data as { runId?: string })?.runId !== runId) throw stale();
+      return { user, end, start: entry };
+    }
+  }
+  // Only plain Pi histories use an entry ID. Check for a run marker first,
+  // including a run that was interrupted before it could write its end marker.
+  if (!end && latestUser?.id === runId) return { user: latestUser, end, start: undefined };
+  throw stale();
+}
+
+/** Run under the same session reservation as the replacement prompt. */
+async function prepareEdit(session: AgentSession, edit: NonNullable<TurnPrompt["edit"]>, changes?: TurnChangeStore) {
+  if (session.isStreaming || session.isCompacting) throw new Error("请等待当前任务结束后再编辑。");
+  await bindSession(session);
+  const manager = session.sessionManager;
+  const branch = manager.getBranch();
+  const { user, start, end } = lastPrompt(branch, edit.runId);
+  const previous = branch[branch.length - 1].id;
+  const cwd = manager.getCwd();
+  const id = session.sessionId;
+  if (start && !end && edit.files !== "keep") throw new Error("本轮文件变更记录不完整，请选择「不回退」继续。");
+  if (edit.files === "none") {
+    const record = (await changes?.list(id, cwd))?.get(edit.runId);
+    if (record ? record.changes.state !== "undone" : end?.hasChanges || end?.changeWarning) {
+      throw new Error("本轮文件变更状态已更新，请重新检查后发送。");
+    }
+  }
+  if (edit.files === "undo") {
+    if (!changes || end?.changeWarning) throw new Error("无法安全回退本轮文件。");
+    // apply rechecks the whole set, including changes made while the dialog was open.
+    await changes.apply(id, cwd, edit.runId, "undo");
+  }
+  async function restore() {
+    try {
+      if (manager.getLeafId() !== previous) {
+        manager.branch(previous);
+        // Persist the restored leaf even if preflight already appended a compaction.
+        manager.appendCustomEntry("omnibuddy.edit-cancelled");
+        session.refreshContext();
+      }
+    } finally {
+      if (edit.files === "undo") {
+        try { await changes!.apply(id, cwd, edit.runId, "redo"); }
+        catch { throw new Error("消息未发送，文件已回退但未能重新应用，请检查工作区。"); }
+      }
+    }
+  }
+  try {
+    const result = await session.navigateTree(user.id, { summarize: false });
+    if (result.cancelled) throw new Error("已取消上下文回退。");
+    // Pi selects the user's parent. Skip our invisible run marker on the new branch.
+    if (start && manager.getLeafId() === start.id) {
+      if (start.parentId) manager.branch(start.parentId);
+      else manager.resetLeaf();
+      session.refreshContext();
+    }
+    // Pi's session list reads the first user message across all branches.
+    // Only replace a title derived from that prompt, never a fork or a named session.
+    const name = manager.getSessionName();
+    const first = branch.find((entry) => entry.type === "message" && entry.message.role === "user");
+    const updateTitle = first === user && user.message.role === "user" && !manager.getHeader()?.parentSession
+      && (!name || name === "新对话" || name === promptTitle(piPromptTitle(visibleText(user.message.content))));
+    return { restore, updateTitle };
+  } catch (error) {
+    await restore();
+    throw error;
+  }
+}
+
+function promptTitle(text: string) {
+  return text.replace(/[\r\n]+/g, " ").trim().slice(0, 100).trimEnd();
+}
+
 // The host may acknowledge a turn before Pi finishes streaming. With attachments,
 // wait for Pi's preflight so a rejected prompt can reuse its uploaded draft.
 export async function startPiPrompt(
-  session: AgentSession, message: AgentPrompt & { requestId?: string }, runId: string, aborted: () => boolean,
+  session: AgentSession, message: PiTurn, runId: string, aborted: () => boolean,
+  onEvent: (event: PiTranscriptEvent) => void, prepared?: PreparedAttachments, changes?: TurnChangeStore,
+  prepareQueuedFiles?: PrepareQueuedFiles,
+) {
+  const edit = message.edit && await prepareEdit(session, message.edit, changes);
+  let handle;
+  try {
+    handle = await beginPrompt(session, message, runId, aborted, onEvent, prepared, changes, prepareQueuedFiles);
+  } catch (error) {
+    await edit?.restore();
+    throw error;
+  }
+  if (edit?.updateTitle) {
+    const title = promptTitle(message.prompt || message.attachments?.[0]?.name || "");
+    // The replacement has already started. A title write must not undo the run.
+    try { session.sessionManager.appendSessionInfo(title); }
+    catch (error) { console.warn("更新对话标题失败", error); }
+  }
+  return handle;
+}
+
+async function beginPrompt(
+  session: AgentSession, message: PiTurn, runId: string, aborted: () => boolean,
   onEvent: (event: PiTranscriptEvent) => void, prepared?: PreparedAttachments, changes?: TurnChangeStore,
   prepareQueuedFiles?: PrepareQueuedFiles,
 ) {
   const capture = changes?.begin(session.sessionId, session.sessionManager.getCwd(), runId);
   const queue = createPiPromptQueue(session, aborted, (queue) => onEvent({ type: "prompt_queue", queue }), toPiPrompt, prepareQueuedFiles);
-  if (!prepared) return { updateQueue: queue.updateQueue, completion: runPiPrompt(session, message, runId, aborted, onEvent, queue, capture) };
+  if (!prepared && !message.edit) return { updateQueue: queue.updateQueue, completion: runPiPrompt(session, message, runId, aborted, onEvent, queue, capture) };
   let accept!: () => void;
   const accepted = new Promise<void>((resolve) => { accept = resolve; });
   const buffered: PiTranscriptEvent[] = [];
@@ -314,14 +430,15 @@ export async function startPiPrompt(
   const completion = runPiPrompt(session, message, runId, aborted, (event) => {
     if (started) return onEvent(event);
     // Pi can start a long automatic compaction after auth but before the user message.
-    if (event.type === "compaction_start") accept();
+    if (!message.edit && event.type === "compaction_start") accept();
     buffered.push(event);
-  }, queue, capture, prepared.files, accept);
-  await Promise.race([accepted, completion.then(() => { throw new Error("消息未发送，附件已保留。请检查命令或重试。"); })]);
+  }, queue, capture, prepared?.files, accept);
+  await Promise.race([accepted, completion.then(() => { throw new Error("消息未发送，请检查命令或重试。"); })]);
   try {
-    prepared.commit();
+    prepared?.commit();
   } catch (error) {
     await session.abort();
+    await completion.catch(() => {});
     throw error;
   }
   started = true;
@@ -331,7 +448,7 @@ export async function startPiPrompt(
 
 /** Store only the boundary. Pi already persists the ordered messages and results. */
 async function runPiPrompt(
-  session: AgentSession, message: AgentPrompt & { requestId?: string }, runId: string, aborted: () => boolean,
+  session: AgentSession, message: PiTurn, runId: string, aborted: () => boolean,
   onEvent: (event: PiTranscriptEvent) => void, queue: ReturnType<typeof createPiPromptQueue>,
   capture?: TurnCapture, files?: PreparedAttachments["files"], onStarted?: () => void,
 ): Promise<AgentRunTerminalStatus> {
@@ -378,7 +495,7 @@ async function runPiPrompt(
     restoreBudget = applyCompactionBudget(session);
     if (!aborted()) {
       const { text, images } = toPiPrompt(message.prompt, files);
-      await session.prompt(text, files ? {
+      await session.prompt(text, onStarted ? {
         images: images?.length ? images : undefined,
         preflightResult: (result) => { if (result === "started") onStarted?.(); },
       } : undefined);
@@ -391,12 +508,15 @@ async function runPiPrompt(
     restoreBudget?.();
     await queue.close();
     if (aborted()) status = "cancelled";
+    const end: RunEnd = { runId, status };
     if (capture) {
       captures.delete(session.sessionManager);
       const result = await capture.finish(session.sessionFile);
+      if (result.record) end.hasChanges = true;
+      if (result.warning) end.changeWarning = result.warning;
       onEvent({ type: "turn_changes", ...result });
     }
-    if (hasUserMessage) session.sessionManager.appendCustomEntry(RUN_END, { runId, status });
+    if (hasUserMessage) session.sessionManager.appendCustomEntry(RUN_END, end);
   }
   return status;
 }
@@ -409,15 +529,20 @@ export class PiRunTranscript {
   private lastStop?: StopReason;
   private receivedPrompt = false;
 
-  constructor(id: string, { prompt, attachments }: AgentPrompt, startedAt = Date.now()) {
+  constructor(id: string, { prompt, attachments, edit }: TurnPrompt, startedAt = Date.now()) {
     this.run = { id, prompt, startedAt, status: "running", steps: [] };
+    if (edit) this.run.replacesRunId = edit.runId;
     if (attachments?.length) this.run.attachments = attachments;
   }
 
   /** Overlay the live response on a freshly read transcript. */
   mergeHistory(history: ConversationHistoryItem[]) {
-    const last = history.at(-1);
     const live = this.run;
+    if (live.replacesRunId) {
+      const index = history.findIndex((item) => "steps" in item && item.id === live.replacesRunId);
+      if (index >= 0) history.splice(index);
+    }
+    const last = history.at(-1);
     if (last && "steps" in last && (last.id === live.id || last.startedAt === live.startedAt
       || (!last.startedAt && last.prompt === live.prompt))) history.pop();
 
@@ -593,6 +718,7 @@ export function readPiRuns(entries: SessionEntry[], changes?: ReadonlyMap<string
     // A marked turn without its matching end was cut short, even after the last tool result.
     if (current.run.requestId) {
       const interrupted = current.finish("interrupted");
+      interrupted.changeWarning = "本轮文件变更记录不完整。";
       delete interrupted.finishedAt; // No reliable completion timestamp survived the process.
       history.push(interrupted);
     } else {
@@ -631,11 +757,12 @@ export function readPiRuns(entries: SessionEntry[], changes?: ReadonlyMap<string
       continue;
     }
     if (entry.type === "custom" && entry.customType === RUN_END && current) {
-      const end = entry.data as { runId: string; status: AgentRunTerminalStatus } | undefined;
+      const end = entry.data as RunEnd | undefined;
       if (!end?.runId || !end.status) continue;
       if (current.run.requestId && current.run.id !== end.runId) continue;
       current.run.id = end.runId;
       if (changes) current.setChanges(changes.get(end.runId));
+      current.run.changeWarning = end.changeWarning ?? (end.hasChanges && !current.run.changes ? "本轮文件变更记录已过期。" : undefined);
       history.push(current.finish(end.status, Date.parse(entry.timestamp)));
       current = undefined;
       delivery = undefined;

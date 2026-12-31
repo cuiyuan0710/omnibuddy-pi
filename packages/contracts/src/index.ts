@@ -1,6 +1,6 @@
 import type { HostPlatform, WindowChrome } from "./window-chrome.js";
 import type { WindowShortcut } from "./shortcuts.js";
-import type { AgentPrompt, AttachmentControls, AttachmentDraft, PromptQueueAction } from "./prompt.js";
+import type { TurnPrompt, AttachmentControls, AttachmentDraft, PromptQueueAction } from "./prompt.js";
 import type { ChangeAction, ChangePreviewFile, ConversationEvent, ConversationHistoryItem, FileChangeDiff, ManualCompactionResult, RunChanges } from "./conversation.js";
 import type { WorkspaceFileControls } from "./files.js";
 import { isAgentThinkingLevel, type AgentThinkingLevel } from "./agent.js";
@@ -247,7 +247,7 @@ export interface ConversationControls {
   setModelSettings(sessionId: string, cwd: string, settings: AgentModelSelection, hostId?: string): Promise<void>;
   getContextUsage(sessionId: string, cwd: string, hostId?: string): Promise<ContextUsageInfo | null>;
   compact(sessionId: string, cwd: string, instructions?: string, hostId?: string): Promise<ManualCompactionResult>;
-  startTurn(request: AgentPrompt & {
+  startTurn(request: TurnPrompt & {
     sessionId: string;
     requestId?: string;
     cwd: string;

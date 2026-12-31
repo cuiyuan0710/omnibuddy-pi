@@ -130,7 +130,7 @@ function PromptActions({ onTrigger }: { onTrigger: (prefix: "/" | "@") => void }
 
 export function CommandPrompt({
   runtime, hostId, projectId, fileScope, cwd, value, onChange, onSubmit, submitDisabled, placeholder,
-  attachments, onAddFiles, onSteer, children,
+  attachments, onAddFiles, onSteer, inline, children,
 }: {
   runtime: UiRuntime;
   hostId?: string;
@@ -141,6 +141,7 @@ export function CommandPrompt({
   onChange: (value: PromptDocument) => void;
   onSubmit: (value: PromptDocument) => Promise<void>;
   onSteer?: (value: PromptDocument) => void;
+  inline?: boolean;
   submitDisabled: boolean;
   placeholder: string;
   attachments: ReactNode;
@@ -149,6 +150,7 @@ export function CommandPrompt({
 }) {
   const listId = useId();
   const input = useRef<PromptEditorHandle>(null);
+  useLayoutEffect(() => { if (inline) input.current?.focus(); }, [inline]);
   const activeRow = useRef<HTMLDivElement>(null);
   const [cursor, setCursor] = useState(-1);
   const [suggest, setSuggest] = useState(false);
@@ -297,7 +299,7 @@ export function CommandPrompt({
   return (
     <>
       {open && (
-        <div className="absolute inset-x-0 bottom-full z-30 mb-2" onMouseDown={(event) => event.preventDefault()}>
+        <div className={`absolute inset-x-0 z-30 ${inline ? "top-full mt-2" : "bottom-full mb-2"}`} onMouseDown={(event) => event.preventDefault()}>
           <ScrollArea
             className="corner-squircle chat-text overflow-hidden rounded-[var(--prompt-header-radius)] border border-foreground/10 bg-neutral-50 text-popover-foreground shadow-lg dark:bg-popover"
             viewportClassName="corner-squircle h-auto max-h-[clamp(3rem,50dvh-7.5rem,22rem)] scroll-py-1 overscroll-contain"

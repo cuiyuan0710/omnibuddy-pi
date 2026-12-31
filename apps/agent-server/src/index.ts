@@ -15,7 +15,7 @@ const environmentId = process.env.ENVIRONMENT_ID;
 if (!environmentId || !isCloudEnvironmentId(environmentId)) {
   throw new Error("Missing or invalid ENVIRONMENT_ID");
 }
-const info: CloudEnvironmentInfo = { environmentId, instanceId: `${environmentId}-${randomUUID()}`, protocol: 2, promptAttachments: true };
+const info: CloudEnvironmentInfo = { environmentId, instanceId: `${environmentId}-${randomUUID()}`, protocol: 2, promptAttachments: true, editLastTurn: true };
 
 const port = Number(process.env.PORT ?? 3100);
 const sessionRoot = await realpath(process.env.SESSION_ROOT ?? "/data/omnibuddy/session");

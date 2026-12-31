@@ -36,8 +36,8 @@ export type MessageProps = HTMLAttributes<HTMLDivElement> & {
 export const Message = ({ className, from, ...props }: MessageProps) => (
   <div
     className={cn(
-      "group flex w-full max-w-[95%] flex-col gap-2",
-      from === "user" ? "is-user ml-auto justify-end" : "is-assistant",
+      "group flex w-full max-w-[95%] flex-col",
+      from === "user" ? "is-user ml-auto justify-end gap-1" : "is-assistant gap-2",
       className
     )}
     {...props}
@@ -101,7 +101,7 @@ export const MessageAction = ({
       <TooltipProvider>
         <Tooltip>
           <TooltipTrigger render={button} />
-          <TooltipContent>
+          <TooltipContent className="animate-none!">
             <p>{tooltip}</p>
           </TooltipContent>
         </Tooltip>

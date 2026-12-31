@@ -7,10 +7,11 @@ import type {
 } from "@omnibuddy/contracts";
 import { AppIcon } from "@/components/app/app-icon";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { TooltipTrigger } from "@/components/ui/tooltip";
 import { userFacingError } from "@/lib/user-facing-error";
 import { ChangePreviewDialog } from "./change-preview-dialog";
 import type { FilePanelProps } from "./files/file-panel";
-import { FileAction } from "./files/file-panel-controls";
+import { FileAction, FileTooltips } from "./files/file-panel-controls";
 import { openPanelTab, refreshFiles, selectFile, type FilePanelStore, type ReviewSelection } from "./files/file-panel-state";
 import { ChangeFileName, ChangeStats, DiffLines } from "./files/diff-view";
 import { ReviewIcon, ReviewTotals } from "./files/review-controls";
@@ -150,19 +151,22 @@ export function ChangeSummary({ runId, changes, panel }: { runId: string; change
         viewportClassName="h-auto max-h-72 overscroll-contain transition-none"
         contentProps={{ style: { minWidth: 0 } }}>
         {discontinuous && <p className="px-4 py-1.5 text-xs text-muted-foreground">编辑之间有外部改动，以下按片段列出，未合计增删行数。</p>}
-        {files.map((file, index) => (
-          <div key={index} className="flex items-center gap-1 bg-background pr-2 text-xs hover:bg-muted/50 dark:bg-background/80 dark:hover:bg-accent/30">
-            <button type="button" className="flex h-8 min-w-0 flex-1 items-center gap-2 pr-2 pl-4 text-left focus-visible:inset-ring" disabled={!access}
-              aria-label={"审查 " + file.path} onClick={() => review(index)}>
-              <ChangeFileName file={file} fragment={discontinuous ? index + 1 : undefined} />
-              <ChangeStats files={[file]} />
-            </button>
-            {!(state === "undone" && file.kind === "added") && (
-              <button type="button" className={actionStyle} disabled={!access} title="打开当前工作区文件"
-                aria-label={"打开 " + file.path} onClick={() => access && selectFile(access.store, { path: file.path })}>打开</button>
-            )}
-          </div>
-        ))}
+        <FileTooltips>
+          {files.map((file, index) => (
+            <div key={index} className="flex items-center gap-1 bg-background pr-2 text-xs hover:bg-muted/50 dark:bg-card dark:not-first:inset-shadow-[0_1px_var(--border)] dark:hover:bg-accent">
+              <TooltipTrigger render={<button type="button" disabled={!access} />} payload={file.path}
+                className="flex h-8 min-w-0 flex-1 items-center gap-2 pr-2 pl-4 text-left focus-visible:inset-ring"
+                aria-label={"审查 " + file.path} onClick={() => review(index)}>
+                <ChangeFileName file={file} fragment={discontinuous ? index + 1 : undefined} />
+                <ChangeStats files={[file]} />
+              </TooltipTrigger>
+              {!(state === "undone" && file.kind === "added") && (
+                <TooltipTrigger render={<button type="button" disabled={!access} />} payload={file.path} className={actionStyle}
+                  aria-label={"打开 " + file.path} onClick={() => access && selectFile(access.store, { path: file.path })}>打开</TooltipTrigger>
+              )}
+            </div>
+          ))}
+        </FileTooltips>
       </ScrollArea>}
     </div>
   );

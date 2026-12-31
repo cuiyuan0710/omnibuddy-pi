@@ -1,4 +1,4 @@
-import type { AgentPrompt, PromptQueueAction } from "./prompt.js";
+import type { TurnPrompt, PromptQueueAction } from "./prompt.js";
 
 /** Lifecycle state for a single Agent turn. */
 export type AgentRunStatus =
@@ -16,7 +16,7 @@ export type AgentRunTerminalStatus = Extract<
 >;
 
 /** Provider-neutral request for one turn in an existing Agent session. */
-export interface AgentRunRequest extends AgentPrompt {
+export interface AgentRunRequest extends TurnPrompt {
   sessionId: string;
   requestId: string;
   /** Working directory on the host that owns the session. */

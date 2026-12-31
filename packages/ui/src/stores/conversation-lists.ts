@@ -2,7 +2,7 @@ import { createStore } from "zustand/vanilla";
 import { toast } from "sonner";
 import type {
   AgentModelSelection,
-  AgentPrompt,
+  TurnPrompt,
   ConversationControls,
   ConversationForkPoint,
   ConversationSummary,
@@ -192,7 +192,7 @@ export function createConversationLists({ conversations: controls, projects, clo
   async function startTurn(
     project: WorkspaceProject | undefined,
     conversation: ConversationSummary,
-    message: AgentPrompt,
+    message: TurnPrompt,
     model?: AgentModelSelection,
     requestId?: string,
   ) {

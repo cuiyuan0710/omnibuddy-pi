@@ -18,6 +18,22 @@ export interface AgentPrompt {
   attachments?: AgentAttachment[];
 }
 
+/** Only a new turn can replace a previous one. "none" skips the dialog only for unchanged or already undone runs. */
+export interface TurnPrompt extends AgentPrompt {
+  edit?: { runId: string; files: "undo" | "keep" | "none" };
+}
+
+export function parseTurnPrompt(prompt: unknown, files: unknown, edit: unknown): TurnPrompt {
+  const message = parseAgentPrompt(prompt, files);
+  if (edit === undefined) return message;
+  if (!edit || typeof edit !== "object") throw new Error("编辑消息参数无效。");
+  const { runId, files: action } = edit as Record<string, unknown>;
+  if (typeof runId !== "string" || !runId || (action !== "undo" && action !== "keep" && action !== "none")) {
+    throw new Error("编辑消息参数无效。");
+  }
+  return { ...message, edit: { runId, files: action } };
+}
+
 export type PromptDelivery = "steer" | "followUp";
 
 export interface QueuedPrompt extends AgentPrompt {

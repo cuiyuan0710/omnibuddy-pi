@@ -7,7 +7,7 @@ import {
   setCodemodeEnabled, setGlobalSkillEnabled, setNarrationMode, setPluginEnabled,
 } from "@omnibuddy/agent-pi";
 import {
-  isAgentThinkingLevel, parseAgentPrompt, parsePromptQueueAction, type AgentModelSelection, type AgentRunHandle, type CloudApi, type CloudEvent, type ConversationEvent,
+  isAgentThinkingLevel, parseTurnPrompt, parsePromptQueueAction, type AgentModelSelection, type AgentRunHandle, type CloudApi, type CloudEvent, type ConversationEvent,
   type ConversationRun,
 } from "@omnibuddy/contracts";
 import { openCatalog } from "./catalog.ts";
@@ -201,7 +201,7 @@ export async function createAgent(agentDir: string, workspace: string, publish: 
     async startTurn(input) {
       const { sessionId, cwd, model, requestId = randomUUID() } = input;
       if (input.hostId != null) throw new Error("云端环境不接受 SSH 主机。");
-      const message = parseAgentPrompt(input.prompt, input.attachments);
+      const message = parseTurnPrompt(input.prompt, input.attachments, input.edit);
       if (model !== undefined) validateModel(model);
       if (pending.has(sessionId) || active.has(sessionId)) throw new Error("当前会话正在处理其他请求，请稍后再发送。");
       pending.add(sessionId);

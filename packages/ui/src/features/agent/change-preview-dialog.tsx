@@ -1,4 +1,4 @@
-import type { ChangeAction, ChangePreviewFile } from "@omnibuddy/contracts";
+import type { ChangeAction, ChangePreviewFile, ConversationRun } from "@omnibuddy/contracts";
 import { ChevronRight, ChevronUp } from "lucide-react";
 import { useEffect, useEffectEvent, useId, useState } from "react";
 import { toast } from "sonner";
@@ -6,8 +6,10 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { TooltipTrigger } from "@/components/ui/tooltip";
 import { userFacingError } from "@/lib/user-facing-error";
-import { ChangeFileName } from "./files/diff-view";
+import { ChangeFileName, ChangeStats } from "./files/diff-view";
+import { FileTooltips } from "./files/file-panel-controls";
 
 function fileName({ path }: ChangePreviewFile) {
   return path.slice(path.lastIndexOf("/") + 1);
@@ -39,27 +41,92 @@ function changeSummary(action: ChangeAction, files: ChangePreviewFile[]) {
 function previewLabel(file: ChangePreviewFile, action: ChangeAction) {
   if (file.contentChanged) return "已修改";
   if (file.reason) return file.reason.replace(/^文件已被/, "已").split(/[，。]/, 1)[0];
-  if (file.operation === "modify") return action === "undo" ? "还原" : "修改";
+  if (file.operation === "modify") return action === "undo" ? "恢复" : "修改";
   return file.operation === "create" ? "新建" : "删除";
 }
 
-function PreviewFiles({ action, files }: { action: ChangeAction; files: ChangePreviewFile[] }) {
+function PreviewFiles({ action, files, changes }: { action: ChangeAction; files: ChangePreviewFile[]; changes?: ConversationRun["changes"] }) {
   const counts = new Map<string, number>();
   for (const file of files) {
     const name = fileName(file);
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
   return (
-    <ul className="px-3 text-sm">
-      {files.map((file) => (
-        <li key={file.path} className="flex h-6 box-content items-center gap-2 py-1.5">
-          <ChangeFileName file={file} panel showDirectory={counts.get(fileName(file)) !== 1} />
-          <span title={file.reason} className="max-w-1/2 truncate text-[13px] text-muted-foreground">
-            {previewLabel(file, action)}
-          </span>
-        </li>
-      ))}
-    </ul>
+    <FileTooltips>
+      <ul className="text-sm">
+        {files.map((file, index) => (
+          <TooltipTrigger key={index} render={<li />}
+            payload={file.reason ? <span>{file.path}<br />{file.reason}</span> : file.path}
+            className="flex h-6 box-content items-center gap-2 px-3 py-1.5 dark:not-first:inset-shadow-[0_1px_var(--border)] dark:hover:bg-foreground/5">
+            <ChangeFileName file={file} panel showDirectory={counts.get(fileName(file)) !== 1} />
+            {changes?.files[index]?.path === file.path && <ChangeStats files={[changes.files[index]]} />}
+            <span className={file.reason ? "max-w-1/2 truncate text-[13px] text-destructive" : "shrink-0 text-[13px] text-muted-foreground dark:text-foreground/75"}>
+              {previewLabel(file, action)}
+            </span>
+          </TooltipTrigger>
+        ))}
+      </ul>
+    </FileTooltips>
+  );
+}
+
+export function EditPreviewDialog({ run, preview, busy, disabled, close, confirm }: {
+  run: ConversationRun;
+  preview: () => Promise<ChangePreviewFile[]>;
+  busy: boolean;
+  disabled: boolean;
+  close: () => void;
+  confirm: (action: "keep" | "undo") => void;
+}) {
+  const { changes, changeWarning } = run;
+  const [files, setFiles] = useState<ChangePreviewFile[]>();
+  const check = useEffectEvent(preview);
+  useEffect(() => {
+    let active = true;
+    setFiles(undefined);
+    if (changes?.state !== "applied" || changeWarning) return;
+    void check().then((result) => {
+      if (active) setFiles(result);
+    }).catch((error) => {
+      if (!active) return;
+      setFiles([]);
+      toast.error(userFacingError(error, "无法检查本轮文件更改。"));
+    });
+    return () => { active = false; };
+  }, [changes, changeWarning]);
+
+  const checking = changes?.state === "applied" && !changeWarning && !files;
+  const unavailable = !files?.length || !!changeWarning || changes?.state !== "applied"
+    || files.length !== changes.files.length || files.some((file, index) => file.path !== changes.files[index].path);
+  const conflict = unavailable || files.some((file) => file.reason);
+  const visible = unavailable ? changes?.files.map(({ path, kind }): ChangePreviewFile => ({
+    path, operation: kind === "added" ? "delete" : "modify", reason: "无法回退",
+  })) : files;
+  return (
+    <AlertDialog open onOpenChange={(open) => { if (!open && !busy) close(); }}>
+      <AlertDialogContent size="sm"
+        overlayClassName="animate-none! bg-black/10 supports-backdrop-filter:backdrop-blur-none"
+        className="corner-squircle flex max-h-[82dvh] w-[min(440px,calc(100vw_-_2rem))] max-w-none! animate-none! flex-col gap-3 overflow-hidden rounded-[var(--dialog-radius)] px-5 py-5 ring-0 [&_button]:transition-none">
+        <AlertDialogHeader className="shrink-0 grid-cols-1 place-items-start gap-2 text-left">
+          <AlertDialogTitle>是否回退本轮文件更改？</AlertDialogTitle>
+          <AlertDialogDescription aria-live="polite" className="text-[13px] leading-5">
+            {checking ? "正在检查文件…" : conflict
+              ? <span className="text-destructive min-[320px]:whitespace-nowrap">无法安全回退，请选「不回退」继续。</span>
+              : "「不回退」保留当前文件，「回退」仅撤销下列更改。"}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {!checking && !!visible?.length && (
+          <div className="corner-squircle max-h-64 min-h-9 overflow-y-auto overscroll-contain rounded-2xl bg-muted dark:bg-foreground/8">
+            <PreviewFiles action="undo" files={visible} changes={changes} />
+          </div>
+        )}
+        <AlertDialogFooter className="mx-0 mb-0 mt-1 flex! shrink-0 flex-row flex-wrap justify-end gap-2 border-0 bg-transparent p-0">
+          <AlertDialogCancel disabled={busy} variant="ghost">取消</AlertDialogCancel>
+          <AlertDialogAction disabled={busy || disabled || checking} variant="outline" onClick={() => confirm("keep")}>不回退</AlertDialogAction>
+          <AlertDialogAction disabled={busy || disabled || conflict} onClick={() => confirm("undo")}>回退</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
@@ -128,7 +195,7 @@ export function ChangePreviewDialog({ runId, action, preview, busy, close, confi
             </AlertDialogDescription>
           </AlertDialogHeader>
           <div id={filesId} hidden={!showFiles}
-            className="corner-squircle mt-3 max-h-54 min-h-9 overflow-y-auto overscroll-contain rounded-2xl bg-muted">
+            className="corner-squircle mt-3 max-h-54 min-h-9 overflow-y-auto overscroll-contain rounded-2xl bg-muted dark:bg-foreground/8">
             {showFiles && visible && <PreviewFiles action={action} files={visible} />}
           </div>
           {conflict && (

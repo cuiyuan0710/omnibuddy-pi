@@ -112,8 +112,8 @@ function ResponsePre({ children }: ComponentProps<"pre"> & ExtraProps) {
   if (typeof code !== "string" || renderers.some((item) => item.language === language)) return block;
 
   return (
-    <div className="response-code corner-squircle my-4 min-w-0 overflow-hidden rounded-4xl border bg-background" dir="ltr">
-      <div className={blockHeader}>
+    <div className="response-code corner-squircle my-4 min-w-0 overflow-hidden rounded-4xl border bg-muted" dir="ltr">
+      <div className={cn(blockHeader, "border-b-0 pt-2 pb-0")}>
         <span data-streamdown="code-block-header" data-language={language} className="ml-2 truncate font-mono font-medium text-muted-foreground lowercase">
           {language}
         </span>
